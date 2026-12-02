@@ -1,14 +1,26 @@
-Subject: Welcome to Trader WorkStation, Alex
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Welcome to Trader WorkStation – Your Trading Journey Starts Here
 
-Welcome to Trader WorkStation
+Hello Alex Sample,
 
-Hi Alex, thanks for signing in. Your account is ready, and you are signed in with alex@example.com. Here is how getting your first indicator pack works:
+We're delighted to have you with us. Your account has been successfully created, and you can now explore our collection of trading guides, indicators and learning resources.
 
-1. Place your order - Pick your pack and pay securely with Stripe.
-2. Add your TradeStation Customer ID - So the indicator works only on your TradeStation account.
-3. Get your pack by email - We verify your ID, then send your files to your inbox.
+YOUR ACCOUNT
+- Account: alex@example.com
+- Status: Successfully registered
+- Registration date: Nov 30, 2026
 
-Explore Trader WorkStation: http://localhost:3000
+YOUR NEXT STEP
+Explore our collection and discover the resources available to support your trading journey.
+
+EXPLORE TRADER WORKSTATION: https://cable-visitor-montana-adsl.trycloudflare.com
+
+Thank you for choosing Trader WorkStation.
+The Trader WorkStation Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

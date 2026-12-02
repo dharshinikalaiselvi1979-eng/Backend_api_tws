@@ -1,16 +1,28 @@
-Subject: You are signed in to Trader WorkStation
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: New Sign-in to Your Trader WorkStation Account
 
-You are signed in
+Hello Alex Sample,
 
-Hi Alex, you just signed in to your Trader WorkStation account with alex@example.com. Here are the details:
+This is a confirmation that your Trader WorkStation account was successfully accessed.
 
-Time: Nov 30, 2026, 3:42 PM
-Device: Chrome on Windows
-Location: Chennai, India
+SIGN-IN DETAILS
+- Account: alex@example.com
+- Date and time: Dec 1, 2026, 3:42 PM
+- Device: Chrome on Windows
+- Location: Chennai, India
 
-If this was you, there is nothing to do. If it was not, secure your account now and reply to this email so we can help.
+SECURITY NOTICE
+If this was you, no action is required.
+If you don't recognize this activity, please secure your account and contact our support team.
 
-Secure my account: http://localhost:3000/
+VISIT YOUR ACCOUNT: https://cable-visitor-montana-adsl.trycloudflare.com/dashboard.html
+Contact support: https://cable-visitor-montana-adsl.trycloudflare.com/contact.html
+
+The Trader WorkStation Security Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

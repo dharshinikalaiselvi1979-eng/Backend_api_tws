@@ -1,19 +1,26 @@
-Subject: We received your Customer ID
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: TradeStation Customer ID Received – #TWS-10245
 
-We received your Customer ID
+Hello Alex Sample,
 
-Hi Alex, you entered TradeStation Customer ID 123456 for order TWS-1001. Our team is now verifying it, and we will email you as soon as it is done.
+We've successfully received the TradeStation Customer ID you submitted for your purchase.
 
-[x] Order placed
-[x] Customer ID entered
-[>] Verified (In progress)
-[ ] Pack sent to your email
-[ ] Downloaded
-[ ] Review (optional)
+ACTIVATION STATUS
+- Product: Institutional Order Flow Mastery
+- Order number: #TWS-10245
+- Customer ID: 123456
+- Status: Awaiting verification
 
-Entered it wrong? Reply to this email with the correct number and we will fix it.
+Our activation process will proceed with the verification of your submitted details. We'll notify you when the status changes.
 
-View my order status: http://localhost:3000/
+TRACK YOUR ACTIVATION: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+
+Thank you for your patience.
+The Trader WorkStation Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

@@ -3,6 +3,12 @@ client/node_modules
 client/dist
 client/.env
 .env
+.env.test
+.env*.local
 data
+data-test
 downloads/*.zip
 downloads/*.pdf
+downloads-test
+tws-emails/.env
+tws-emails/data/sent-log.json

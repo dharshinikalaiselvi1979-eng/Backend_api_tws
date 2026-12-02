@@ -4,17 +4,25 @@ const fs = require('fs');
 const path = require('path');
 
 const DIR = path.join(__dirname, 'data');
-const FILE = path.join(DIR, 'sent-log.json');
-let cache = null;
+const caches = new Map();
+
+function logFile() {
+  if (process.env.EMAIL_LOG_FILE) return path.resolve(process.env.EMAIL_LOG_FILE);
+  if (process.env.DATA_DIR) return path.join(path.resolve(process.env.DATA_DIR), 'email-sent-log.json');
+  return path.join(DIR, 'sent-log.json');
+}
 
 function load() {
-  if (cache) return cache;
+  const file = logFile();
+  if (caches.has(file)) return caches.get(file);
+  let data;
   try {
-    cache = JSON.parse(fs.readFileSync(FILE, 'utf8'));
+    data = JSON.parse(fs.readFileSync(file, 'utf8'));
   } catch (e) {
-    cache = {};
+    data = {};
   }
-  return cache;
+  caches.set(file, data);
+  return data;
 }
 
 function hasSent(key) {
@@ -22,10 +30,11 @@ function hasSent(key) {
 }
 
 function markSent(key) {
+  const file = logFile();
   const log = load();
   log[key] = new Date().toISOString();
-  fs.mkdirSync(DIR, { recursive: true });
-  fs.writeFileSync(FILE, JSON.stringify(log, null, 2));
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(log, null, 2));
 }
 
 module.exports = { hasSent, markSent };

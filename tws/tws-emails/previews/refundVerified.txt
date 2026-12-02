@@ -1,18 +1,30 @@
-Subject: Your refund is verified: expect it in 2 to 3 working days
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Refund Request Received – Order #TWS-10245
 
-Your refund is verified
+Hello Alex Sample,
 
-Hi Alex, we have verified your refund request for order TWS-1001. The amount will be refunded to Visa ending 4242 within 2 to 3 working days.
+We've received your refund request for your Trader WorkStation purchase.
 
-Order ID: TWS-1001
-Refund amount: $99.00
-Refunded to: Visa ending 4242
-Expected: Within 2 to 3 working days
+REFUND DETAILS
+- Order number: #TWS-10245
+- Product: Institutional Order Flow Mastery
+- Request date: Dec 2, 2026
+- Original method: Visa ending in 4242
+- Status: Under review
+- Requested amount: $49.00
 
-[x] Refund requested
-[x] Refund verified
-[>] Refund issued (2 to 3 working days)
+Your request is currently being reviewed. This email confirms receipt of your request and does not mean the refund has been processed.
+We'll notify you when there is an update.
 
+VIEW ORDER DETAILS: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+Contact support: https://cable-visitor-montana-adsl.trycloudflare.com/contact.html
+
+For assistance, please contact our support team.
+The Trader WorkStation Team
 
 --
-We will email you again as soon as the refund is issued. Questions? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

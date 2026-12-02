@@ -46,4 +46,19 @@ function envProblems(text) {
   return out;
 }
 
-module.exports = { hint, checkoutExtras, envProblems };
+const fs = require('fs'), path = require('path');
+
+// Resolve active .env path (--env=.env.test or ENV_FILE=.env.test), defaulting to .env
+function resolveEnvPath(dir) {
+  const arg = process.argv.find(a => a.startsWith('--env='));
+  const rel = arg ? arg.slice(6).trim() : (process.env.ENV_FILE || '.env').trim();
+  return path.isAbsolute(rel) ? rel : path.join(dir, rel || '.env');
+}
+
+function loadEnv(dir) {
+  const envPath = resolveEnvPath(dir);
+  require('dotenv').config({ path: envPath });
+  return envPath;
+}
+
+module.exports = { hint, checkoutExtras, envProblems, resolveEnvPath, loadEnv };

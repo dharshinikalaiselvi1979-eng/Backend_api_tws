@@ -1,17 +1,18 @@
 // Run:  node stripe-check.js
 // Tells you in plain words whether your Stripe key works and whether a customer checkout can start.
 // It never charges anyone: the one test checkout it opens is expired straight away. It never prints your keys.
-require('dotenv').config({ path: require('path').join(__dirname, '.env') });
 const fs = require('fs'), path = require('path'), Stripe = require('stripe'), sh = require('./stripe-help');
+const ENV_PATH = sh.loadEnv(__dirname);
 
 const KEY = String(process.env.STRIPE_SECRET_KEY || '').trim().replace(/^["']+|["']+$/g, '');
 const ok = t => console.log('  [ OK ] ' + t), bad = (t, f) => { console.log('  [FAIL] ' + t); if (f) console.log('         -> ' + f); problems++; }, warn = (t, f) => { console.log('  [ !! ] ' + t); if (f) console.log('         -> ' + f); }, info = t => console.log('         ' + t);
 let problems = 0;
 console.log('\nSTRIPE CHECK (nothing is charged, no keys are shown)\n');
+console.log('         Env file: ' + path.basename(ENV_PATH) + '\n');
 
 (async () => {
   // 1. .env file itself
-  let text = ''; try { text = fs.readFileSync(path.join(__dirname, '.env'), 'utf8'); } catch { bad('No .env file next to this script.', 'Copy .env.example to .env and put your Stripe secret key in it.'); }
+  let text = ''; try { text = fs.readFileSync(ENV_PATH, 'utf8'); } catch { bad('No ' + path.basename(ENV_PATH) + ' file next to this script.', 'Copy .env.example (or .env.test.example) and put your Stripe secret key in it.'); }
   sh.envProblems(text).forEach(p => warn(p));
 
   // 2. the key
@@ -53,7 +54,7 @@ console.log('\nSTRIPE CHECK (nothing is charged, no keys are shown)\n');
       line_items: [{ quantity: 1, price_data: { currency: 'usd', unit_amount: 100, product_data: { name: 'Stripe connection test (never charged)' } } }]
     }, sh.checkoutExtras(['connection test'])));
     ok('A customer checkout can be started (Stripe accepted a test session, USD).');
-    try { await stripe.checkout.sessions.expire(s.id); info('The test session was closed again. Nothing was charged.'); } catch {}
+    try { await stripe.checkout.sessions.expire(s.id); info('The test session was closed again. Nothing was charged.'); } catch { }
   } catch (e) { const hh = sh.hint(e); bad('Starting a checkout failed. ' + hh.say, hh.fix); info('Stripe\'s own words: ' + String(e.message || '').slice(0, 240)); }
 
   // 4b. products: the website reads name, description, price, image from Stripe Products

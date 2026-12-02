@@ -1,17 +1,27 @@
-Subject: Your Customer ID is verified
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Customer ID Verified Successfully – Institutional Order Flow Mastery
 
-Your Customer ID is verified
+Hello Alex Sample,
 
-Good news, Alex. TradeStation Customer ID 123456 has been verified for order TWS-1001. We are getting your pack ready and will email it to alex@example.com shortly.
+Good news! Your TradeStation Customer ID has been successfully verified.
 
-[x] Order placed
-[x] Customer ID entered
-[x] Verified
-[>] Pack sent to your email (Coming up next)
-[ ] Downloaded
-[ ] Review (optional)
+VERIFICATION DETAILS
+- Product: Institutional Order Flow Mastery
+- Order number: #TWS-10245
+- Customer ID: 123456
+- Verification status: Successful
+- Verified on: Dec 1, 2026
 
-View my order status: http://localhost:3000/
+Your order can now proceed to the next activation stage. We'll send you another notification when your product pack is ready.
+
+VIEW ACTIVATION STATUS: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+
+Thank you for choosing Trader WorkStation.
+The Trader WorkStation Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

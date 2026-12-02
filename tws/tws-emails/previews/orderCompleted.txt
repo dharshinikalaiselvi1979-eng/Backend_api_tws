@@ -1,17 +1,27 @@
-Subject: Your first order with TWS is completed successfully
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Download Completed – Institutional Order Flow Mastery
 
-Your first order with TWS is completed successfully
+Hello Alex Sample,
 
-Hi Alex, you have downloaded your pack, which means your first order with Trader WorkStation is complete. Thank you for trusting us. If you have a minute, we would love to hear how it went.
+Your product download has been completed successfully.
 
-[x] Order placed
-[x] Customer ID entered
-[x] Verified
-[x] Pack sent to your email
-[x] Downloaded
-[>] Review (optional) (Optional)
+DOWNLOAD DETAILS
+- Product: Institutional Order Flow Mastery
+- Order number: #TWS-10245
+- Download date: Dec 1, 2026
+- Status: Download completed
 
-Write a review: http://localhost:3000/
+You can return to your order page to review your purchase and available access links.
+
+VIEW YOUR PURCHASE: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+Write a review: https://cable-visitor-montana-adsl.trycloudflare.com/reviews.html
+
+Thank you for choosing Trader WorkStation.
+The Trader WorkStation Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

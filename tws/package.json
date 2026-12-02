@@ -1,13 +1,26 @@
 {
-  "name": "tws-emails",
-  "version": "1.0.0",
-  "description": "Trader WorkStation customer emails and live session reminders",
-  "main": "index.js",
+  "name": "trader-workstation-store",
+  "version": "2.0.0",
+  "private": true,
+  "type": "commonjs",
   "scripts": {
-    "preview": "node test-send.js --preview",
-    "reminders": "node index.js"
+    "start": "node server.js",
+    "start:test": "node server.js --env=.env.test",
+    "check:test": "node stripe-check.js --env=.env.test",
+    "import:test": "node stripe-import-products.js --env=.env.test",
+    "test": "node test/e2e.js"
+  },
+  "engines": {
+    "node": ">=18"
   },
   "dependencies": {
-    "nodemailer": "^6.9.0"
+    "dotenv": "^18.0.9",
+    "express": "^5.3.0",
+    "nodemailer": "^10.3.1",
+    "pdfjs-dist": "3.11.174",
+    "stripe": "^23.0.1"
+  },
+  "devDependencies": {
+    "smtp-server": "^3.21.3"
   }
 }

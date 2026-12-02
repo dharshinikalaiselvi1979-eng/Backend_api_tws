@@ -3,8 +3,8 @@
 //   node stripe-import-products.js               (creates them)
 // Safe to run again: a product whose slug already exists in Stripe is skipped, never changed or duplicated.
 // It uses the key in .env, so run it with the key of the mode you want (sk_live_ = real products, sk_test_ = test products).
-require('dotenv').config({ path: require('path').join(__dirname, '.env') });
-const fs = require('fs'), path = require('path'), Stripe = require('stripe');
+const fs = require('fs'), path = require('path'), Stripe = require('stripe'), sh = require('./stripe-help');
+sh.loadEnv(__dirname);
 const DRY = process.argv.includes('--dry-run');
 const KEY = String(process.env.STRIPE_SECRET_KEY || '').trim().replace(/^["']+|["']+$/g, '');
 if (!KEY || /^pk_/.test(KEY)) { console.log('\nSTRIPE_SECRET_KEY is missing or is not a secret key. Fix .env first (node stripe-check.js helps).\n'); process.exit(1); }

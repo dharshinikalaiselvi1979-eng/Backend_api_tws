@@ -1,18 +1,29 @@
-Subject: We have refunded your payment (Order TWS-1001)
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Refund Processed Successfully – Order #TWS-10245
 
-We have refunded your payment
+Hello Alex Sample,
 
-Hi Alex, we have refunded $99.00 for order TWS-1001 to Visa ending 4242. Depending on your bank, it may take a little longer to show on your statement.
+Your refund has been successfully processed through our payment provider.
 
-Order ID: TWS-1001
-Amount refunded: $99.00
-Refunded to: Visa ending 4242
-Date refunded: Dec 3, 2026
+REFUND CONFIRMATION
+- Order number: #TWS-10245
+- Product: Institutional Order Flow Mastery
+- Refund date: Dec 3, 2026
+- Refund status: Successfully processed
+- Returned to: Visa ending in 4242
+- Refund reference: re_3QxRefund7890
+- Refunded amount: $49.00
 
-[x] Refund requested
-[x] Refund verified
-[x] Refund issued
+Depending on your bank or payment provider, it may take additional time for the refunded amount to appear in your account.
 
+VIEW REFUND DETAILS: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+
+Thank you for your understanding.
+The Trader WorkStation Team
 
 --
-We are sorry it did not work out this time. If there is anything we could have done better, reply to this email, we read every message. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

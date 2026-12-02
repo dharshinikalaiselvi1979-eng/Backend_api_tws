@@ -1,19 +1,30 @@
-Subject: Payment received, thank you (Order TWS-1001)
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
+Subject: Payment Successful – Your TWS Order #TWS-10245
 
-Payment received, thank you
+Hello Alex Sample,
 
-Hi Alex, Stripe has confirmed your payment. Here is your receipt:
+Great news! Your payment has been successfully processed.
 
-Order ID: TWS-1001
-Product: Trader WorkStation Indicator Pack
-Amount paid: $99.00
-Paid with: Visa ending 4242
-Date: Nov 30, 2026, 3:42 PM
+PAYMENT RECEIPT
+- Order number: #TWS-10245
+- Product: Institutional Order Flow Mastery
+- Payment date: Dec 1, 2026
+- Payment status: Successful
+- Payment method: Visa ending in 4242
+- Transaction reference: pi_3QxExample123456
+- Amount paid: $49.00
 
-What is next: add your TradeStation Customer ID. We will verify it and email your pack.
+Your purchase is now confirmed. You can view your order details using the button below.
 
-Add my Customer ID: http://localhost:3000/
-View Stripe receipt: https://example.com/receipt
+VIEW PAYMENT DETAILS: https://cable-visitor-montana-adsl.trycloudflare.com/success.html?session_id=cs_sample
+View Stripe receipt: https://pay.stripe.com/receipts/example
+
+Thank you for choosing Trader WorkStation.
+The Trader WorkStation Team
 
 --
-Need help? Just reply to this email. · Trader WorkStation
+Trader WorkStation
+Professional Trading Resources & Tools
+Need assistance? Contact our support team: dharshinikalaiselvi1979@gmail.com
+This is an automated transactional notification related to your Trader WorkStation account or purchase.
+© 2026 Trader WorkStation. All rights reserved.

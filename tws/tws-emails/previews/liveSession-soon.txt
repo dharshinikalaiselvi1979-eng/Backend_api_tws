@@ -1,12 +1,13 @@
+[PREVIEW ONLY - SAMPLE DUMMY DATA - NOT AN ACTUAL CUSTOMER EMAIL]
 Subject: Starting in 30 minutes: Live session with Nathan
 
 Hi Alex,
 
-Your live session starts in 30 minutes, at 8:24 AM UTC.
+Your live session starts in 30 minutes, at 7:24 PM GMT+5:30.
 
 Session: Live session with Nathan
 
-Join here: https://example.com/live
+Join here: https://cable-visitor-montana-adsl.trycloudflare.com/live.html
 
 Tip: join a couple of minutes early so you do not miss the start.
 

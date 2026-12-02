@@ -24,7 +24,7 @@ function slim(sp) {
     id: sp.id, active: sp.active !== false, name: String(sp.name || '').trim(), description: String(sp.description || '').trim(),
     image: (sp.images && sp.images[0]) || '', metadata: sp.metadata || {}, created: sp.created || 0,
     features: (sp.marketing_features || []).map(f => String((f && f.name) || '').trim()).filter(Boolean),
-    price: dp ? { currency: String(dp.currency || '').toLowerCase(), amount: dp.unit_amount, type: dp.type || 'one_time', active: dp.active !== false, custom: !!dp.custom_unit_amount, tiered: dp.billing_scheme === 'tiered' } : null
+    price: dp ? { id: dp.id || '', currency: String(dp.currency || '').toLowerCase(), amount: dp.unit_amount, type: dp.type || 'one_time', active: dp.active !== false, custom: !!dp.custom_unit_amount, tiered: dp.billing_scheme === 'tiered' } : null
   };
 }
 
@@ -75,7 +75,8 @@ function build(base, list, slugMap) {
       format: md.format || (loc && loc.format) || 'PDF',
       features: sp.features.length ? sp.features : ((loc && loc.features) || []),
       image: sp.image || (loc && loc.image) || pickImage(slug),
-      stripe_id: sp.id
+      stripe_id: sp.id,
+      price_id: !prob && sp.price && sp.price.id ? sp.price.id : ((loc && loc.price_id) || '')
     });
     if (md.tradestation != null && md.tradestation !== '') { if (truthy(md.tradestation)) p.tradestation = true; else delete p.tradestation; }
     if (!desc) issues.push({ level: 'info', product: p.name, text: 'No description yet. Add one in Stripe (Product > Description).' });
@@ -93,7 +94,7 @@ function build(base, list, slugMap) {
   }
   out.forEach(p => products.push(p));
   const src = new Map(items.map(i => [i.id, i.source]));
-  return { products, issues, slugAdds, items: products.map(p => ({ id: p.id, name: p.name, price: p.price, alias: p.alias || '', source: src.get(p.id) || 'stripe', stripe_id: p.stripe_id || '', tradestation: !!p.tradestation })) };
+  return { products, issues, slugAdds, items: products.map(p => ({ id: p.id, name: p.name, price: p.price, price_id: p.price_id || '', alias: p.alias || '', source: src.get(p.id) || 'stripe', stripe_id: p.stripe_id || '', tradestation: !!p.tradestation })) };
 }
 
 module.exports = { slim, build, priceProblem, slugify };
