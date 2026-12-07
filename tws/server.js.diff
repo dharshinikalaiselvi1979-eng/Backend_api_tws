@@ -1,0 +1,96 @@
+--- a/server.js
++++ b/server.js
+@@ -115,6 +115,7 @@
+     if (twsEmails && to) {
+       const u = db.users.find(x => x.email && x.email.toLowerCase() === to.toLowerCase()) || { name: to.split('@')[0], email: to };
+       twsEmails.sendPackSent(u, { id: o.id }).catch(() => {});
++      setTimeout(() => { if (!o.ts || o.ts.downloaded_at) return; twsEmails.sendInstallationHelp(u, { id: o.id, product: (o.items[0] || {}).name }).catch(() => {}); }, 24 * 60 * 60 * 1000);
+     }
+   }
+   else { L.pack_error = why || rec.error || 'The email was not delivered.'; tsHist(o, 'Pack not emailed: ' + L.pack_error); }
+@@ -250,6 +251,9 @@
+     const o = db.orders.find(x => x.session_id === obj.id); if (o && obj.payment_status === 'paid') markPaid(o, obj);
+   } else if (t === 'charge.refunded' && obj.refunded) {
+     const o = db.orders.find(x => x.payment_intent === obj.payment_intent); if (o) { o.status = 'refunded'; revokeOnRefund(o); save(); }
++  } else if (t === 'checkout.session.async_payment_failed') {   // delayed payment method (e.g. bank debit) that did not clear
++    const o = db.orders.find(x => x.session_id === obj.id), to = (obj.customer_details && obj.customer_details.email) || (o && o.email);
++    if (o && to && twsEmails) twsEmails.sendPaymentFailed({ name: (obj.customer_details && obj.customer_details.name) || to.split('@')[0], email: to }, { id: o.id, eventId: ev.id, product: (o.items[0] || {}).name, amount: money(o.amount) }).catch(() => {});
+   } else if (/^(product|price)\.(created|updated|deleted)$/.test(t)) { refreshCatalog(); } // a change made in the Stripe Dashboard shows on the site within seconds
+   res.json({ received: true });
+ });
+@@ -379,7 +383,7 @@
+   o.status = 'refund_requested'; o.refund_reason = String((req.body || {}).reason || '').slice(0, 500); save();
+   if (twsEmails && o.email) {
+     const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+-    twsEmails.sendRefundVerified(u, { id: o.id, amount: money(o.amount) }).catch(() => {});
++    twsEmails.sendRefundRequested(u, { id: o.id, amount: money(o.amount) }).catch(() => {});
+   }
+   res.json({ ok: true });
+ });
+@@ -483,9 +487,10 @@
+   return { subject: 'Welcome to TraderWorkStation', text, html };
+ }
+ async function sendWelcome(u, base) {
+-  const m = welcomeMail(u, base), rec = await mail(u.email, m.subject, m.text, m.html);
+-  u.welcomed_at = now(); u.welcome_ok = !!rec.sent; save();
+-  if (twsEmails && u.email) twsEmails.sendWelcome({ name: u.name, email: u.email }).catch(() => {});
++  let ok = false;   // the card is the welcome; the plain text is only a fallback
++  if (twsEmails && u.email) { const r = await twsEmails.sendWelcome({ name: u.name, email: u.email }).catch(() => null); ok = !!(r && (r.sent || r.skipped)); }
++  if (!ok) { const m = welcomeMail(u, base), rec = await mail(u.email, m.subject, m.text, m.html); ok = !!rec.sent; }
++  u.welcomed_at = now(); u.welcome_ok = ok; save();
+ }
+ app.get('/api/auth/config', (req, res) => res.json({ enabled: !!GCLIENT(), clientId: GCLIENT() }));
+ app.get('/api/auth/me', (req, res) => { res.set('Cache-Control', 'no-store'); const u = currentUser(req); res.json({ user: u ? pubUser(u) : null }); });
+@@ -495,14 +500,15 @@
+   let p; try { p = await verifyGoogle((req.body || {}).credential); } catch (e) { console.error('google sign-in rejected:', e.message); return err(res, 401, 'Google sign-in could not be verified. Please try again.'); }
+   const pic = /^https:\/\/[\w.-]*googleusercontent\.com\//.test(p.picture || '') ? p.picture.slice(0, 300) : '';
+   let u = db.users.find(x => x.googleId === p.sub), isNew = false;
+-  if (!u) { u = { id: ++db.seq, googleId: p.sub, email: String(p.email).toLowerCase(), name: String(p.name || p.email.split('@')[0]).slice(0, 100), picture: pic, created_at: now(), last_login: now(), welcomed_at: null, welcome_ok: false }; db.users.push(u); isNew = true; }
++  if (!u) { u = { id: ++db.seq, googleId: p.sub, email: String(p.email).toLowerCase(), name: String(p.name || p.email.split('@')[0]).slice(0, 100), picture: pic, created_at: now(), last_login: now(), welcomed_at: null, welcome_ok: false, last_ua: req.get('user-agent') || '' }; db.users.push(u); isNew = true; }
+   else { u.last_login = now(); u.email = String(p.email).toLowerCase(); u.picture = pic; if (p.name) u.name = String(p.name).slice(0, 100); }
+   const token = crypto.randomBytes(32).toString('hex');
+   db.logins = db.logins.filter(l => new Date(l.expires) > new Date()).concat({ h: sha(token), userId: u.id, created: now(), expires: new Date(Date.now() + 30 * 864e5).toISOString() });
+   save(); setCookie(req, res, token, 30 * 86400);
+   if (isNew) {
+     sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+-  } else if (twsEmails && u.email) {
++  } else if (twsEmails && u.email && (req.get('user-agent') || '') !== (u.last_ua || '')) {   // security email only for a new device or browser
++    u.last_ua = req.get('user-agent') || ''; save();
+     twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
+       time: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
+       device: req.get('user-agent') || 'Browser',
+@@ -684,13 +690,20 @@
+ app.post('/api/admin/refund', admin, async (req, res) => {
+   const { id, action, note } = req.body || {};
+   const o = db.orders.find(x => x.id === id);
+-  if (!['approve', 'reject'].includes(action)) return err(res, 400, 'Bad action');
+-  if (!o || !isPaidLike(o) || (action === 'reject' && o.status !== 'refund_requested')) return err(res, 400, 'Order cannot be changed.');
+-  if (action === 'reject') { o.status = 'paid'; o.admin_note = String(note || '').slice(0, 500); save(); return res.json({ ok: true }); }
++  if (!['verify', 'approve', 'reject'].includes(action)) return err(res, 400, 'Bad action');
++  if (!o || !isPaidLike(o) || (action !== 'approve' && o.status !== 'refund_requested')) return err(res, 400, 'Order cannot be changed.');
++  if (action === 'verify') {   // customer gets "refund verified, 2 to 3 working days"
++    if (o.refund_verified_at) return err(res, 400, 'This refund is already verified.');
++    o.refund_verified_at = now(); save();
++    if (twsEmails && o.email) { const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email }; twsEmails.sendRefundVerified(u, { id: o.id, amount: money(o.amount) }).catch(() => {}); }
++    return res.json({ ok: true });
++  }
++  if (action === 'approve' && o.status === 'refund_requested' && !o.refund_verified_at) return err(res, 400, 'Verify the refund first.');
++  if (action === 'reject') { o.status = 'paid'; o.refund_verified_at = null; o.admin_note = String(note || '').slice(0, 500); save(); return res.json({ ok: true }); }
+   try {
+     if (o.payment_intent) await stripe.refunds.create({ payment_intent: o.payment_intent });
+     o.status = 'refunded'; revokeOnRefund(o); o.admin_note = String(note || '').slice(0, 500); save();
+-    if (o.email) mail(o.email, 'Your refund', 'Your order was refunded in full. It can take a few days to show on your statement.\n').catch(() => {});
++    // the "We have refunded your payment" card (sendRefundIssued below) replaces the old plain email
+     if (twsEmails && o.email) {
+       const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email };
+       twsEmails.sendRefundIssued(u, { id: o.id, amount: money(o.amount), refundDate: new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) }).catch(() => {});
+@@ -711,7 +724,8 @@
+       twsEmails.sendCustomerIdVerified(u, { id: o.id, customerId: L.id }).catch(() => {});
+     }
+   }
+-  else if (action === 'reject') { if (L.status !== 'pending') return err(res, 400, 'Only requests waiting for approval can be sent back.'); L.status = 'rejected'; L.note = n; tsHist(o, 'Sent back: ' + (n || 'no reason') + by); }
++  else if (action === 'reject') { if (L.status !== 'pending') return err(res, 400, 'Only requests waiting for approval can be sent back.'); L.status = 'rejected'; L.note = n; tsHist(o, 'Sent back: ' + (n || 'no reason') + by);
++    if (twsEmails && o.email) { const u = db.users.find(x => x.email && x.email.toLowerCase() === o.email.toLowerCase()) || { name: o.email.split('@')[0], email: o.email }; twsEmails.sendCustomerIdUnsuccessful(u, { id: o.id, customerId: L.id, reason: n }).catch(() => {}); } }
+   else if (action === 'revoke') { if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.'); L.status = 'revoked'; L.note = n; tsHist(o, 'Revoked' + by); }
+   else if (action === 'reactivate') { if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.'); L.status = 'active'; L.note = ''; tsHist(o, 'Re-activated' + by); }
+   else if (action === 'resend') { if (L.status !== 'active') return err(res, 400, 'Approve the licence first.'); L.decided_at = L.decided_at || now(); save(); sendPack(o).catch(() => {}); return res.json({ ok: true }); }

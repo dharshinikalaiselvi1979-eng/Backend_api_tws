@@ -3,10 +3,11 @@
 //
 //   user  = { name, email }
 //   order = { id, product, amount: '$99.00', cardBrand, cardLast4, date, customerId,
-//             receiptUrl, refundDate, isFirstOrder }
+//             receiptUrl, refundDate, isFirstOrder, reason, eventId }
 //
-// Every email that belongs to an order is sent only once per order, so calling a function
-// twice by mistake (for example a repeated Stripe webhook) will not email the customer twice.
+// Emails that belong to a single step of an order are sent only once (dedupe key), so a repeated
+// Stripe webhook or a double click will not email the customer twice. Steps that an admin or a
+// customer can legitimately repeat (a refund request, a Customer ID sent back) are not deduped.
 
 const { render } = require('./templates');
 const { sendMail } = require('./mailer');
@@ -21,7 +22,7 @@ async function send(name, data, dedupeKey) {
 }
 
 module.exports = {
-  // 1. first time someone signs in with their email
+  // 1. first time someone signs in with their email (welcome card)
   sendWelcome: (user) => send('welcome', { user }, `welcome:${user.email}`),
 
   // 2. signed in from a new device. extra = { time, device, location }
@@ -36,18 +37,30 @@ module.exports = {
   // 5. customer entered their TradeStation Customer ID
   sendCustomerIdEntered: (user, order) => send('customerIdEntered', { user, order }, `id-entered:${order.id}:${order.customerId}`),
 
-  // 6. you clicked Verify on the Customer ID
+  // 6. Customer ID verified by you
   sendCustomerIdVerified: (user, order) => send('customerIdVerified', { user, order }, `id-verified:${order.id}`),
 
   // 7. pack sent to the customer's email
   sendPackSent: (user, order) => send('packSent', { user, order }, `pack-sent:${order.id}`),
 
-  // 8. customer downloaded the pack: "your first order with TWS is completed successfully"
+  // 8. customer downloaded the pack: "Your first order with TWS is completed successfully"
   sendOrderCompleted: (user, order) => send('orderCompleted', { user, order }, `completed:${order.id}`),
 
-  // 9. refund verified (2 to 3 working days)
+  // 9. refund requested by the customer, not yet checked (card 11)
+  sendRefundRequested: (user, order) => send('refundRequested', { user, order }),
+
+  // 10. refund verified by you: 2 to 3 working days (card 9)
   sendRefundVerified: (user, order) => send('refundVerified', { user, order }, `refund-verified:${order.id}`),
 
-  // 10. refund issued
+  // 11. refund issued through Stripe (card 10)
   sendRefundIssued: (user, order) => send('refundIssued', { user, order }, `refund-issued:${order.id}`),
+
+  // 12. Customer ID could not be verified, you sent it back (card 12). Not deduped: can happen more than once.
+  sendCustomerIdUnsuccessful: (user, order) => send('customerIdUnsuccessful', { user, order }),
+
+  // 13. payment did not complete (card 13). Deduped per Stripe event, so a retried webhook sends once.
+  sendPaymentFailed: (user, order) => send('paymentFailed', { user, order }, `payment-failed:${order.eventId || order.id}`),
+
+  // 14. installation help, sent a day after the pack (card 14)
+  sendInstallationHelp: (user, order) => send('installationHelp', { user, order }, `install-help:${order.id}`),
 };

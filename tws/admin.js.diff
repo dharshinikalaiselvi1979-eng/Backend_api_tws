@@ -1,0 +1,11 @@
+--- a/public/admin.js
++++ b/public/admin.js
+@@ -67,7 +67,7 @@
+       var term = q.value.toLowerCase();
+       var rows = data.orders.orders.filter(function (o) { return !term || (o.email + ' ' + o.id + ' ' + o.status + ' ' + o.code).toLowerCase().indexOf(term) > -1; }).map(function (o) {
+         var its = JSON.parse(o.items).map(function (i) { return i.name + ' ×' + i.quantity; }).join(', '), a = h('div', { class: 'row' });
+-        if (o.status === 'refund_requested') { a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' })); a.appendChild(h('button', { class: 'btn s', text: 'Approve', onclick: function () { act(o.id, 'approve'); } })); a.appendChild(h('button', { class: 'btn g s', text: 'Reject', onclick: function () { act(o.id, 'reject'); } })); }
++        if (o.status === 'refund_requested') { a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' })); a.appendChild(o.refund_verified_at ? h('button', { class: 'btn s', text: 'Refund in full via Stripe', onclick: function () { act(o.id, 'approve'); } }) : h('button', { class: 'btn s', text: 'Verify refund (emails customer)', onclick: function () { act(o.id, 'verify'); } })); a.appendChild(h('button', { class: 'btn g s', text: 'Reject', onclick: function () { act(o.id, 'reject'); } })); }
+         if ((o.status === 'paid' || o.status === 'refund_requested') && o.email) a.appendChild(h('button', { class: 'btn g s', text: 'Resend receipt', onclick: function () { json('/api/admin/resend', { id: o.id }).then(function () { msg.textContent = 'Receipt sent (see Emails tab).'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); } }));
+         var link = o.payment_intent ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
+         return td(String(o.id), when(o.created_at), o.email, its, h('span', {}, cents(o.amount) + (o.code ? ' · ' + o.code : ''), link), h('span', { class: 'st ' + o.status, text: o.status.replace('_', ' ') }), a);
