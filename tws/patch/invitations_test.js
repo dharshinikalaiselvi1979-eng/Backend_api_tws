@@ -146,13 +146,14 @@ async function run() {
     });
     const dSeg = await fetch(B2 + '/api/admin/invitations', { headers: admAuth }).then((r) => r.json());
     const regSeg = dSeg.segments.find((s) => s.id.startsWith('registrants:') && s.label.includes('Segment QA Session'));
-    const beforeSeg = sent.length;
     const segSend = await fetch(B2 + '/api/admin/invitations/send', {
       method: 'POST',
       headers: admAuth,
       body: JSON.stringify({ template: 'liveSession-day', mode: 'segment', segment: regSeg && regSeg.id }),
     }).then((r) => r.json());
-    ok(Boolean(regSeg) && segSend.ok && segSend.results.length === 1 && segSend.results[0].recipient === 'seg@example.com' && sent.length === beforeSeg + 1, 'Segment send delivers reminder to session registrants');
+    const segDelivered = sent.some((m) => m.to.includes('seg@example.com') && /Today: your live session/i.test(m.raw));
+    if (!regSeg || !segSend.ok || !segDelivered) console.log('DEBUG SEG:', { regSeg, segSend, sentToSeg: sent.filter((m) => m.to.includes('seg@example.com')) });
+    ok(Boolean(regSeg) && segSend.ok && segSend.results.length === 1 && segSend.results[0].recipient === 'seg@example.com' && segSend.results[0].status === 'sent' && segDelivered, 'Segment send delivers reminder to session registrants');
 
     // Dry-run status check
     process.env.DRY_RUN = 'true';
