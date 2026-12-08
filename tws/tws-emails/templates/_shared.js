@@ -45,12 +45,31 @@ const TONES = {
   cyan: { bg: '#0b2238', border: '#1b4b72', fg: COLORS.cyan, bar: COLORS.cyan },
 };
 
-function links() {
+function isUnsafeHost(url) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok/i.test(String(url || ''));
+}
+
+function links(extra) {
+  const pub = String(process.env.PUBLIC_SITE_URL || '').trim();
+  const pubClean = pub && !isUnsafeHost(pub) ? pub.replace(/\/+$/, '') : '';
+  if (extra && extra.publicOnly) {
+    const site = pubClean || 'https://traderworkstation.com';
+    return {
+      site,
+      account: site + '/dashboard.html',
+      orders: site + '/find-orders.html',
+      activate: site + '/activate.html',
+      downloads: site + '/activate.html',
+      review: site + '/reviews.html',
+      security: site + '/contact.html',
+    };
+  }
   const base = String(process.env.BASE_URL || '').trim();
   const siteRaw = String(process.env.SITE_URL || '').trim();
   const useBase = /^https:\/\//i.test(base) && (!siteRaw || /^http:\/\/localhost/i.test(siteRaw));
-  const site = (useBase ? base : (siteRaw || base || 'https://traderworkstation.com')).replace(/\/+$/, '');
+  const site = (pubClean || (useBase ? base : (siteRaw || base || 'https://traderworkstation.com'))).replace(/\/+$/, '');
   const pick = (envVal, fallbackPath) => {
+    if (pubClean) return site + fallbackPath;
     if (envVal && !(useBase && /^http:\/\/localhost/i.test(envVal))) return envVal;
     return site + fallbackPath;
   };
@@ -95,7 +114,10 @@ function formatDate(v) {
   return new Date().toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
-function supportAddress() {
+function supportAddress(d) {
+  if (d && d.extra && d.extra.publicOnly) {
+    return process.env.SUPPORT_EMAIL || 'support@traderworkstation.com';
+  }
   return process.env.SUPPORT_EMAIL || process.env.MAIL_REPLY_TO || process.env.SMTP_USER || 'support@traderworkstation.com';
 }
 
@@ -231,7 +253,7 @@ function stepTrack(title, labels, currentStep) {
 }
 
 function footerHtml(d) {
-  const support = supportAddress();
+  const support = supportAddress(d);
   const year = String(new Date().getFullYear());
   return `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" bgcolor="${COLORS.headerBg}" style="background-color:${COLORS.headerBg};border-top:1px solid ${COLORS.shellBorder};">
 <tr><td style="padding:22px 28px;font-size:12px;line-height:1.7;color:${COLORS.muted};font-family:${FONT};">
@@ -294,8 +316,8 @@ function wrapDocument(d, { subject, preheader, headerHtml, bodyHtml }) {
 </html>`;
 }
 
-function buildPlainText({ greeting, intro, sections, cta, secondary, closing }) {
-  const support = supportAddress();
+function buildPlainText({ greeting, intro, sections, cta, secondary, closing, support }) {
+  const supportEmail = support || supportAddress();
   const year = String(new Date().getFullYear());
   const out = [];
   if (greeting) out.push(greeting, '');
@@ -317,7 +339,7 @@ function buildPlainText({ greeting, intro, sections, cta, secondary, closing }) 
     '--',
     'Trader WorkStation',
     'Professional Trading Resources & Tools',
-    `Need assistance? Contact our support team: ${support}`,
+    `Need assistance? Contact our support team: ${supportEmail}`,
     'This is an automated transactional notification related to your Trader WorkStation account or purchase.',
     `© ${year} Trader WorkStation. All rights reserved.`
   );

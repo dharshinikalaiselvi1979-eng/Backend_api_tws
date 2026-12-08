@@ -324,11 +324,18 @@
       img.src = srcs.shift(); a.appendChild(img);
       return a;
     }
+    // YouTube link: inline SVG icon, so no image file is needed.
+    function youtubeLink() {
+      var a = h('a', { class: 'social-x', href: 'https://youtube.com/@traderworkstation-vallinger', target: '_blank', rel: 'noopener noreferrer me', 'aria-label': 'Trader WorkStation on YouTube, opens in a new tab', title: 'Subscribe on YouTube' });
+      var box = document.createElement('span'); box.style.display = 'inline-flex';
+      box.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path fill="currentColor" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2 31 31 0 0 0 0 12a31 31 0 0 0 .5 5.8 3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1A31 31 0 0 0 24 12a31 31 0 0 0-.5-5.8zM9.6 15.6V8.4l6.2 3.6-6.2 3.6z"/></svg>';
+      a.appendChild(box.firstChild); return a;
+    }
     function col(t, l) { return h('div', { class: 'footer-col' }, h('h5', { text: t }), h('ul', {}, l.map(function (x) { return h('li', {}, h('a', { href: x[0], text: x[1] })); }))); }
     document.body.appendChild(h('footer', { class: 'footer' }, h('div', { class: 'container' }, h('div', { class: 'footer-grid' },
       h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(36), h('span', { text: 'TraderWorkStation' })),
         h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.'),
-        socialLink()),
+        h('div', { class: 'social-row', style: 'display:flex;gap:10px;align-items:center' }, socialLink(), youtubeLink())),
       col('Platform', [['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'Activate indicator'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
       col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['/faq.html', 'FAQ']]),
       col('Legal', [['/privacy.html', 'Privacy Policy'], ['/terms.html', 'Terms of Service'], ['/refund-policy.html', 'Refund Policy'], ['/risk-disclosure.html', 'Risk Disclosure']])),

@@ -168,11 +168,7 @@ module.exports = function mountLiveStream(app, ctx) {
     // It is registered before the static files, so no edit of nathan.html is needed.
     const nathanPage = (req, res, next) => {
       let html; try { html = fs.readFileSync(path.join(PUBDIR, 'nathan.html'), 'utf8'); } catch (e) { return next(); }
-      if (!/nathan-live\.js/.test(html)) {
-        const tag = '<script src="/nathan-live.js"></script>';
-        const at = /<meta[^>]*charset[^>]*>/i.test(html) ? /<meta[^>]*charset[^>]*>/i : /<head[^>]*>/i;   // before the page's own scripts, after the charset tag
-        html = at.test(html) ? html.replace(at, m => m + tag) : tag + html;
-      }
+      // Nathan's page is the shared admin dashboard now (public/nathan.html), so the old overlay is not injected.
       res.set('Cache-Control', 'no-store'); res.type('html').send(html);
     };
     app.get('/nathan.html', nathanPage);

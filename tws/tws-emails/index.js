@@ -2,11 +2,14 @@
 require('./load-env');
 
 const events = require('./events');
+const { render, NAMES } = require('./templates');
 const { startReminders, tick } = require('./reminders');
 const { getUpcomingSessions, setDbProvider } = require('./sessions');
 
 module.exports = {
   ...events,
+  render,
+  NAMES,
   startReminders,
   runRemindersOnce: tick,
   getUpcomingSessions,

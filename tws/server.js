@@ -88,6 +88,8 @@ async function mail(to, subject, text, html, attachments) {
   try { save(); } catch { }
   return rec;
 }
+// Tells the owner (ADMIN_EMAIL / NATHAN_EMAIL) when something needs action. Never throws.
+const alertAdmin = (subject, text) => [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, subject, text).catch(() => { }));
 const receipt = o => 'Thank you for your order at Trader WorkStation.\n\n' +
   o.items.map(i => '- ' + i.name + ' x ' + i.quantity).join('\n') + '\n\nTotal: ' + money(o.amount) + (o.code ? ' (code ' + o.code + ')' : '') +
   '\n\nLicence keys:\n' + (o.licenses || []).map(l => '- ' + l.name + ': ' + l.key).join('\n') +
@@ -173,19 +175,21 @@ async function sendPaymentCards(o, s) {
   await twsEmails.sendPaymentReceived(u, Object.assign({}, ordMeta, { transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder })).catch(() => { });
 }
 
-async function sendPack(o) {
+async function sendPack(o, resend) {
   const L = o.ts, to = L.delivery_email || o.email;
   if (!to) { L.pack_error = 'No email address on this order.'; save(); return; }
-  const files = packFiles(o), size = files.reduce((n, f) => n + f.size, 0), link = orderLink(o);
-  let why = '';
-  if (!files.length) why = 'No zip found. Put the pack in the downloads folder as <product-id>.zip (or order-' + o.id + '.zip for this customer only), then press Resend pack.';
-  else if (size > MAXMAIL) why = 'The zip is bigger than 20 MB so it was not attached. The customer can download it from the order page.';
-  if (why) {
+  const found = packFiles(o), size = found.reduce((n, f) => n + f.size, 0), link = orderLink(o);
+  if (!found.length) {
+    const why = 'No zip found. Put the pack in the downloads folder as <product-id>.zip (or order-' + o.id + '.zip for this customer only), then press Resend pack.';
     L.pack_error = why;
     tsHist(o, 'Pack not emailed: ' + why);
     save();
+    alertAdmin('Pack missing: order #' + o.id, why + '\n\nCustomer: ' + o.email + '\nOrder page: ' + link + '\n');
     return;
   }
+  // A zip over 20 MB cannot be attached, so the customer still gets the email with the download link.
+  const files = size > MAXMAIL ? [] : found;
+  if (!files.length) tsHist(o, 'Pack is over 20 MB, so the email carries a download link instead of an attachment');
   let delivered = false, errMsg = '';
   if (twsEmails) {
     try {
@@ -195,12 +199,13 @@ async function sendPack(o) {
         deliveryDate: shortDate(),
         orderUrl: link,
         attachments: files,
+        salt: resend ? String(Date.now()) : '',
       });
       delivered = Boolean(r && r.sent && !(r.result && r.result.dryRun));
       if (!delivered) errMsg = r && r.reason === 'invalid_email' ? 'Invalid customer email.' : 'The email was not delivered.';
     } catch (e) { errMsg = String((e && e.message) || e || 'The email was not delivered.').slice(0, 200); }
   } else {
-    const text = 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.\n\nYour pack is attached to this email as a zip file.\n\nYou can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
+    const text = 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.\n\n' + (files.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
     const rec = await mail(to, 'Your indicator pack is ready', text, undefined, files);
     delivered = !!rec.sent;
     if (!delivered) errMsg = rec.error || 'The email was not delivered.';
@@ -243,7 +248,7 @@ async function reconcile(o) {
 }
 const publicOrder = o => ({
   status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
-  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at
+  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at
 });
 
 // ---- cart, prices, discount codes ----
@@ -342,7 +347,10 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), (req, res) => {
     const o = db.orders.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
     const reason = (obj.last_payment_error && obj.last_payment_error.message) || 'Payment failed';
     console.warn('[webhook] payment_intent.payment_failed:', obj.id, reason);
-    if (o && o.status === 'pending') { o.last_payment_error = String(reason).slice(0, 300); save(); }
+    if (o && o.status === 'pending') {
+      o.last_payment_error = String(reason).slice(0, 300); save();
+      if (twsEmails && o.email) twsEmails.sendPaymentFailed(orderUser(o), { id: o.id, product: orderProductSummary(o), reason: String(reason).slice(0, 200), orderUrl: orderLink(o), attempt: obj.id }).catch(() => { });
+    }
   } else if (t === 'charge.refunded' && obj.refunded && obj.amount_refunded > 0) {
     const o = db.orders.find(x => x.payment_intent === obj.payment_intent || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
     if (o && o.status !== 'refunded') {
@@ -358,7 +366,8 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), (req, res) => {
   res.json({ received: true });
 });
 
-app.use(express.json({ limit: '50kb' }));
+// The refund form can carry a PDF proof (up to 5 MB), so only that route gets a bigger limit.
+app.use((req, res, next) => (req.path === '/api/refund' ? next() : express.json({ limit: '50kb' })(req, res, next)));
 const err = (res, code, msg) => res.status(code).json({ error: msg });
 
 // ---- public API ----
@@ -398,6 +407,29 @@ app.post('/api/checkout', async (req, res) => {
     err(res, 500, 'Payment could not be started. Please try again in a minute, or contact us if it keeps happening.');
   }
 });
+
+// ---- refunds: customer application, owner verify/revoke, and the emails for each step ----
+const PROOF_DIR = path.join(DATA, 'refund-proofs'), PROOF_MAX = 5 * 1024 * 1024;
+const refundPublic = o => {
+  const r = o.refund_request;
+  if (!r && o.status !== 'refund_requested') return null;
+  const status = o.status === 'refunded' ? 'verified' : o.status === 'refund_requested' && !(r && r.decision === 'verified') ? 'requested' : (r && r.decision) || 'requested';
+  return { status, requested_at: r ? r.requested_at : null, decided_at: r ? r.decided_at || null : null, note: r && r.decision === 'revoked' ? r.decision_note || '' : '' };
+};
+// kind: applied | verified | revoked. The customer always gets it; the zip address too when it is a different email.
+const refundMail = (o, kind, extra) => {
+  if (!twsEmails) return;
+  const r = o.refund_request || {};
+  const base = { id: o.id, product: orderProductSummary(o), amount: money(o.amount), cardBrand: o.card_brand || '', cardLast4: o.card_last4 || '', orderUrl: orderLink(o) };
+  const copy = r.delivery_email && r.delivery_email !== String(o.email || '').toLowerCase() ? [{ to: r.delivery_email, tag: ':zip' }] : [];
+  [{ to: o.email, tag: '' }].concat(copy).forEach(rc => {
+    if (!rc.to) return;
+    const u = orderUser(o, '', rc.to), tag = rc.tag;
+    if (kind === 'applied') twsEmails.sendRefundVerified(u, Object.assign({}, base, { requestDate: shortDate(r.requested_at), refundStatus: 'Refund Request Received', requestId: (r.requested_at || '') + tag })).catch(() => { });
+    else if (kind === 'verified') twsEmails.sendRefundIssued(u, Object.assign({}, base, { refundDate: shortDate(), refundReference: (extra && extra.ref) || o.refund_id || '', requestId: tag })).catch(() => { });
+    else if (kind === 'revoked') twsEmails.sendRefundNotVerified(u, Object.assign({}, base, { requestDate: shortDate(r.requested_at), decisionDate: shortDate(r.decided_at), note: (extra && extra.note) || '', requestId: (r.decided_at || '') + tag })).catch(() => { });
+  });
+};
 
 app.get('/api/order', async (req, res) => {
   const o = db.orders.find(x => x.session_id === req.query.session_id);
@@ -479,12 +511,34 @@ app.post('/api/reviews', (req, res) => {
   save(); res.json({ ok: true });
 });
 
-app.post('/api/refund', (req, res) => {
-  const o = db.orders.find(x => x.session_id === (req.body || {}).session_id);
+app.post('/api/refund', express.json({ limit: '8mb' }), (req, res) => {
+  const b = req.body || {};
+  const o = db.orders.find(x => x.session_id === b.session_id);
   if (!o) return err(res, 404, 'Order not found');
   if (!refundable(o)) return err(res, 400, 'Refunds are possible within ' + REFUND_DAYS + ' days of payment.');
-  o.status = 'refund_requested'; o.refund_reason = String((req.body || {}).reason || '').slice(0, 500); save();
-  if (twsEmails && o.email) twsEmails.sendRefundVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), amount: money(o.amount), requestDate: shortDate(), refundStatus: 'Refund Request Received', cardBrand: o.card_brand || '', cardLast4: o.card_last4 || '', orderUrl: orderLink(o) }).catch(() => { });
+  const reason = String(b.reason || '').trim().slice(0, 500);
+  if (!reason) return err(res, 400, 'Please tell us why you want a refund.');
+  const payDate = String(b.payment_date || '').trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate) || isNaN(Date.parse(payDate)) || payDate > new Date().toISOString().slice(0, 10)) return err(res, 400, 'Please enter the date you paid for this order (not in the future).');
+  const cid = String(b.customer_id || '').replace(/[\s-]/g, '');
+  if (needsTsId(o) && !validTsId(cid)) return err(res, 400, 'Please enter your TradeStation Customer ID (4 to 12 digits).');
+  const delivery = String(b.delivery_email || '').trim().toLowerCase();
+  if (delivery && !validEmail(delivery)) return err(res, 400, 'Please enter a valid email address for the refund zip file.');
+  let proof = null;
+  const raw = String(b.proof_pdf || '').replace(/^data:application\/pdf;base64,/, '');
+  if (raw) {
+    const buf = Buffer.from(raw, 'base64');
+    if (buf.length > PROOF_MAX) return err(res, 400, 'The PDF is larger than 5 MB. Please upload a smaller file.');
+    if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return err(res, 400, 'Please upload a PDF file.');
+    fs.mkdirSync(PROOF_DIR, { recursive: true });
+    const file = o.id + '-' + crypto.randomBytes(8).toString('hex') + '.pdf';
+    fs.writeFileSync(path.join(PROOF_DIR, file), buf);
+    proof = { file, name: String(b.proof_name || 'proof.pdf').replace(/[^\w.\- ]/g, '').slice(0, 80) || 'proof.pdf', size: buf.length, uploaded_at: now() };
+  }
+  o.refund_request = { requested_at: now(), reason, customer_id: cid, delivery_email: delivery && delivery !== String(o.email || '').toLowerCase() ? delivery : '', payment_date: payDate, proof, decision: '', decided_at: null, decision_note: '' };
+  o.refund_reason = reason;
+  o.status = 'refund_requested'; save();
+  refundMail(o, 'applied');
   res.json({ ok: true });
 });
 
@@ -629,8 +683,9 @@ app.post('/api/auth/google', async (req, res) => {
   save(); setCookie(req, res, token, 30 * 86400);
   if (isNew) {
     sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
-  } else if (twsEmails && u.email) {
-    twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
+  } else {
+    if (!u.welcome_ok) sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+    if (twsEmails && u.email) twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
       time: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
       device: formatDevice(req.get('user-agent')),
       location: cleanIp(req.get('cf-connecting-ip') || req.ip)
@@ -653,6 +708,7 @@ const admin = (req, res, next) => {
   const t = (req.get('authorization') || '').replace(/^Bearer /, '');
   const a = Buffer.from(t), b = Buffer.from(ADMIN);
   if (a.length === b.length && crypto.timingSafeEqual(a, b)) { req.actor = 'Admin'; return next(); }
+  if (t && typeof NATHAN === 'string' && tokEq(t, NATHAN)) { req.actor = 'Nathan'; return next(); }
   err(res, 401, 'Unauthorized');
 };
 // ---- Nathan's dashboard: his own login (NATHAN_TOKEN, or auto-made in data/nathan-token.txt); the main admin token also works ----
@@ -827,30 +883,127 @@ app.post('/api/admin/resend', admin, (req, res) => {
   if (!o || !isPaidLike(o) || !o.email) return err(res, 400, 'Order has no email or is not paid.');
   mail(o.email, 'Your Trader WorkStation order', receipt(o)).then(() => res.json({ ok: true }));
 });
+const INV_META = {
+  welcome: { title: 'Welcome Invitation', when: 'Sent once on a user\'s first Google sign-in', kind: 'Invitation' },
+  signedIn: { title: 'Sign-In Security Notice', when: 'Sent after each Google sign-in', kind: 'Notification' },
+  orderPlaced: { title: 'Order Confirmation', when: 'Sent when a checkout order is confirmed', kind: 'Notification' },
+  paymentReceived: { title: 'Payment Receipt', when: 'Sent after Stripe confirms payment', kind: 'Notification' },
+  paymentFailed: { title: 'Payment Failed Notice', when: 'Sent when a payment attempt fails', kind: 'Reminder' },
+  customerIdEntered: { title: 'Customer ID Submitted', when: 'Sent when TradeStation Customer ID is submitted', kind: 'Notification' },
+  customerIdVerified: { title: 'Customer ID Verified', when: 'Sent when TradeStation Customer ID is approved', kind: 'Notification' },
+  customerIdUnsuccessful: { title: 'Customer ID Action Needed', when: 'Sent when a Customer ID check needs correction', kind: 'Reminder' },
+  packSent: { title: 'Product Pack Delivered', when: 'Sent when the indicator ZIP pack is emailed', kind: 'Notification' },
+  orderCompleted: { title: 'Download & Review Invitation', when: 'Sent after real product files are downloaded', kind: 'Invitation' },
+  refundVerified: { title: 'Refund Request Under Review', when: 'Sent when a refund application is received', kind: 'Notification' },
+  refundIssued: { title: 'Refund Processed', when: 'Sent after Stripe confirms a completed refund', kind: 'Notification' },
+  refundNotVerified: { title: 'Refund Not Verified', when: 'Sent if a pending refund request is declined', kind: 'Notification' },
+  'liveSession-day': { title: 'Live Session Day-Of Reminder', when: 'Sent on the morning of a scheduled live session', kind: 'Reminder' },
+  'liveSession-soon': { title: 'Live Session 30-Min Reminder', when: 'Sent 30 minutes before a live session starts', kind: 'Reminder' },
+};
+const invRegistry = () => {
+  const names = (twsEmails && Array.isArray(twsEmails.NAMES) ? twsEmails.NAMES : Object.keys(INV_META).filter(k => !k.startsWith('liveSession-'))).concat(['liveSession-day', 'liveSession-soon']);
+  return names.map(id => Object.assign({ id, title: id, when: 'Triggered by event', kind: 'Template' }, INV_META[id] || {}));
+};
+const resolveSegment = seg => {
+  const seen = new Map(), add = (email, name) => {
+    const e = String(email || '').trim().toLowerCase();
+    if (!validEmail(e) || seen.has(e)) return;
+    seen.set(e, { email: e, name: String(name || e.split('@')[0]).slice(0, 100) });
+  };
+  if (seg === 'all_users') db.users.forEach(u => add(u.email, u.name));
+  else if (String(seg).startsWith('buyers:')) {
+    const pid = seg.slice(7);
+    db.orders.filter(o => isPaidLike(o) && o.items.some(i => i.id === pid)).forEach(o => add(o.email, orderUser(o).name));
+  } else if (String(seg).startsWith('registrants:')) {
+    const sid = Number(seg.slice(12));
+    db.inbox.filter(m => m.kind === 'live' && m.sessionId === sid).forEach(m => add(m.email, m.name));
+  }
+  return Array.from(seen.values());
+};
+const safePublicUrl = () => {
+  const raw = String(process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  return raw && !/^https?:\/\/(localhost|127\.0\.0\.1)|trycloudflare\.com|ngrok/i.test(raw) ? raw : '';
+};
+app.get('/api/admin/invitations', admin, (req, res) => {
+  const segs = [{ id: 'all_users', label: 'All signed-in users (' + resolveSegment('all_users').length + ')' }]
+    .concat(products.map(p => ({ id: 'buyers:' + p.id, label: 'Buyers: ' + p.name + ' (' + resolveSegment('buyers:' + p.id).length + ')' })))
+    .concat((db.sessions || []).filter(s => !s.cancelled).map(s => ({ id: 'registrants:' + s.id, label: 'Registrants: ' + s.title + ' (' + resolveSegment('registrants:' + s.id).length + ')' })));
+  const history = twsEmails && twsEmails.getHistory ? twsEmails.getHistory() : [];
+  const pub = safePublicUrl();
+  res.json({ templates: invRegistry(), segments: segs, history, publicSiteUrl: pub || 'https://traderworkstation.com', publicSiteConfigured: !!pub });
+});
+app.get('/api/admin/invitations/preview', admin, (req, res) => {
+  if (!twsEmails || !twsEmails.renderPublicPreview) return err(res, 503, 'Email system not ready.');
+  const tpl = String(req.query.template || '');
+  if (!invRegistry().some(t => t.id === tpl)) return err(res, 404, 'Unknown template.');
+  try {
+    const rendered = twsEmails.renderPublicPreview(tpl);
+    res.json({ template: tpl, subject: rendered.subject, html: rendered.html || '', text: rendered.text || '' });
+  } catch (e) { err(res, 400, e.message || 'Could not preview template.'); }
+});
+app.post('/api/admin/invitations/send', admin, async (req, res) => {
+  if (!twsEmails || !twsEmails.sendManualTemplate) return err(res, 503, 'Email system not ready.');
+  const b = req.body || {}, tpl = String(b.template || '');
+  if (!invRegistry().some(t => t.id === tpl)) return err(res, 400, 'Unknown template.');
+  let recipients = [], segLabel = '';
+  if (b.mode === 'segment') {
+    segLabel = String(b.segment || '');
+    recipients = resolveSegment(segLabel);
+    if (!recipients.length) return err(res, 400, 'No valid recipients found in that segment.');
+  } else {
+    const e = String(b.email || '').trim().toLowerCase();
+    if (!validEmail(e)) return err(res, 400, 'Please enter a valid recipient email address.');
+    const known = db.users.find(u => u.email && u.email.toLowerCase() === e);
+    recipients = [{ email: e, name: (known && known.name) || String(b.name || e.split('@')[0]) }];
+  }
+  const results = [];
+  for (const r of recipients) {
+    const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, forceResend: !!b.forceResend, segment: segLabel });
+    results.push({ recipient: r.email, status: out.status || (out.sent ? 'sent' : 'failed'), reason: out.reason || '', error: out.error || '' });
+  }
+  res.json({ ok: true, results, history: twsEmails.getHistory() });
+});
 app.post('/api/admin/refund', admin, async (req, res) => {
   const { id, action, note } = req.body || {};
   const o = db.orders.find(x => x.id === id);
   if (!['approve', 'reject'].includes(action)) return err(res, 400, 'Bad action');
   if (!o || !isPaidLike(o) || (action === 'reject' && o.status !== 'refund_requested')) return err(res, 400, 'Order cannot be changed.');
-  if (action === 'reject') { o.status = 'paid'; o.admin_note = String(note || '').slice(0, 500); save(); return res.json({ ok: true }); }
+  const note_ = String(note || '').slice(0, 500);
+  const decide = decision => { if (o.refund_request) { o.refund_request.decision = decision; o.refund_request.decided_at = now(); o.refund_request.decision_note = note_; } };
+  // Revoke: the request is declined. The customer is emailed and can apply again.
+  if (action === 'reject') { o.status = 'paid'; o.admin_note = note_; decide('revoked'); save(); refundMail(o, 'revoked', { note: note_ }); return res.json({ ok: true }); }
+  // Verify: refund through Stripe, then the customer is emailed.
   if (!o.payment_intent) return err(res, 400, 'Cannot confirm Stripe refund: no Stripe payment intent on this order.');
   try {
     const ref = await stripe.refunds.create({ payment_intent: o.payment_intent });
     if (!ref || !ref.id || ref.status === 'failed' || ref.status === 'canceled') {
       return err(res, 502, 'Stripe did not confirm the refund' + (ref && ref.failure_reason ? ': ' + ref.failure_reason : '.'));
     }
-    o.refund_id = ref.id;
-    o.admin_note = String(note || '').slice(0, 500);
+    o.refund_id = ref.id; o.admin_note = note_;
     if (ref.status === 'succeeded') {
-      o.status = 'refunded'; revokeOnRefund(o); save();
-      const u = orderUser(o);
-      if (twsEmails && u.email) twsEmails.sendRefundIssued(u, { id: o.id, product: orderProductSummary(o), amount: money(o.amount), cardBrand: o.card_brand || '', cardLast4: o.card_last4 || '', refundDate: shortDate(), refundReference: ref.id, orderUrl: orderLink(o) }).catch(() => { });
-      else if (u.email) mail(u.email, 'Your refund', 'Your order was refunded in full. It can take a few days to show on your statement.\n').catch(() => { });
+      o.status = 'refunded'; revokeOnRefund(o); decide('verified'); save();
+      refundMail(o, 'verified', { ref: ref.id });
       return res.json({ ok: true });
     }
-    save();
+    decide('verified'); save();
     return res.json({ ok: true, pending: true });
   } catch (e) { console.error('refund failed:', e.message); err(res, 502, 'Stripe refused the refund: ' + e.message); }
+});
+app.get('/api/admin/refunds', admin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json(db.orders.filter(o => o.refund_request || o.status === 'refund_requested').slice().reverse().map(o => {
+    const r = o.refund_request || {};
+    const status = o.status === 'refunded' || r.decision === 'verified' ? 'verified' : o.status === 'refund_requested' ? 'requested' : (r.decision || 'none');
+    return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', customer_id: r.customer_id || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };
+  }));
+});
+app.get('/api/admin/refund-proof/:id', admin, (req, res) => {
+  const o = db.orders.find(x => String(x.id) === String(req.params.id));
+  const f = o && o.refund_request && o.refund_request.proof && o.refund_request.proof.file;
+  if (!f || !/^\d+-[a-f0-9]{16}\.pdf$/.test(f)) return err(res, 404, 'No proof was uploaded for this refund.');
+  const full = path.join(PROOF_DIR, f);
+  if (!fs.existsSync(full)) return err(res, 404, 'The proof file is missing from the server.');
+  res.set('Cache-Control', 'no-store'); res.type('application/pdf'); res.sendFile(full);
 });
 app.get('/api/admin/licenses', admin, (req, res) => res.json(db.orders.filter(o => o.ts && isPaidLike(o) || (o.ts && o.status === 'refunded')).reverse().map(o => ({ id: o.id, email: o.email, product: tsNames(o), paid_at: o.paid_at, order_status: o.status, customer_id: o.ts.id, delivery_email: o.ts.delivery_email || o.email, placed_at: o.paid_at, pack_sent_at: o.ts.pack_sent_at || null, pack_error: o.ts.pack_error || '', downloaded_at: o.ts.downloaded_at || null, reviewed: db.reviews.some(r => r.order_id === o.id), status: o.ts.status, submitted_at: o.ts.submitted_at, decided_at: o.ts.decided_at, note: o.ts.note, history: o.ts.history || [] }))));
 const licenseHandler = (req, res) => {
@@ -865,12 +1018,15 @@ const licenseHandler = (req, res) => {
   else if (action === 'reject') { if (L.status !== 'pending') return err(res, 400, 'Only requests waiting for approval can be sent back.'); L.status = 'rejected'; L.note = n; tsHist(o, 'Sent back: ' + (n || 'no reason') + by); }
   else if (action === 'revoke') { if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.'); L.status = 'revoked'; L.note = n; tsHist(o, 'Revoked' + by); }
   else if (action === 'reactivate') { if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.'); L.status = 'active'; L.note = ''; tsHist(o, 'Re-activated' + by); }
-  else if (action === 'resend') { if (L.status !== 'active') return err(res, 400, 'Approve the licence first.'); L.decided_at = L.decided_at || now(); save(); sendPack(o).catch(() => { }); return res.json({ ok: true }); }
+  else if (action === 'resend') { if (L.status !== 'active') return err(res, 400, 'Approve the licence first.'); L.decided_at = L.decided_at || now(); save(); sendPack(o, true).catch(() => { }); return res.json({ ok: true }); }
   else return err(res, 400, 'Bad action');
   L.decided_at = now(); save();
   const link = orderLink(o);
   if (action === 'approve') sendPack(o).catch(() => { });
-  if (o.email && action === 'reject') mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => { });
+  if (o.email && action === 'reject') {
+    if (twsEmails) twsEmails.sendCustomerIdUnsuccessful(orderUser(o), { id: o.id, product: orderProductSummary(o), note: n, orderUrl: link, decidedAt: L.decided_at }).catch(() => { });
+    else mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => { });
+  }
   res.json({ ok: true });
 };
 app.post('/api/admin/licenses', admin, licenseHandler);

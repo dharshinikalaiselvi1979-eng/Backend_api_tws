@@ -2,7 +2,7 @@
 require('./load-env');
 
 // ---------------------------------------------------------------------------
-// Trader WorkStation — Aggregator for 10 Distinct Responsive Email Templates
+// Trader WorkStation — Aggregator for 13 Distinct Responsive Email Templates
 // ---------------------------------------------------------------------------
 
 const S = require('./templates/_shared');
@@ -18,6 +18,9 @@ const TEMPLATES = {
   orderCompleted: require('./templates/orderCompleted'),
   refundVerified: require('./templates/refundVerified'),
   refundIssued: require('./templates/refundIssued'),
+  paymentFailed: require('./templates/paymentFailed'),
+  customerIdUnsuccessful: require('./templates/customerIdUnsuccessful'),
+  refundNotVerified: require('./templates/refundNotVerified'),
 };
 
 function render(name, { user, order, extra } = {}) {
@@ -31,7 +34,7 @@ function render(name, { user, order, extra } = {}) {
     customerName: S.customerDisplayName(user),
     order: order || {},
     extra: extra || {},
-    L: S.links(),
+    L: S.links(extra),
   };
   return build(d);
 }

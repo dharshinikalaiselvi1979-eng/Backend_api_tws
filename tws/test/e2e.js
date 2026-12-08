@@ -1,5 +1,6 @@
 // End-to-end test against a fake Stripe. Run: npm test
-const http = require('http'), fs = require('fs'), os = require('os'), path = require('path');
+const http = require('http'), fs = require('fs'), os = require('os'), path = require('path'), crypto = require('crypto');
+const { SMTPServer } = require('smtp-server');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-'));
 let n = 0; const sessions = {}, refunds = [];
 const mock = http.createServer((req, res) => {
@@ -8,21 +9,35 @@ const mock = http.createServer((req, res) => {
     const u = req.url.split('?')[0];
     if (req.method === 'POST' && u === '/v1/checkout/sessions') { const id = 'cs_test_' + (++n); sessions[id] = { id, object: 'checkout.session', url: 'https://checkout.stripe.test/' + id, payment_status: 'unpaid', status: 'open' }; return send(sessions[id]); }
     if (req.method === 'GET' && u.startsWith('/v1/checkout/sessions/')) return send(sessions[u.split('/').pop()] || {});
-    if (req.method === 'POST' && u === '/v1/refunds') { refunds.push(b); return send({ id: 're_1', object: 'refund' }); }
+    if (req.method === 'POST' && u === '/v1/refunds') { refunds.push(b); return send({ id: 're_1', object: 'refund', status: 'succeeded' }); }
     if (u.startsWith('/__pay/')) { const s = sessions[u.split('/').pop()]; s.payment_status = 'paid'; s.status = 'complete'; s.payment_intent = 'pi_' + s.id; s.customer_details = { email: 'buyer@example.com' }; return send(s); }
     res.statusCode = 404; send({ error: { message: 'no' } });
   });
 });
 const mockTts = http.createServer((req, res) => { let b = ''; req.on('data', c => b += c); req.on('end', () => { mockTts.hits++; res.setHeader('Content-Type', 'audio/mpeg'); res.end(Buffer.concat([Buffer.from('ID3'), Buffer.alloc(64, 7)])); }); });
 mockTts.hits = 0; mockTts.listen(0);
+const smtp = new SMTPServer({ disabledCommands: ['AUTH', 'STARTTLS'], onData(s, _ses, cb) { s.resume(); s.on('end', cb); } });
+const { publicKey, privateKey } = crypto.generateKeyPairSync('rsa', { modulusLength: 2048 });
+const jwk = publicKey.export({ format: 'jwk' }); jwk.kid = 'e2e-kid';
+const certsSrv = http.createServer((req, res) => { res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify({ keys: [jwk] })); });
+const makeGoogleJwt = (sub, email, name) => {
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url');
+  const h = b64({ alg: 'RS256', kid: 'e2e-kid', typ: 'JWT' });
+  const p = b64({ iss: 'https://accounts.google.com', aud: 'test-google-client', sub, email, email_verified: true, name, exp: Math.floor(Date.now() / 1000) + 3600 });
+  return `${h}.${p}.${crypto.sign('RSA-SHA256', Buffer.from(`${h}.${p}`), privateKey).toString('base64url')}`;
+};
 let pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + m); };
-mock.listen(0, async () => {
-  process.env.STRIPE_SECRET_KEY = 'sk_test_x'; process.env.STRIPE_MOCK_PORT = mock.address().port;
+smtp.listen(0, '127.0.0.1', () => certsSrv.listen(0, '127.0.0.1', () => mock.listen(0, async () => {
+  process.env.STRIPE_SECRET_KEY = 'sk_test_x'; process.env.STRIPE_MOCK_PORT = mock.address().port; process.env.STRIPE_CATALOG = 'off';
+  process.env.OVERRIDE_PRICE_USD = '0'; process.env.DRY_RUN = 'false';
+  process.env.SMTP_HOST = '127.0.0.1'; process.env.SMTP_PORT = String(smtp.server.address().port); process.env.SMTP_SECURE = 'false';
+  process.env.SMTP_USER = 'noreply@traderworkstation.example'; process.env.RESEND_API_KEY = '';
+  process.env.GOOGLE_CLIENT_ID = 'test-google-client'; process.env.GOOGLE_CERTS_URL = 'http://127.0.0.1:' + certsSrv.address().port;
   process.env.DATA_DIR = path.join(tmp, 'data'); process.env.DL_DIR = path.join(tmp, 'dl'); process.env.ADMIN_TOKEN = 'secret'; process.env.OPENAI_API_KEY = 'test-key'; process.env.TTS_URL = 'http://localhost:' + mockTts.address().port + '/v1/audio/speech';
   const app = require('../server.js'); const srv = app.listen(0);
   const B = 'http://localhost:' + srv.address().port, mockB = 'http://localhost:' + mock.address().port;
-  const J = (u, o = {}, tok) => fetch(B + u, { ...o, headers: { 'Content-Type': 'application/json', ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } }).then(async r => ({ s: r.status, d: await r.json().catch(() => null), r }));
+  const J = (u, o = {}, tok) => fetch(B + u, { ...o, headers: { 'Content-Type': 'application/json', ...(o.headers || {}), ...(tok ? { Authorization: 'Bearer ' + tok } : {}) } }).then(async r => ({ s: r.status, d: await r.json().catch(() => null), r }));
   const P = (u, body, tok) => J(u, { method: 'POST', body: JSON.stringify(body) }, tok);
   try {
     ok((await J('/api/products')).d.length === 8, '8 products listed');
@@ -31,7 +46,7 @@ mock.listen(0, async () => {
     ok((await P('/api/checkout', { items: [{ id: 'nope', quantity: 1 }] })).s === 400, 'unknown product rejected');
     const demo = await P('/api/checkout', { demo: true, items: [{ id: 'order-flow-mastery', quantity: 0 }] });
     ok(demo.s === 400, 'demo/free checkout does not exist');
-    const c = await P('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 2 }, { id: 'risk-management-playbook', quantity: 1 }] });
+    const c = await P('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 2 }, { id: 'technical-analysis-blueprint', quantity: 1 }] });
     ok(c.s === 200 && c.d.url.includes('cs_test_1'), 'checkout returns Stripe url');
     const OID1 = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0].id;
     let o = (await J('/api/order?session_id=cs_test_1')).d;
@@ -41,17 +56,19 @@ mock.listen(0, async () => {
     o = (await J('/api/order?session_id=cs_test_1')).d;
     ok(o.status === 'paid' && o.licenses.length === 3 && /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/.test(o.licenses[0].key), 'paid: 3 licence keys, correct format');
     ok(o.refundable === true, 'refundable inside window');
-    const d1 = await fetch(B + '/download/' + o.token + '/order-flow-mastery');
+    ok((await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 403, 'tradestation indicator waits for Customer ID verification');
+    const d1 = await fetch(B + '/download/' + o.token + '/technical-analysis-blueprint');
     ok(d1.status === 200 && /not been uploaded/.test(await d1.text()), 'placeholder download works');
-    fs.mkdirSync(path.join(tmp, 'dl'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'dl', 'order-flow-mastery.pdf'), '%PDF-1.4 test');
-    const d2 = await fetch(B + '/download/' + o.token + '/vwap-pro');
+    fs.mkdirSync(path.join(tmp, 'dl'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'dl', 'technical-analysis-blueprint.pdf'), '%PDF-1.4 test');
+    const d2 = await fetch(B + '/download/' + o.token + '/momentum-heatmap');
     ok(d2.status === 200 && (await d2.text()).startsWith('%PDF'), 'real PDF served (also via alias)');
     ok((await fetch(B + '/download/' + o.token + '/forex-fundamentals-macro')).status === 404, 'product not in order gets 404');
     ok((await P('/api/admin/refund', { id: OID1, action: 'approve' })).s === 401, 'admin refund needs token');
-    ok((await P('/api/refund', { session_id: 'cs_test_1', reason: 'changed my mind' })).d.ok, 'refund requested');
+    const today = new Date().toISOString().slice(0, 10);
+    ok((await P('/api/refund', { session_id: 'cs_test_1', reason: 'changed my mind', payment_date: today, customer_id: '123456' })).d.ok, 'refund requested');
     ok((await J('/api/order?session_id=cs_test_1')).d.status === 'refund_requested', 'status refund_requested');
     ok((await P('/api/admin/refund', { id: OID1, action: 'reject', note: 'no' }, 'secret')).d.ok && (await J('/api/order?session_id=cs_test_1')).d.status === 'paid', 'reject returns to paid');
-    await P('/api/refund', { session_id: 'cs_test_1' });
+    await P('/api/refund', { session_id: 'cs_test_1', reason: 'changed my mind again', payment_date: today, customer_id: '123456' });
     const ap = await P('/api/admin/refund', { id: OID1, action: 'approve' }, 'secret');
     ok(ap.d.ok && refunds.length === 1, 'approve refunds through Stripe');
     o = (await J('/api/order?session_id=cs_test_1')).d;
@@ -165,29 +182,31 @@ mock.listen(0, async () => {
     // auth & welcome email tests
     const cfg = (await J('/api/config')).d;
     ok(cfg && typeof cfg.refundDays === 'number', 'config returns refundDays');
-    ok((await P('/api/auth/google', {})).s === 400, 'google auth requires credential');
+    ok((await P('/api/auth/google', {})).s === 401, 'google auth requires valid credential');
 
-    const mockPayload = Buffer.from(JSON.stringify({ sub: 'google_123', email: 'alice@example.com', name: 'Alice Trader', picture: 'https://example.com/pic.jpg', email_verified: true })).toString('base64');
-    const mockCred = 'eyJhbGciOiJSUzI1NiJ9.' + mockPayload + '.fake_signature';
-    const auth1 = (await P('/api/auth/google', { credential: mockCred })).d;
-    ok(auth1.isNewUser === true && auth1.user.email === 'alice@example.com' && auth1.token, 'new google user created with jwt token');
-    const outboxMsg = store().outbox.find(m => m.to === 'alice@example.com');
-    ok(outboxMsg && outboxMsg.subject === 'Welcome to TraderWorkStation!' && outboxMsg.text.includes('Welcome to TraderWorkStation, Alice Trader!'), 'welcome email sent to first-time user');
+    const mockCred = makeGoogleJwt('google_123', 'alice@example.com', 'Alice Trader');
+    const authRes1 = await P('/api/auth/google', { credential: mockCred });
+    const auth1 = authRes1.d;
+    const cookie1 = (authRes1.r.headers.get('set-cookie') || '').split(';')[0];
+    await sleep(200);
+    ok(auth1.isNew === true && auth1.user.email === 'alice@example.com' && cookie1.startsWith('tws_session='), 'new google user created with tws_session cookie');
+    const outboxMsg = store().outbox.find(m => m.to === 'alice@example.com' && /Welcome/i.test(m.subject));
+    ok(outboxMsg && outboxMsg.subject.includes('Welcome to Trader WorkStation'), 'welcome email sent to first-time user');
 
     const auth2 = (await P('/api/auth/google', { credential: mockCred })).d;
-    ok(auth2.isNewUser === false && auth2.user.email === 'alice@example.com', 'existing user signs in without isNewUser');
+    ok(auth2.isNew === false && auth2.user.email === 'alice@example.com', 'existing user signs in without isNew');
 
-    const meRes = (await J('/api/auth/me?token=' + auth1.token)).d;
-    ok(meRes.user.email === 'alice@example.com', 'auth/me verifies token');
+    const meRes = (await J('/api/auth/me', { headers: { Cookie: cookie1 } })).d;
+    ok(meRes.user && meRes.user.email === 'alice@example.com', 'auth/me verifies tws_session cookie');
 
-    const logoutRes = (await P('/api/auth/logout', {})).d;
+    const logoutRes = (await P('/api/auth/logout', {}, undefined)).d;
     ok(logoutRes.ok === true, 'logout clears session');
 
-    const loginPage = await (await fetch(B + '/login')).text();
-    ok(loginPage.includes('id="root"') && loginPage.includes('TraderWorkStation'), 'login route serves React application');
+    const welcomePage = await (await fetch(B + '/welcome.html')).text();
+    ok(welcomePage.includes('TraderWorkStation'), 'welcome page loads');
 
-    const dashPage = await (await fetch(B + '/dashboard')).text();
-    ok(dashPage.includes('id="root"'), 'dashboard route serves React application');
+    const dashPage = await (await fetch(B + '/dashboard.html')).text();
+    ok(dashPage.includes('Your dashboard') && dashPage.includes('Trader WorkStation'), 'dashboard page loads');
 
     ok((await J('/api/admin/users')).s === 401, 'admin/users requires token');
     const adminUsers = (await J('/api/admin/users', {}, 'secret')).d;
@@ -197,5 +216,5 @@ mock.listen(0, async () => {
     ok(/substantial risk of loss/.test(fs.readFileSync(path.join(__dirname, '..', 'public', 'rocket.js'), 'utf8')), 'risk line is in the shared footer');
   } catch (e) { fail++; console.error('ERROR', e); }
   console.log(`\n${pass} passed, ${fail} failed`);
-  srv.close(); mock.close(); mockTts.close(); process.exit(fail ? 1 : 0);
-});
+  srv.close(); mock.close(); mockTts.close(); certsSrv.close(); smtp.close(); fs.rmSync(tmp, { recursive: true, force: true }); process.exit(fail ? 1 : 0);
+})));
