@@ -2,24 +2,24 @@ services:
   - type: web
     name: trader-workstation-store
     runtime: node
-    plan: starter # Persistent Disk requires a paid Render plan (Starter or above)
+    plan: free # Uses Neon PostgreSQL + ephemeral filesystem (no paid Render Persistent Disk)
     rootDir: tws
     buildCommand: npm install
     startCommand: npm start
     healthCheckPath: /healthz
-    disk:
-      name: tws-persistent-data
-      mountPath: /var/data
-      sizeGB: 1
     envVars:
       - key: NODE_ENV
         value: production
       - key: HOST
         value: 0.0.0.0
-      - key: DATA_DIR
-        value: /var/data/data
-      - key: DL_DIR
-        value: /var/data/downloads
+      - key: STORAGE_MODE
+        value: postgres
+      - key: DATABASE_URL
+        sync: false # Neon pooled connection string (-pooler, ?sslmode=require)
+      - key: DIRECT_URL
+        sync: false # Neon direct non-pooler connection string (?sslmode=require)
+      - key: PG_MAX_FILE_MB
+        value: "25"
       - key: REFUND_DAYS
         value: "10"
       - key: DRY_RUN
@@ -42,21 +42,17 @@ services:
         sync: false
       - key: NATHAN_TOKEN
         sync: false
-      - key: SMTP_HOST
-        value: smtp.gmail.com
-      - key: SMTP_PORT
-        value: "587"
-      - key: SMTP_SECURE
-        value: "false"
-      - key: SMTP_USER
+      - key: GOOGLE_CLIENT_ID
         sync: false
-      - key: SMTP_PASS
-        sync: false
+      - key: RESEND_API_KEY
+        sync: false # HTTPS email delivery on port 443 (do NOT set SMTP_HOST on Render Free)
       - key: MAIL_FROM
+        sync: false
+      - key: MAIL_REPLY_TO
         sync: false
       - key: ADMIN_EMAIL
         sync: false
-      - key: GOOGLE_CLIENT_ID
+      - key: NATHAN_EMAIL
         sync: false
       - key: YOUTUBE_CLIENT_ID
         sync: false

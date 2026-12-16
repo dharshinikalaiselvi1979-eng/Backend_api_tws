@@ -19,32 +19,70 @@ const products = applyPriceOverride(baseProducts.map(p => Object.assign({}, p)))
 const byId = id => products.find(p => p.id === id);
 const byIdOrAlias = id => products.find(p => p.id === id || p.alias === id);
 
-// ---- storage: one JSON file, atomic writes ----
-fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive: true });
+// ---- storage: dual-mode (JSON file atomic writes OR Neon PostgreSQL via pg-store) ----
+const dbMod = require('./db');
+const pg = dbMod.isPostgresMode() ? require('./pg-store').createPgStore() : null;
+if (!pg) { fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive: true }); }
 const FILE = path.join(DATA, 'store.json');
 let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {} };
-try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch { }
-const save = () => { fs.writeFileSync(FILE + '.tmp', JSON.stringify(db)); fs.renameSync(FILE + '.tmp', FILE); };
-if (!db.posts) {
+if (!pg) {
+  try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch { }
+}
+const save = () => {
+  if (pg) return;
+  fs.writeFileSync(FILE + '.tmp', JSON.stringify(db)); fs.renameSync(FILE + '.tmp', FILE);
+};
+const nextId = async () => (pg ? pg.nextSeq() : ++db.seq);
+const syncOrderCache = ord => {
+  if (!ord) return ord;
+  const i = db.orders.findIndex(x => x.id === ord.id);
+  if (i >= 0) db.orders[i] = ord; else db.orders.push(ord);
+  return ord;
+};
+const syncUserCache = usr => {
+  if (!usr) return usr;
+  const i = db.users.findIndex(x => x.id === usr.id);
+  if (i >= 0) db.users[i] = usr; else db.users.push(usr);
+  return usr;
+};
+const storedFileKeys = new Set();
+const seedPosts = () => {
   const seed = JSON.parse(fs.readFileSync(path.join(__dirname, 'posts-seed.json'), 'utf8'));
-  db.posts = seed.map((p, i) => Object.assign({ id: ++db.seq, published: true, date: new Date(Date.now() - i * 864e5 * 3).toISOString() }, p));
+  return seed.map((p, i) => Object.assign({ id: i + 1, published: true, date: new Date(Date.now() - i * 864e5 * 3).toISOString() }, p));
+};
+if (!pg && !db.posts) {
+  db.posts = seedPosts().map(p => Object.assign({}, p, { id: ++db.seq }));
   save();
 }
 let ADMIN = process.env.ADMIN_TOKEN;
 const TOKFILE = path.join(DATA, 'admin-token.txt');
-if (!ADMIN) { try { ADMIN = fs.readFileSync(TOKFILE, 'utf8').trim(); } catch { } }
-if (!ADMIN) { ADMIN = crypto.randomBytes(12).toString('hex'); fs.writeFileSync(TOKFILE, ADMIN); }
+if (!ADMIN && !pg) { try { ADMIN = fs.readFileSync(TOKFILE, 'utf8').trim(); } catch { } }
+if (!ADMIN) {
+  ADMIN = crypto.randomBytes(12).toString('hex');
+  if (!pg) fs.writeFileSync(TOKFILE, ADMIN);
+  else console.warn('  !! ADMIN_TOKEN env var is missing in STORAGE_MODE=postgres; generated an ephemeral token for this run.');
+}
 
 // ---- TWS Email Lifecycle & Live Session Reminders ----
 let twsEmails = null;
 try {
   twsEmails = require('./tws-emails');
+  if (pg && twsEmails.setPgStore) twsEmails.setPgStore(pg);
   if (twsEmails.setDbProvider) twsEmails.setDbProvider(() => db);
   if (twsEmails.setRecorder) {
     twsEmails.setRecorder(r => {
-      db.outbox.push({ id: ++db.seq, to: r.to, subject: r.subject, text: r.text, sent: !!r.sent, error: r.dryRun ? 'Dry run' : (r.error || ''), created_at: now() });
-      if (db.outbox.length > 200) db.outbox.shift();
-      try { save(); } catch {}
+      const addOutbox = id => {
+        const rec = { id, to: r.to, subject: r.subject, text: r.text, sent: !!r.sent, error: r.dryRun ? 'Dry run' : (r.error || ''), created_at: now() };
+        db.outbox.push(rec);
+        if (db.outbox.length > 200) db.outbox.shift();
+        return rec;
+      };
+      if (pg) {
+        pg.nextSeq().then(id => pg.insertOutbox(addOutbox(id))).catch(() => {});
+      } else {
+        addOutbox(++db.seq);
+        try { save(); } catch {}
+      }
     });
   }
   if (typeof twsEmails.startReminders === 'function') twsEmails.startReminders();
@@ -74,20 +112,33 @@ const smtpTransport = () => smtpT || (smtpT = require('nodemailer').createTransp
   secure: process.env.SMTP_SECURE ? /^(1|true|yes)$/i.test(String(process.env.SMTP_SECURE)) : +process.env.SMTP_PORT === 465, auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined
 }));
 async function mail(to, subject, text, html, attachments) {
-  const rec = { id: ++db.seq, to, subject, text, sent: false, error: '', created_at: now() }, att = attachments || [];
+  const rec = { id: pg ? await nextId() : ++db.seq, to, subject, text, html: html || undefined, sent: false, error: '', created_at: now() }, att = attachments || [];
   if (att.length) rec.text += '\n[Attached: ' + att.map(a => a.filename).join(', ') + ']';
   db.outbox.push(rec); if (db.outbox.length > 200) db.outbox.shift();
   const from = process.env.MAIL_FROM || (process.env.SMTP_USER ? 'Trader WorkStation <' + process.env.SMTP_USER + '>' : 'Trader WorkStation <onboarding@resend.dev>');
   if (process.env.SMTP_HOST) {
-    try { await smtpTransport().sendMail({ from, to, subject, text, html, attachments: att.map(a => ({ filename: a.filename, path: a.path })) }); rec.sent = true; }
+    try {
+      await smtpTransport().sendMail({
+        from, to, subject, text, html,
+        attachments: att.map(a => Buffer.isBuffer(a.content) ? { filename: a.filename, content: a.content } : { filename: a.filename, path: a.path })
+      });
+      rec.sent = true;
+    }
     catch (e) { rec.error = /Cannot find module/.test(e.message) ? 'Email sending is not installed. Run "npm install" and restart.' : String(e.message).slice(0, 200); }
   } else if (process.env.RESEND_API_KEY) {
     try {
-      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to: [to], subject, text, html, attachments: att.length ? att.map(a => ({ filename: a.filename, content: fs.readFileSync(a.path).toString('base64') })) : undefined }) });
+      const attPayload = att.length
+        ? att.filter(a => a && (Buffer.isBuffer(a.content) || a.path)).map(a => ({
+          filename: a.filename,
+          content: (Buffer.isBuffer(a.content) ? a.content : fs.readFileSync(a.path)).toString('base64')
+        }))
+        : undefined;
+      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to: [to], subject, text, html, attachments: attPayload }) });
       if (r.ok) rec.sent = true; else rec.error = 'Email service answered HTTP ' + r.status;
     } catch (e) { rec.error = e.message; }
   } else rec.error = 'Email service not set up. Message saved here only.';
-  try { save(); } catch { }
+  if (pg) { try { await pg.insertOutbox(rec); } catch { } }
+  else { try { save(); } catch { } }
   return rec;
 }
 // Tells the owner (ADMIN_EMAIL / NATHAN_EMAIL) when something needs action. Never throws.
@@ -135,6 +186,34 @@ const packFiles = o => {   // downloads/order-<id>.zip (personal pack) wins; the
       if (f && fs.existsSync(f)) { out.push({ filename: p.id + '.zip', path: f, size: fs.statSync(f).size }); matched = true; break; }
     }
     if (!matched && def) out.push({ filename: p.id + '.zip', path: def.path, size: def.size });
+  }
+  return out;
+};
+const packFilesAsync = async o => {
+  if (!pg) return packFiles(o);
+  const oneStored = await pg.getStoredFile('dl:order-' + o.id + '.zip');
+  if (oneStored) return [{ filename: 'indicator-pack.zip', content: oneStored.data, size: oneStored.size }];
+  const one = path.join(DL, 'order-' + o.id + '.zip');
+  if (fs.existsSync(one)) return [{ filename: 'indicator-pack.zip', path: one, size: fs.statSync(one).size }];
+  const out = [];
+  let defStored = null;
+  for (const it of o.items) {
+    const p = byId(it.id); if (!p || !p.tradestation) continue;
+    let matched = false;
+    for (const n of [p.id, p.alias].filter(Boolean)) {
+      const row = await pg.getStoredFile('dl:' + n + '.zip');
+      if (row) { out.push({ filename: p.id + '.zip', content: row.data, size: row.size }); matched = true; break; }
+      const f = path.join(DL, n + '.zip');
+      if (fs.existsSync(f)) { out.push({ filename: p.id + '.zip', path: f, size: fs.statSync(f).size }); matched = true; break; }
+    }
+    if (!matched) {
+      if (defStored === null) defStored = (await pg.getStoredFile('dl:default-pack.zip')) || false;
+      if (defStored) out.push({ filename: p.id + '.zip', content: defStored.data, size: defStored.size });
+      else {
+        const def = defaultPackFile();
+        if (def) out.push({ filename: p.id + '.zip', path: def.path, size: def.size });
+      }
+    }
   }
   return out;
 };
@@ -199,7 +278,8 @@ async function sendPaymentCards(o, s) {
   if (cardBrand) cardBrand = cardBrand.charAt(0).toUpperCase() + cardBrand.slice(1);
   if (cardBrand || cardLast4 || receiptUrl) {
     o.card_brand = cardBrand; o.card_last4 = cardLast4; o.receipt_url = receiptUrl;
-    try { save(); } catch { }
+    if (pg) { try { await pg.updateOrderFields(o.id, { card_brand: cardBrand, card_last4: cardLast4, receipt_url: receiptUrl }); } catch { } }
+    else { try { save(); } catch { } }
   }
   const u = orderUser(o, s && s.customer_details && s.customer_details.name);
   const dateStr = shortDate();
@@ -211,13 +291,13 @@ async function sendPaymentCards(o, s) {
 async function sendPack(o, resend) {
   const L = o.ts, to = L.delivery_email || o.email;
   if (!resend && L.pack_sent_at) return;
-  if (!to) { L.pack_error = 'No email address on this order.'; save(); return; }
-  const found = packFiles(o), size = found.reduce((n, f) => n + f.size, 0), link = orderLink(o);
+  if (!to) { L.pack_error = 'No email address on this order.'; if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save(); return; }
+  const found = await packFilesAsync(o), size = found.reduce((n, f) => n + f.size, 0), link = orderLink(o);
   if (!found.length) {
     const why = 'No zip found. Put the pack in the downloads folder as <product-id>.zip (or order-' + o.id + '.zip for this customer only), then press Resend pack.';
     L.pack_error = why;
     tsHist(o, 'Pack not emailed: ' + why);
-    save();
+    if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save();
     alertAdmin('Pack missing: order #' + o.id, why + '\n\nCustomer: ' + o.email + '\nOrder page: ' + link + '\n');
     return;
   }
@@ -250,37 +330,70 @@ async function sendPack(o, resend) {
     L.pack_error = errMsg || 'The email was not delivered.';
     tsHist(o, 'Pack not emailed: ' + L.pack_error);
   }
-  save();
+  if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save();
 }
 const tsHist = (o, what) => { o.ts.history = (o.ts.history || []).concat({ at: now(), what }).slice(-30); };
 // a refunded order must not leave an active indicator licence behind
 const revokeOnRefund = o => { if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); } };
 // orders paid before a product was flagged "tradestation": true still get the Customer ID step
-db.orders.forEach(o => { if (isPaidLike(o) && needsTsId(o) && !o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: o.paid_at || now(), what: 'Payment received' }] }; });
-function markPaid(o, s) {
-  if (o.status !== 'pending' && o.status !== 'expired') return;
-  o.status = 'paid'; o.paid_at = now();
-  o.payment_intent = typeof s.payment_intent === 'string' ? s.payment_intent : (s.payment_intent && s.payment_intent.id) || o.payment_intent || null;
+if (!pg) db.orders.forEach(o => { if (isPaidLike(o) && needsTsId(o) && !o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: o.paid_at || now(), what: 'Payment received' }] }; });
+async function markPaid(o, s, stripeEv) {
+  if (!o) return;
+  if (!pg && o.status !== 'pending' && o.status !== 'expired') return;
+  const paidAt = now();
+  const paymentIntent = typeof s.payment_intent === 'string' ? s.payment_intent : (s.payment_intent && s.payment_intent.id) || o.payment_intent || null;
   const linkedUser = o.userId ? db.users.find(u => u.id === o.userId) : null;
-  o.email = (s.customer_details && s.customer_details.email) || s.customer_email || o.email || (linkedUser && linkedUser.email) || '';
-  if (s.customer_details && s.customer_details.name && !o.customer_name) o.customer_name = String(s.customer_details.name).slice(0, 100);
-  o.licenses = [];
-  for (const it of o.items) for (let i = 0; i < it.quantity; i++) o.licenses.push({ id: it.id, name: it.name, key: key16() });
-  const c = o.code && db.codes.find(x => x.code === o.code); if (c) c.used = (c.used || 0) + 1;
-  if (needsTsId(o)) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: now(), what: 'Payment received' }] };
-  save();
+  const email = (s.customer_details && s.customer_details.email) || s.customer_email || o.email || (linkedUser && linkedUser.email) || '';
+  const customerName = s.customer_details && s.customer_details.name && !o.customer_name ? String(s.customer_details.name).slice(0, 100) : (o.customer_name || '');
+  const licenses = [];
+  for (const it of o.items) for (let i = 0; i < it.quantity; i++) licenses.push({ id: it.id, name: it.name, key: key16() });
+  const tsInit = needsTsId(o) ? { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: paidAt, what: 'Payment received' }] } : null;
+
+  if (pg) {
+    const res = await pg.markOrderPaidAtomic(o.id, {
+      paidAt,
+      paymentIntent,
+      email,
+      customerName,
+      licenses,
+      ts: tsInit,
+      code: o.code || '',
+      stripeEventId: stripeEv && stripeEv.id ? String(stripeEv.id) : '',
+      stripeEventType: stripeEv && stripeEv.type ? String(stripeEv.type) : '',
+    });
+    if (res.order) Object.assign(o, syncOrderCache(res.order));
+    if (!res.updated) return;
+    if (o.code) { const c = db.codes.find(x => x.code === o.code); if (c) c.used = (c.used || 0) + 1; }
+  } else {
+    o.status = 'paid'; o.paid_at = paidAt;
+    o.payment_intent = paymentIntent;
+    o.email = email;
+    o.customer_name = customerName;
+    o.licenses = licenses;
+    const c = o.code && db.codes.find(x => x.code === o.code); if (c) c.used = (c.used || 0) + 1;
+    if (tsInit) o.ts = tsInit;
+    save();
+  }
   if (twsEmails) {
     enqueueOrderMail(o.id, () => sendPaymentCards(o, s).catch(() => { }));
   } else if (o.email) {
     enqueueOrderMail(o.id, () => mail(o.email, 'Your Trader WorkStation order', receipt(o)).catch(() => { }));
   }
 }
-async function reconcile(o) {
+async function reconcile(o, stripeEv) {
+  if (!o) return;
+  if (pg) {
+    const fresh = await pg.getOrderById(o.id);
+    if (fresh) Object.assign(o, syncOrderCache(fresh));
+  }
   if (o.status !== 'pending' && o.status !== 'expired') return;
   try {
     const s = await stripe.checkout.sessions.retrieve(o.session_id);
-    if (s.payment_status === 'paid') markPaid(o, s);
-    else if (s.status === 'expired' && o.status === 'pending') { o.status = 'expired'; save(); }
+    if (s.payment_status === 'paid') await markPaid(o, s, stripeEv);
+    else if (s.status === 'expired' && o.status === 'pending') {
+      o.status = 'expired';
+      if (pg) await pg.updateOrderFields(o.id, { status: 'expired' }); else save();
+    }
   } catch (e) { console.error('reconcile failed:', e.message); }
 }
 const publicOrder = o => ({
@@ -326,14 +439,18 @@ const catalogOn = () => !/^(off|0|false|no)$/i.test(String(process.env.STRIPE_CA
 const CATALOG_SEC = Math.max(30, +process.env.CATALOG_SYNC_SECONDS || 300);
 const CATFILE = path.join(DATA, 'catalog.json');
 const cat = { at: null, ok: null, error: '', errorFix: '', stripeCount: 0, issues: [], items: [], ms: 0 };
-const hasFile = p => [p.id, p.alias].some(n => n && ['pdf', 'zip', 'xlsx'].some(ext => fs.existsSync(path.join(DL, n + '.' + ext)))) || !!defaultPackFile();
+const hasFile = p => [p.id, p.alias].some(n => n && ['pdf', 'zip', 'xlsx'].some(ext => storedFileKeys.has('dl:' + n + '.' + ext) || fs.existsSync(path.join(DL, n + '.' + ext)))) || storedFileKeys.has('dl:default-pack.zip') || !!defaultPackFile();
 function applyCatalog(list) {
   if (!db.settings.slugByStripe) db.settings.slugByStripe = {};
   const r = catalog.build(baseProducts, list, db.settings.slugByStripe);
   if (!r.products.length) { cat.issues = r.issues.concat([{ level: 'warn', product: '', text: 'Stripe would leave the shop empty, so the previous product list was kept.' }]); return false; }
   products.length = 0; r.products.forEach(p => products.push(p));
   applyPriceOverride(products);
-  if (Object.keys(r.slugAdds).length) { Object.assign(db.settings.slugByStripe, r.slugAdds); save(); }
+  if (Object.keys(r.slugAdds).length) {
+    Object.assign(db.settings.slugByStripe, r.slugAdds);
+    if (pg) pg.putAppState('settings', db.settings).catch(() => { });
+    else save();
+  }
   cat.items = applyPriceOverride(r.items.map(i => Object.assign(i, { file: hasFile(i) }))); cat.issues = r.issues; cat.stripeCount = list.length;
   return true;
 }
@@ -355,52 +472,88 @@ function refreshCatalog() {
     try {
       const list = await fetchStripeProducts();
       applyCatalog(list); cat.ok = true; cat.error = ''; cat.errorFix = ''; cat.at = now();
-      try { fs.writeFileSync(CATFILE + '.tmp', JSON.stringify({ at: cat.at, list })); fs.renameSync(CATFILE + '.tmp', CATFILE); } catch { }
+      if (pg) { try { await pg.putAppState('catalog_cache', { at: cat.at, list }); } catch { } }
+      else { try { fs.writeFileSync(CATFILE + '.tmp', JSON.stringify({ at: cat.at, list })); fs.renameSync(CATFILE + '.tmp', CATFILE); } catch { } }
     } catch (e) { const hh = sh.hint(e); cat.ok = false; cat.error = hh.say; cat.errorFix = hh.fix; console.error('product sync failed: ' + String(e.message).slice(0, 200)); }
     cat.ms = Date.now() - t0; catBusy = null; return cat;
   })();
   return catBusy;
 }
-if (catalogOn()) { try { const c = JSON.parse(fs.readFileSync(CATFILE, 'utf8')); if (Array.isArray(c.list)) { applyCatalog(c.list); cat.at = c.at; } } catch { } } // last known Stripe data, so a restart never shows stale products.json prices
+if (!pg && catalogOn()) { try { const c = JSON.parse(fs.readFileSync(CATFILE, 'utf8')); if (Array.isArray(c.list)) { applyCatalog(c.list); cat.at = c.at; } } catch { } } // last known Stripe data, so a restart never shows stale products.json prices
 const absImg = (b, i) => /^https?:\/\//.test(i) ? i : b + i;
 
 const app = express();
 app.set('trust proxy', 1);
 
 // ---- optional Stripe webhook (raw body, before express.json) ----
-app.post('/api/webhook', express.raw({ type: '*/*' }), (req, res) => {
+app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
   const secret = process.env.STRIPE_WEBHOOK_SECRET;
   if (!secret) return res.status(404).json({ error: 'Not enabled' });
   let ev;
   try { ev = stripe.webhooks.constructEvent(req.body, req.get('stripe-signature'), secret); } catch { return res.status(400).json({ error: 'Bad signature' }); }
   const t = ev.type, obj = ev.data.object;
-  if (t === 'checkout.session.completed' || t === 'checkout.session.async_payment_succeeded') {
-    const o = db.orders.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
-    if (o && obj.payment_status === 'paid') markPaid(o, obj);
-  } else if (t === 'payment_intent.succeeded') {
-    const o = db.orders.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
-    if (o && (o.status === 'pending' || o.status === 'expired')) reconcile(o);
-  } else if (t === 'payment_intent.payment_failed') {
-    const o = db.orders.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
-    const reason = (obj.last_payment_error && obj.last_payment_error.message) || 'Payment failed';
-    console.warn('[webhook] payment_intent.payment_failed:', obj.id, reason);
-    if (o && o.status === 'pending') {
-      o.last_payment_error = String(reason).slice(0, 300); save();
-      if (twsEmails && o.email) twsEmails.sendPaymentFailed(orderUser(o), { id: o.id, product: orderProductSummary(o), reason: String(reason).slice(0, 200), orderUrl: orderLink(o), attempt: obj.id }).catch(() => { });
-    }
-  } else if (t === 'charge.refunded' && obj.refunded && obj.amount_refunded > 0) {
-    const o = db.orders.find(x => x.payment_intent === obj.payment_intent || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
-    if (o && o.status !== 'refunded') {
-      const card = obj.payment_method_details && obj.payment_method_details.card;
-      if (card && !o.card_last4) { o.card_brand = (card.brand || '').replace(/^./, c => c.toUpperCase()); o.card_last4 = card.last4 || ''; }
-      o.status = 'refunded'; revokeOnRefund(o); save();
-      const u = orderUser(o);
-      const refId = (obj.refunds && obj.refunds.data && obj.refunds.data[0] && obj.refunds.data[0].id) || o.refund_id || obj.id || '';
-      if (twsEmails && u.email) twsEmails.sendRefundIssued(u, { id: o.id, product: orderProductSummary(o), amount: money(o.amount), cardBrand: o.card_brand || '', cardLast4: o.card_last4 || '', refundDate: shortDate(), refundReference: refId, orderUrl: orderLink(o) }).catch(() => { });
-      else if (u.email) mail(u.email, 'Your refund', 'Your order was refunded in full. It can take a few days to show on your statement.\n').catch(() => { });
-    }
-  } else if (/^(product|price)\.(created|updated|deleted)$/.test(t)) { refreshCatalog(); } // a change made in the Stripe Dashboard shows on the site within seconds
-  res.json({ received: true });
+  try {
+    if (t === 'checkout.session.completed' || t === 'checkout.session.async_payment_succeeded') {
+      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const o = ordersList.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
+      if (o && obj.payment_status === 'paid') await markPaid(o, obj, ev);
+    } else if (t === 'payment_intent.succeeded') {
+      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const o = ordersList.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
+      if (o && (o.status === 'pending' || o.status === 'expired')) await reconcile(o, ev);
+    } else if (t === 'payment_intent.payment_failed') {
+      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const o = ordersList.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
+      const reason = (obj.last_payment_error && obj.last_payment_error.message) || 'Payment failed';
+      console.warn('[webhook] payment_intent.payment_failed:', obj.id, reason);
+      if (o && o.status === 'pending') {
+        const cleanReason = String(reason).slice(0, 300);
+        let sendNotice = true;
+        if (pg) {
+          const out = await pg.claimStripeEventAndRun(ev.id, t, async (c) => {
+            const updated = await pg.updateOrderFields(o.id, { last_payment_error: cleanReason }, c);
+            if (updated) Object.assign(o, syncOrderCache(updated));
+            return { updated: true };
+          });
+          sendNotice = !out.duplicateEvent;
+        } else {
+          o.last_payment_error = cleanReason; save();
+        }
+        if (sendNotice && twsEmails && o.email) twsEmails.sendPaymentFailed(orderUser(o), { id: o.id, product: orderProductSummary(o), reason: String(reason).slice(0, 200), orderUrl: orderLink(o), attempt: obj.id }).catch(() => { });
+      }
+    } else if (t === 'charge.refunded' && obj.refunded && obj.amount_refunded > 0) {
+      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const o = ordersList.find(x => x.payment_intent === obj.payment_intent || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
+      if (o && o.status !== 'refunded') {
+        const card = obj.payment_method_details && obj.payment_method_details.card;
+        if (card && !o.card_last4) { o.card_brand = (card.brand || '').replace(/^./, c => c.toUpperCase()); o.card_last4 = card.last4 || ''; }
+        o.status = 'refunded'; revokeOnRefund(o);
+        let sendNotice = true;
+        if (pg) {
+          const out = await pg.claimStripeEventAndRun(ev.id, t, async (c) => {
+            const updated = await pg.updateOrderFields(o.id, {
+              status: 'refunded', card_brand: o.card_brand || '', card_last4: o.card_last4 || '', ts: o.ts || null,
+            }, c);
+            if (updated) Object.assign(o, syncOrderCache(updated));
+            return { updated: true };
+          });
+          sendNotice = !out.duplicateEvent;
+        } else {
+          save();
+        }
+        if (sendNotice) {
+          const u = orderUser(o);
+          const refId = (obj.refunds && obj.refunds.data && obj.refunds.data[0] && obj.refunds.data[0].id) || o.refund_id || obj.id || '';
+          if (twsEmails && u.email) twsEmails.sendRefundIssued(u, { id: o.id, product: orderProductSummary(o), amount: money(o.amount), cardBrand: o.card_brand || '', cardLast4: o.card_last4 || '', refundDate: shortDate(), refundReference: refId, orderUrl: orderLink(o) }).catch(() => { });
+          else if (u.email) mail(u.email, 'Your refund', 'Your order was refunded in full. It can take a few days to show on your statement.\n').catch(() => { });
+        }
+      }
+    } else if (/^(product|price)\.(created|updated|deleted)$/.test(t)) { refreshCatalog(); } // a change made in the Stripe Dashboard shows on the site within seconds
+    res.json({ received: true });
+  } catch (e) {
+    console.error('[webhook] handler failed:', e && e.message ? e.message : e);
+    res.status(500).json({ error: 'Webhook processing failed' });
+  }
 });
 
 // The refund form can carry a PDF proof (up to 5 MB), so only that route gets a bigger limit.
@@ -408,7 +561,14 @@ app.use((req, res, next) => (req.path === '/api/refund' ? next() : express.json(
 const err = (res, code, msg) => res.status(code).json({ error: msg });
 
 // ---- public API ----
-app.get('/healthz', (req, res) => res.json({ ok: true }));
+app.get('/healthz', async (req, res) => {
+  try {
+    const status = await dbMod.healthCheck();
+    res.json(status);
+  } catch (e) {
+    res.status(503).json({ ok: false, mode: 'postgres', error: 'Database unavailable' });
+  }
+});
 app.get('/api/config', (req, res) => res.json({ refundDays: REFUND_DAYS }));
 app.get('/api/products', (req, res) => res.json(products.map(p => { const q = Object.assign({}, p); delete q.stripe_id; delete q.price_id; delete q.stripe_description; return q; })));
 const postCard = p => ({ slug: p.slug, title: p.title, category: p.category, excerpt: p.excerpt, image: p.image, date: p.date, readMin: p.readMin });
@@ -431,14 +591,16 @@ app.post('/api/checkout', async (req, res) => {
   const pr = priceCart(ci.saved, f.code);
   try {
     const b = baseUrl(req);
-    const me = currentUser(req);
-    const oid = ++db.seq;
+    const me = await resolveCurrentUser(req);
+    const oid = await nextId();
     const extras = sh.checkoutExtras(ci.saved.map(s => (byId(s.id) || {}).name));
     if (extras.payment_intent_data) extras.payment_intent_data.metadata = { tws_order_id: String(oid) };
     const session = await stripe.checkout.sessions.create(Object.assign({ mode: 'payment', line_items: pr.lines, client_reference_id: String(oid), metadata: { tws_order_id: String(oid) }, success_url: b + '/success.html?session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/cancel.html' }, extras, me ? { customer_email: me.email } : {}));
     lastCheckoutError = null;
-    db.orders.push({ id: oid, session_id: session.id, token: crypto.randomBytes(16).toString('hex'), payment_intent: null, email: me ? me.email : '', customer_name: me ? me.name : '', amount: pr.total, status: 'pending', items: ci.saved, licenses: [], code: f.code ? f.code.code : '', discount: pr.subtotal - pr.total, base: b, userId: me ? me.id : null, refund_reason: '', admin_note: '', created_at: now(), paid_at: null });
-    save(); res.json({ url: session.url });
+    const ord = { id: oid, session_id: session.id, token: crypto.randomBytes(16).toString('hex'), payment_intent: null, email: me ? me.email : '', customer_name: me ? me.name : '', amount: pr.total, status: 'pending', items: ci.saved, licenses: [], code: f.code ? f.code.code : '', discount: pr.subtotal - pr.total, base: b, userId: me ? me.id : null, refund_reason: '', admin_note: '', created_at: now(), paid_at: null };
+    if (pg) syncOrderCache(await pg.insertOrder(ord));
+    else { db.orders.push(ord); save(); }
+    res.json({ url: session.url });
   } catch (e) {
     const hh = sh.hint(e); lastCheckoutError = { at: now(), say: hh.say, fix: hh.fix, code: hh.code }; if (hh.code === 'other') refreshCatalog();
     console.error('checkout failed: ' + String(e.message).slice(0, 300) + '\n   -> ' + hh.say + ' ' + hh.fix);
@@ -469,78 +631,115 @@ const refundMail = (o, kind, extra) => {
   });
 };
 
-app.get('/api/order', async (req, res) => {
-  const o = db.orders.find(x => x.session_id === req.query.session_id);
-  if (!o) return err(res, 404, 'Order not found');
-  await reconcile(o); res.json(publicOrder(o));
+app.get('/api/order', async (req, res, next) => {
+  try {
+    const o = pg ? syncOrderCache(await pg.getOrderBySession(req.query.session_id)) : db.orders.find(x => x.session_id === req.query.session_id);
+    if (!o) return err(res, 404, 'Order not found');
+    await reconcile(o); res.json(publicOrder(o));
+  } catch (e) { next(e); }
 });
 
-app.get('/download/:token/:id', (req, res) => {
-  const o = db.orders.find(x => x.token === req.params.token);
-  if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
-  const p = byIdOrAlias(req.params.id);
-  if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
-  if (p.tradestation && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
-  const markDownloaded = () => {
-    let changed = false;
-    if (p.tradestation && o.ts && !o.ts.downloaded_at) { o.ts.downloaded_at = now(); tsHist(o, 'Customer downloaded'); changed = true; }
-    if (!o.downloaded_at) {
-      o.downloaded_at = now(); changed = true;
-      if (twsEmails && o.email) {
-        const isFirst = !db.orders.some(x => x.id !== o.id && isPaidLike(x) && x.email && x.email.toLowerCase() === o.email.toLowerCase());
-        enqueueOrderMail(o.id, () => twsEmails.sendOrderCompleted(orderUser(o), { id: o.id, product: orderProductSummary(o), downloadDate: shortDate(), isFirstOrder: isFirst, orderUrl: orderLink(o) }).catch(() => { }));
+app.get('/download/:token/:id', async (req, res, next) => {
+  try {
+    const o = pg ? syncOrderCache(await pg.getOrderByToken(req.params.token)) : db.orders.find(x => x.token === req.params.token);
+    if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
+    const p = byIdOrAlias(req.params.id);
+    if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
+    if (p.tradestation && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
+    const markDownloaded = async () => {
+      let changed = false;
+      if (p.tradestation && o.ts && !o.ts.downloaded_at) { o.ts.downloaded_at = now(); tsHist(o, 'Customer downloaded'); changed = true; }
+      if (!o.downloaded_at) {
+        o.downloaded_at = now(); changed = true;
+        if (twsEmails && o.email) {
+          const isFirst = !db.orders.some(x => x.id !== o.id && isPaidLike(x) && x.email && x.email.toLowerCase() === o.email.toLowerCase());
+          enqueueOrderMail(o.id, () => twsEmails.sendOrderCompleted(orderUser(o), { id: o.id, product: orderProductSummary(o), downloadDate: shortDate(), isFirstOrder: isFirst, orderUrl: orderLink(o) }).catch(() => { }));
+        }
       }
+      if (changed) {
+        if (pg) { try { syncOrderCache(await pg.updateOrderFields(o.id, { downloaded_at: o.downloaded_at, ts: o.ts || null })); } catch { } }
+        else save();
+      }
+    };
+    const sendStored = async (row, downloadName) => {
+      res.attachment(downloadName);
+      if (row.mime) res.type(row.mime);
+      res.send(row.data);
+      await markDownloaded();
+    };
+    if (p.tradestation && o.ts) {
+      if (pg) {
+        const mineStored = await pg.getStoredFile('dl:order-' + o.id + '.zip');
+        if (mineStored) return await sendStored(mineStored, p.id + '.zip');
+      }
+      const mine = path.join(DL, 'order-' + o.id + '.zip');
+      if (fs.existsSync(mine)) return res.download(mine, p.id + '.zip', e => { if (!e) markDownloaded(); });
     }
-    if (changed) save();
-  };
-  if (p.tradestation && o.ts) {
-    const mine = path.join(DL, 'order-' + o.id + '.zip');
-    if (fs.existsSync(mine)) return res.download(mine, p.id + '.zip', e => { if (!e) markDownloaded(); });
-  }
-  for (const n of [p.id, p.alias]) for (const ext of ['pdf', 'zip', 'xlsx']) {
-    const f = path.join(DL, n + '.' + ext);
-    if (n && fs.existsSync(f)) return res.download(f, p.id + '.' + ext, e => { if (!e) markDownloaded(); });
-  }
-  const def = defaultPackFile();
-  if (def) return res.download(def.path, p.id + '.zip', e => { if (!e) markDownloaded(); });
-  res.attachment(p.id + '-readme.txt').type('text/plain').send('The file for "' + p.name + '" has not been uploaded yet. Please contact support and quote your order link.\n');
+    for (const n of [p.id, p.alias]) for (const ext of ['pdf', 'zip', 'xlsx']) {
+      if (n && pg) {
+        const stored = await pg.getStoredFile('dl:' + n + '.' + ext);
+        if (stored) return await sendStored(stored, p.id + '.' + ext);
+      }
+      const f = path.join(DL, n + '.' + ext);
+      if (n && fs.existsSync(f)) return res.download(f, p.id + '.' + ext, e => { if (!e) markDownloaded(); });
+    }
+    if (pg) {
+      const defStored = await pg.getStoredFile('dl:default-pack.zip');
+      if (defStored) return await sendStored(defStored, p.id + '.zip');
+    }
+    const def = defaultPackFile();
+    if (def) return res.download(def.path, p.id + '.zip', e => { if (!e) markDownloaded(); });
+    res.attachment(p.id + '-readme.txt').type('text/plain').send('The file for "' + p.name + '" has not been uploaded yet. Please contact support and quote your order link.\n');
+  } catch (e) { next(e); }
 });
 
 const validTsId = v => /^\d{4,12}$/.test(v);
-app.post('/api/order/customer-id', (req, res) => {
-  const b = req.body || {}, o = db.orders.find(x => x.session_id === b.session_id);
-  if (!o || !isPaidLike(o) || !needsTsId(o)) return err(res, 404, 'Order not found.');
-  if (limited('tsid:' + o.id, 10)) return err(res, 429, 'Too many tries. Please wait a little and try again.');
-  if (!o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] };
-  if (o.ts.status === 'active' || o.ts.status === 'revoked') return err(res, 400, 'This licence is already set up. Contact support to change it.');
-  const id = String(b.customer_id || '').replace(/[\s-]/g, '');
-  if (!id) return err(res, 400, 'Please enter your TradeStation Customer ID.');
-  if (!validTsId(id)) return err(res, 400, 'A Customer ID is made of numbers only (4 to 12 digits). Please check it and try again.');
-  if (String(b.confirm_id || '').replace(/[\s-]/g, '') !== id) return err(res, 400, 'The two Customer IDs do not match. Please re-type them.');
-  const dup = db.orders.find(x => x !== o && x.ts && x.ts.id === id && x.ts.status === 'active' && x.items.some(i => o.items.some(j => j.id === i.id && (byId(i.id) || {}).tradestation)));
-  if (dup) return err(res, 400, 'That Customer ID already has this indicator on another order. Please contact support.');
-  const de = String(b.delivery_email || '').trim().toLowerCase();
-  if (de && !validEmail(de)) return err(res, 400, 'Please enter a valid email address for delivery.');
-  const cleanDe = de && de !== String(o.email || '').toLowerCase() ? de : '';
-  if (o.ts.status === 'pending' && o.ts.id === id && (o.ts.delivery_email || '') === cleanDe) {
-    return res.json({ ok: true, duplicate: true, ts: tsPublic(o) });
-  }
-  const changed = o.ts.id && o.ts.id !== id;
-  o.ts.delivery_email = cleanDe;
-  o.ts.id = id; o.ts.status = 'pending'; o.ts.submitted_at = now(); o.ts.note = ''; tsHist(o, changed ? 'Customer ID corrected' : 'Customer ID submitted'); save();
-  [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, 'New licence request: order #' + o.id, 'Order #' + o.id + ' (' + o.email + ') submitted TradeStation Customer ID ' + id + ' for ' + tsNames(o) + '.\n' + (db.settings.autoVerify ? 'Auto-verify is ON, so it is being verified automatically.\n' : 'Open the dashboard to verify it.\n')).catch(() => { }));
-  const autoApproved = !!(db.settings.autoVerify && o.ts.status === 'pending');
-  if (autoApproved) {
-    o.ts.status = 'active'; o.ts.note = ''; o.ts.verified_at = now(); o.ts.decided_at = o.ts.verified_at; o.ts.verified_by = 'Auto-verify'; o.ts.decided_by = 'Auto-verify'; tsHist(o, 'Verified automatically (Auto-verify is on)'); save();
-  }
-  enqueueOrderMail(o.id, async () => {
-    if (twsEmails && o.email) await twsEmails.sendCustomerIdEntered(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, orderUrl: orderLink(o) }).catch(() => { });
-    if (autoApproved) {
-      if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, verificationDate: shortDate(), orderUrl: orderLink(o) }).catch(() => { });
-      await sendPack(o).catch(() => { });
+app.post('/api/order/customer-id', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const o = pg ? syncOrderCache(await pg.getOrderBySession(b.session_id)) : db.orders.find(x => x.session_id === b.session_id);
+    if (!o || !isPaidLike(o) || !needsTsId(o)) return err(res, 404, 'Order not found.');
+    if (limited('tsid:' + o.id, 10)) return err(res, 429, 'Too many tries. Please wait a little and try again.');
+    if (!o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] };
+    if (o.ts.status === 'active' || o.ts.status === 'revoked') return err(res, 400, 'This licence is already set up. Contact support to change it.');
+    const id = String(b.customer_id || '').replace(/[\s-]/g, '');
+    if (!id) return err(res, 400, 'Please enter your TradeStation Customer ID.');
+    if (!validTsId(id)) return err(res, 400, 'A Customer ID is made of numbers only (4 to 12 digits). Please check it and try again.');
+    if (String(b.confirm_id || '').replace(/[\s-]/g, '') !== id) return err(res, 400, 'The two Customer IDs do not match. Please re-type them.');
+    const tsProductIds = products.filter(p => p.tradestation).map(p => p.id);
+    const dup = pg
+      ? await pg.findActiveDuplicateCustomerId(o.id, id, o.items.map(i => i.id).filter(pid => tsProductIds.includes(pid)))
+      : db.orders.find(x => x !== o && x.ts && x.ts.id === id && x.ts.status === 'active' && x.items.some(i => o.items.some(j => j.id === i.id && (byId(i.id) || {}).tradestation)));
+    if (dup) return err(res, 400, 'That Customer ID already has this indicator on another order. Please contact support.');
+    const de = String(b.delivery_email || '').trim().toLowerCase();
+    if (de && !validEmail(de)) return err(res, 400, 'Please enter a valid email address for delivery.');
+    const cleanDe = de && de !== String(o.email || '').toLowerCase() ? de : '';
+    if (o.ts.status === 'pending' && o.ts.id === id && (o.ts.delivery_email || '') === cleanDe) {
+      return res.json({ ok: true, duplicate: true, ts: tsPublic(o) });
     }
-  });
-  res.json({ ok: true, ts: tsPublic(o) });
+    if (pg) {
+      const st = await pg.getAppState('settings', {});
+      if (st && typeof st === 'object') db.settings = Object.assign({}, db.settings, st);
+    }
+    const changed = o.ts.id && o.ts.id !== id;
+    o.ts.delivery_email = cleanDe;
+    o.ts.id = id; o.ts.status = 'pending'; o.ts.submitted_at = now(); o.ts.note = ''; tsHist(o, changed ? 'Customer ID corrected' : 'Customer ID submitted');
+    if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: o.ts })); else save();
+    [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, 'New licence request: order #' + o.id, 'Order #' + o.id + ' (' + o.email + ') submitted TradeStation Customer ID ' + id + ' for ' + tsNames(o) + '.\n' + (db.settings.autoVerify ? 'Auto-verify is ON, so it is being verified automatically.\n' : 'Open the dashboard to verify it.\n')).catch(() => { }));
+    const autoApproved = !!(db.settings.autoVerify && o.ts.status === 'pending');
+    if (autoApproved) {
+      o.ts.status = 'active'; o.ts.note = ''; o.ts.verified_at = now(); o.ts.decided_at = o.ts.verified_at; o.ts.verified_by = 'Auto-verify'; o.ts.decided_by = 'Auto-verify'; tsHist(o, 'Verified automatically (Auto-verify is on)');
+      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: o.ts })); else save();
+    }
+    enqueueOrderMail(o.id, async () => {
+      if (twsEmails && o.email) await twsEmails.sendCustomerIdEntered(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, orderUrl: orderLink(o) }).catch(() => { });
+      if (autoApproved) {
+        if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, verificationDate: shortDate(), orderUrl: orderLink(o) }).catch(() => { });
+        await sendPack(o).catch(() => { });
+      }
+    });
+    res.json({ ok: true, ts: tsPublic(o) });
+  } catch (e) { next(e); }
 });
 
 // ---- reviews: only paying customers can write one, one per order; the owner can hide any review ----
@@ -551,45 +750,58 @@ app.get('/api/reviews', (req, res) => {
     items: list.slice().reverse().slice(0, 100).map(r => ({ name: r.name, rating: r.rating, text: r.text, date: r.created_at, product: r.product }))
   });
 });
-app.post('/api/reviews', (req, res) => {
-  const b = req.body || {}, o = db.orders.find(x => x.session_id === b.session_id);
-  if (!o || !isPaidLike(o)) return err(res, 404, 'We could not find a paid order for this review.');
-  if (limited('rv:' + req.ip, 10)) return err(res, 429, 'Too many tries. Please try again later.');
-  const rating = +b.rating; if (!Number.isInteger(rating) || rating < 1 || rating > 5) return err(res, 400, 'Please choose 1 to 5 stars.');
-  if (db.reviews.some(r => r.order_id === o.id)) return err(res, 400, 'You already reviewed this order. Thank you!');
-  db.reviews.push({ id: ++db.seq, order_id: o.id, name: String(b.name || '').trim().slice(0, 40) || 'Verified buyer', rating, text: String(b.text || '').trim().slice(0, 600), product: o.items.map(i => i.name).join(', ').slice(0, 120), hidden: false, created_at: now() });
-  save(); res.json({ ok: true });
+app.post('/api/reviews', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const o = pg ? syncOrderCache(await pg.getOrderBySession(b.session_id)) : db.orders.find(x => x.session_id === b.session_id);
+    if (!o || !isPaidLike(o)) return err(res, 404, 'We could not find a paid order for this review.');
+    if (limited('rv:' + req.ip, 10)) return err(res, 429, 'Too many tries. Please try again later.');
+    const rating = +b.rating; if (!Number.isInteger(rating) || rating < 1 || rating > 5) return err(res, 400, 'Please choose 1 to 5 stars.');
+    if (db.reviews.some(r => r.order_id === o.id)) return err(res, 400, 'You already reviewed this order. Thank you!');
+    const rv = { id: await nextId(), order_id: o.id, name: String(b.name || '').trim().slice(0, 40) || 'Verified buyer', rating, text: String(b.text || '').trim().slice(0, 600), product: o.items.map(i => i.name).join(', ').slice(0, 120), hidden: false, created_at: now() };
+    if (pg) await pg.insertReview(rv);
+    db.reviews.push(rv); save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
-app.post('/api/refund', express.json({ limit: '8mb' }), (req, res) => {
-  const b = req.body || {};
-  const o = db.orders.find(x => x.session_id === b.session_id);
-  if (!o) return err(res, 404, 'Order not found');
-  if (!refundable(o)) return err(res, 400, 'Refunds are possible within ' + REFUND_DAYS + ' days of payment.');
-  const reason = String(b.reason || '').trim().slice(0, 500);
-  if (!reason) return err(res, 400, 'Please tell us why you want a refund.');
-  const payDate = String(b.payment_date || '').trim();
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate) || isNaN(Date.parse(payDate)) || payDate > new Date().toISOString().slice(0, 10)) return err(res, 400, 'Please enter the date you paid for this order (not in the future).');
-  const cid = String(b.customer_id || '').replace(/[\s-]/g, '');
-  if (needsTsId(o) && !validTsId(cid)) return err(res, 400, 'Please enter your TradeStation Customer ID (4 to 12 digits).');
-  const delivery = String(b.delivery_email || '').trim().toLowerCase();
-  if (delivery && !validEmail(delivery)) return err(res, 400, 'Please enter a valid email address for the refund zip file.');
-  let proof = null;
-  const raw = String(b.proof_pdf || '').replace(/^data:application\/pdf;base64,/, '');
-  if (raw) {
-    const buf = Buffer.from(raw, 'base64');
-    if (buf.length > PROOF_MAX) return err(res, 400, 'The PDF is larger than 5 MB. Please upload a smaller file.');
-    if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return err(res, 400, 'Please upload a PDF file.');
-    fs.mkdirSync(PROOF_DIR, { recursive: true });
-    const file = o.id + '-' + crypto.randomBytes(8).toString('hex') + '.pdf';
-    fs.writeFileSync(path.join(PROOF_DIR, file), buf);
-    proof = { file, name: String(b.proof_name || 'proof.pdf').replace(/[^\w.\- ]/g, '').slice(0, 80) || 'proof.pdf', size: buf.length, uploaded_at: now() };
-  }
-  o.refund_request = { requested_at: now(), reason, customer_id: cid, delivery_email: delivery && delivery !== String(o.email || '').toLowerCase() ? delivery : '', payment_date: payDate, proof, decision: '', decided_at: null, decision_note: '' };
-  o.refund_reason = reason;
-  o.status = 'refund_requested'; save();
-  refundMail(o, 'applied');
-  res.json({ ok: true });
+app.post('/api/refund', express.json({ limit: '8mb' }), async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    const o = pg ? syncOrderCache(await pg.getOrderBySession(b.session_id)) : db.orders.find(x => x.session_id === b.session_id);
+    if (!o) return err(res, 404, 'Order not found');
+    if (!refundable(o)) return err(res, 400, 'Refunds are possible within ' + REFUND_DAYS + ' days of payment.');
+    const reason = String(b.reason || '').trim().slice(0, 500);
+    if (!reason) return err(res, 400, 'Please tell us why you want a refund.');
+    const payDate = String(b.payment_date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate) || isNaN(Date.parse(payDate)) || payDate > new Date().toISOString().slice(0, 10)) return err(res, 400, 'Please enter the date you paid for this order (not in the future).');
+    const cid = String(b.customer_id || '').replace(/[\s-]/g, '');
+    if (needsTsId(o) && !validTsId(cid)) return err(res, 400, 'Please enter your TradeStation Customer ID (4 to 12 digits).');
+    const delivery = String(b.delivery_email || '').trim().toLowerCase();
+    if (delivery && !validEmail(delivery)) return err(res, 400, 'Please enter a valid email address for the refund zip file.');
+    let proof = null;
+    const raw = String(b.proof_pdf || '').replace(/^data:application\/pdf;base64,/, '');
+    if (raw) {
+      const buf = Buffer.from(raw, 'base64');
+      if (buf.length > PROOF_MAX) return err(res, 400, 'The PDF is larger than 5 MB. Please upload a smaller file.');
+      if (buf.subarray(0, 5).toString('latin1') !== '%PDF-') return err(res, 400, 'Please upload a PDF file.');
+      const file = o.id + '-' + crypto.randomBytes(8).toString('hex') + '.pdf';
+      if (pg) {
+        await pg.putStoredFile({ storageKey: 'proof:' + file, category: 'refund_proof', filename: file, mime: 'application/pdf', data: buf });
+        storedFileKeys.add('proof:' + file);
+      } else {
+        fs.mkdirSync(PROOF_DIR, { recursive: true });
+        fs.writeFileSync(path.join(PROOF_DIR, file), buf);
+      }
+      proof = { file, name: String(b.proof_name || 'proof.pdf').replace(/[^\w.\- ]/g, '').slice(0, 80) || 'proof.pdf', size: buf.length, uploaded_at: now() };
+    }
+    o.refund_request = { requested_at: now(), reason, customer_id: cid, delivery_email: delivery && delivery !== String(o.email || '').toLowerCase() ? delivery : '', payment_date: payDate, proof, decision: '', decided_at: null, decision_note: '' };
+    o.refund_reason = reason;
+    o.status = 'refund_requested';
+    if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'refund_requested', refund_reason: reason, refund_request: o.refund_request }));
+    else save();
+    refundMail(o, 'applied');
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 const hits = new Map();
@@ -616,42 +828,54 @@ app.get('/api/live', (req, res) => {
   res.json({ state: new Date() >= new Date(x.start) ? 'live' : 'scheduled', session: { title: x.title, start: x.start, end: sessEnd(x).toISOString(), tz: x.tz, when: whenText(x), description: x.description || '', capacity: x.capacity || null, spotsLeft: spotsLeft(x), open: sessOpen(x) } });
 });
 
-app.post('/api/inbox', (req, res) => {
-  const b = req.body || {};
-  if (b.website) return res.json({ ok: true }); // honeypot
-  if (limited('in:' + req.ip, 5)) return err(res, 429, 'Too many messages. Please try again later.');
-  const name = String(b.name || '').trim(), email = String(b.email || '').trim(), message = String(b.message || '').trim();
-  if (!['live', 'contact'].includes(b.kind) || !name || name.length > 100 || !validEmail(email) || !message || message.length > 2000) return err(res, 400, 'Please fill in every field with a valid email address.');
-  let sess = null;
-  if (b.kind === 'live') {
-    sess = activeSession();
-    if (sess && regsOf(sess).some(m => m.email.toLowerCase() === email.toLowerCase())) return res.json({ ok: true }); // already registered
-    if (sess && !sessOpen(sess)) return err(res, 400, spotsLeft(sess) === 0 ? 'Sorry, this session is full.' : 'Registration for this session is closed.');
-  }
-  db.inbox.push({ id: ++db.seq, kind: b.kind, name, email, message, created_at: now(), sessionId: sess ? sess.id : null }); save();
-  const liveMsg = sess ? 'Thanks ' + name + ', your spot for "' + sess.title + '" is saved.\nWhen: ' + whenText(sess) + '\nWe will email the link before it starts.' : 'Thanks ' + name + ', you are on the list. We will email you when the next live session is scheduled.';
-  mail(email, b.kind === 'live' ? (sess ? 'Your spot: ' + sess.title : 'You are on the live session list') : 'We received your message',
-    (b.kind === 'live' ? liveMsg : 'Thanks ' + name + ', we received your message and will reply soon.') + '\n\nTrader WorkStation\n').catch(() => { });
-  res.json({ ok: true });
+app.post('/api/inbox', async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    if (b.website) return res.json({ ok: true }); // honeypot
+    if (limited('in:' + req.ip, 5)) return err(res, 429, 'Too many messages. Please try again later.');
+    const name = String(b.name || '').trim(), email = String(b.email || '').trim(), message = String(b.message || '').trim();
+    if (!['live', 'contact'].includes(b.kind) || !name || name.length > 100 || !validEmail(email) || !message || message.length > 2000) return err(res, 400, 'Please fill in every field with a valid email address.');
+    let sess = null;
+    if (b.kind === 'live') {
+      sess = activeSession();
+      if (sess && regsOf(sess).some(m => m.email.toLowerCase() === email.toLowerCase())) return res.json({ ok: true }); // already registered
+      if (sess && !sessOpen(sess)) return err(res, 400, spotsLeft(sess) === 0 ? 'Sorry, this session is full.' : 'Registration for this session is closed.');
+    }
+    const msgRec = { id: await nextId(), kind: b.kind, name, email, message, created_at: now(), sessionId: sess ? sess.id : null };
+    if (pg) await pg.insertInboxMessage(msgRec);
+    db.inbox.push(msgRec); save();
+    const liveMsg = sess ? 'Thanks ' + name + ', your spot for "' + sess.title + '" is saved.\nWhen: ' + whenText(sess) + '\nWe will email the link before it starts.' : 'Thanks ' + name + ', you are on the list. We will email you when the next live session is scheduled.';
+    mail(email, b.kind === 'live' ? (sess ? 'Your spot: ' + sess.title : 'You are on the live session list') : 'We received your message',
+      (b.kind === 'live' ? liveMsg : 'Thanks ' + name + ', we received your message and will reply soon.') + '\n\nTrader WorkStation\n').catch(() => { });
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // find my orders: emailed 30-minute link; the answer never reveals whether an email has orders
-app.post('/api/lookup', (req, res) => {
-  const email = String((req.body || {}).email || '').trim().toLowerCase();
-  if (!validEmail(email)) return err(res, 400, 'Enter a valid email address.');
-  if (limited('lk:' + req.ip, 5)) return err(res, 429, 'Too many requests. Please try again later.');
-  if (db.orders.some(o => o.email.toLowerCase() === email && (isPaidLike(o) || o.status === 'refunded'))) {
-    const t = crypto.randomBytes(20).toString('hex');
-    db.lookups = db.lookups.filter(l => new Date(l.expires) > new Date()).concat({ token: t, email, expires: new Date(Date.now() + 30 * 6e4).toISOString() }); save();
-    mail(email, 'Your Trader WorkStation orders', 'Open this link within 30 minutes to see your orders:\n' + baseUrl(req) + '/my-orders.html?t=' + t + '\n\nIf you did not ask for this, ignore this email.\n').catch(() => { });
-  }
-  res.json({ ok: true });
+app.post('/api/lookup', async (req, res, next) => {
+  try {
+    const email = String((req.body || {}).email || '').trim().toLowerCase();
+    if (!validEmail(email)) return err(res, 400, 'Enter a valid email address.');
+    if (limited('lk:' + req.ip, 5)) return err(res, 429, 'Too many requests. Please try again later.');
+    const ordersList = pg ? await pg.listOrders() : db.orders;
+    if (ordersList.some(o => o.email.toLowerCase() === email && (isPaidLike(o) || o.status === 'refunded'))) {
+      const t = crypto.randomBytes(20).toString('hex');
+      const rec = { token: t, email, expires: new Date(Date.now() + 30 * 6e4).toISOString() };
+      if (pg) await pg.createLookup(rec);
+      else { db.lookups = db.lookups.filter(l => new Date(l.expires) > new Date()).concat(rec); save(); }
+      mail(email, 'Your Trader WorkStation orders', 'Open this link within 30 minutes to see your orders:\n' + baseUrl(req) + '/my-orders.html?t=' + t + '\n\nIf you did not ask for this, ignore this email.\n').catch(() => { });
+    }
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
-app.get('/api/my-orders', (req, res) => {
-  const l = db.lookups.find(x => x.token === req.query.t && new Date(x.expires) > new Date());
-  if (!l) return err(res, 404, 'This link has expired. Request a new one.');
-  res.json(db.orders.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
-    .map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+app.get('/api/my-orders', async (req, res, next) => {
+  try {
+    const l = pg ? await pg.getValidLookup(req.query.t) : db.lookups.find(x => x.token === req.query.t && new Date(x.expires) > new Date());
+    if (!l) return err(res, 404, 'This link has expired. Request a new one.');
+    const ordersList = pg ? await pg.listOrders() : db.orders;
+    res.json(ordersList.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
+      .map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+  } catch (e) { next(e); }
 });
 
 
@@ -681,8 +905,19 @@ async function verifyGoogle(idToken) {   // checks the signature and every claim
 const cookiesOf = req => { const o = {}; String(req.headers.cookie || '').split(';').forEach(c => { const i = c.indexOf('='); if (i > 0) { try { o[c.slice(0, i).trim()] = decodeURIComponent(c.slice(i + 1).trim()); } catch { } } }); return o; };
 const sha = x => crypto.createHash('sha256').update(x).digest('hex');
 const currentUser = req => { const t = cookiesOf(req).tws_session; if (!t) return null; const h = sha(t), l = db.logins.find(x => x.h === h && new Date(x.expires) > new Date()); return l ? db.users.find(u => u.id === l.userId) || null : null; };
+const resolveCurrentUser = async req => {
+  if (!pg) return currentUser(req);
+  const t = cookiesOf(req).tws_session; if (!t) return null;
+  const u = await pg.getUserBySessionHash(sha(t));
+  return u ? syncUserCache(u) : null;
+};
 const pubUser = u => ({ name: u.name, email: u.email, picture: u.picture || '' });
 const userOrders = u => db.orders.filter(o => (o.userId === u.id || (o.email && o.email.toLowerCase() === u.email)) && (isPaidLike(o) || o.status === 'refunded'));
+const resolveUserOrders = async u => {
+  if (!pg) return userOrders(u);
+  const all = await pg.listOrders();
+  return all.filter(o => (o.userId === u.id || (o.email && o.email.toLowerCase() === u.email)) && (isPaidLike(o) || o.status === 'refunded'));
+};
 const setCookie = (req, res, val, maxAge) => res.setHeader('Set-Cookie', 'tws_session=' + val + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (req.secure ? '; Secure' : ''));
 function welcomeMail(u, base) {
   const first = String(u.name || '').split(' ')[0] || 'there', site = base || process.env.BASE_URL || '';
@@ -716,41 +951,80 @@ async function sendWelcome(u, base, force) {
     const m = welcomeMail(u, base), rec = await mail(u.email, m.subject, m.text, m.html);
     ok = !!rec.sent;
   }
-  u.welcomed_at = now(); u.welcome_ok = ok; save();
+  u.welcomed_at = now(); u.welcome_ok = ok;
+  if (pg) { try { await pg.updateUserWelcome(u.id, u.welcomed_at, u.welcome_ok); } catch { } } else save();
 }
 app.get('/api/auth/config', (req, res) => res.json({ enabled: !!GCLIENT(), clientId: GCLIENT() }));
-app.get('/api/auth/me', (req, res) => { res.set('Cache-Control', 'no-store'); const u = currentUser(req); res.json({ user: u ? pubUser(u) : null }); });
-app.post('/api/auth/google', async (req, res) => {
-  if (!GCLIENT()) return err(res, 404, 'Google sign-in is not set up on this site.');
-  if (limited('auth:' + req.ip, 30)) return err(res, 429, 'Too many attempts. Please try again later.');
-  let p; try { p = await verifyGoogle((req.body || {}).credential); } catch (e) { console.error('google sign-in rejected:', e.message); return err(res, 401, 'Google sign-in could not be verified. Please try again.'); }
-  const pic = /^https:\/\/[\w.-]*googleusercontent\.com\//.test(p.picture || '') ? p.picture.slice(0, 300) : '';
-  let u = db.users.find(x => x.googleId === p.sub), isNew = false;
-  if (!u) { u = { id: ++db.seq, googleId: p.sub, email: String(p.email).toLowerCase(), name: String(p.name || p.email.split('@')[0]).slice(0, 100), picture: pic, created_at: now(), last_login: now(), welcomed_at: null, welcome_ok: false }; db.users.push(u); isNew = true; }
-  else { u.last_login = now(); u.email = String(p.email).toLowerCase(); u.picture = pic; if (p.name) u.name = String(p.name).slice(0, 100); }
-  const token = crypto.randomBytes(32).toString('hex');
-  db.logins = db.logins.filter(l => new Date(l.expires) > new Date()).concat({ h: sha(token), userId: u.id, created: now(), expires: new Date(Date.now() + 30 * 864e5).toISOString() });
-  save(); setCookie(req, res, token, 30 * 86400);
-  if (isNew) {
-    sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
-  } else {
-    if (!u.welcome_ok) sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
-    if (twsEmails && u.email) twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
-      time: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
-      device: formatDevice(req.get('user-agent')),
-      location: cleanIp(req.get('cf-connecting-ip') || req.ip)
-    }).catch(() => { });
-  }
-  res.json({ ok: true, isNew, user: pubUser(u) });
+app.get('/api/auth/me', async (req, res, next) => {
+  try { res.set('Cache-Control', 'no-store'); const u = await resolveCurrentUser(req); res.json({ user: u ? pubUser(u) : null }); } catch (e) { next(e); }
 });
-app.post('/api/auth/logout', (req, res) => { const t = cookiesOf(req).tws_session; if (t) { db.logins = db.logins.filter(l => l.h !== sha(t)); save(); } setCookie(req, res, '', 0); res.json({ ok: true }); });
-app.get('/api/auth/orders', (req, res) => {
-  res.set('Cache-Control', 'no-store'); const u = currentUser(req); if (!u) return err(res, 401, 'Please sign in.');
-  res.json(userOrders(u).reverse().map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+app.post('/api/auth/google', async (req, res, next) => {
+  try {
+    if (!GCLIENT()) return err(res, 404, 'Google sign-in is not set up on this site.');
+    if (limited('auth:' + req.ip, 30)) return err(res, 429, 'Too many attempts. Please try again later.');
+    let p; try { p = await verifyGoogle((req.body || {}).credential); } catch (e) { console.error('google sign-in rejected:', e.message); return err(res, 401, 'Google sign-in could not be verified. Please try again.'); }
+    const pic = /^https:\/\/[\w.-]*googleusercontent\.com\//.test(p.picture || '') ? p.picture.slice(0, 300) : '';
+    const token = crypto.randomBytes(32).toString('hex');
+    const loginCreated = now(), loginExpires = new Date(Date.now() + 30 * 864e5).toISOString();
+    let u, isNew;
+    if (pg) {
+      const existing = db.users.find(x => x.googleId === p.sub) || (await pg.listUsers()).find(x => x.googleId === p.sub);
+      isNew = !existing;
+      const candId = existing ? existing.id : await nextId();
+      const cand = {
+        id: candId, googleId: p.sub, email: String(p.email).toLowerCase(),
+        name: String(p.name || p.email.split('@')[0]).slice(0, 100), picture: pic,
+        created_at: existing ? existing.created_at : now(), last_login: now(),
+        welcomed_at: existing ? existing.welcomed_at : null, welcome_ok: existing ? !!existing.welcome_ok : false,
+      };
+      u = syncUserCache(await pg.upsertGoogleUserAndLogin({ user: cand, tokenHash: sha(token), loginCreated, loginExpires }));
+    } else {
+      u = db.users.find(x => x.googleId === p.sub); isNew = false;
+      if (!u) { u = { id: ++db.seq, googleId: p.sub, email: String(p.email).toLowerCase(), name: String(p.name || p.email.split('@')[0]).slice(0, 100), picture: pic, created_at: now(), last_login: now(), welcomed_at: null, welcome_ok: false }; db.users.push(u); isNew = true; }
+      else { u.last_login = now(); u.email = String(p.email).toLowerCase(); u.picture = pic; if (p.name) u.name = String(p.name).slice(0, 100); }
+      db.logins = db.logins.filter(l => new Date(l.expires) > new Date()).concat({ h: sha(token), userId: u.id, created: loginCreated, expires: loginExpires });
+      save();
+    }
+    setCookie(req, res, token, 30 * 86400);
+    if (isNew) {
+      sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+    } else {
+      if (!u.welcome_ok) sendWelcome(u, baseUrl(req)).catch(e => console.error('welcome email failed:', e.message));
+      if (twsEmails && u.email) twsEmails.sendSignedIn({ name: u.name, email: u.email }, {
+        time: new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata', dateStyle: 'medium', timeStyle: 'short' }),
+        device: formatDevice(req.get('user-agent')),
+        location: cleanIp(req.get('cf-connecting-ip') || req.ip)
+      }).catch(() => { });
+    }
+    res.json({ ok: true, isNew, user: pubUser(u) });
+  } catch (e) { next(e); }
 });
-app.post('/api/auth/delete', (req, res) => {
-  const u = currentUser(req); if (!u) return err(res, 401, 'Please sign in.');
-  db.users = db.users.filter(x => x !== u); db.logins = db.logins.filter(l => l.userId !== u.id); save(); setCookie(req, res, '', 0); res.json({ ok: true });
+app.post('/api/auth/logout', async (req, res, next) => {
+  try {
+    const t = cookiesOf(req).tws_session;
+    if (t) {
+      const h = sha(t);
+      if (pg) await pg.deleteLoginByHash(h);
+      else { db.logins = db.logins.filter(l => l.h !== h); save(); }
+    }
+    setCookie(req, res, '', 0); res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.get('/api/auth/orders', async (req, res, next) => {
+  try {
+    res.set('Cache-Control', 'no-store'); const u = await resolveCurrentUser(req); if (!u) return err(res, 401, 'Please sign in.');
+    const list = await resolveUserOrders(u);
+    res.json(list.reverse().map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+  } catch (e) { next(e); }
+});
+app.post('/api/auth/delete', async (req, res, next) => {
+  try {
+    const u = await resolveCurrentUser(req); if (!u) return err(res, 401, 'Please sign in.');
+    if (pg) await pg.deleteUserAndLogins(u.id);
+    db.users = db.users.filter(x => x.id !== u.id); db.logins = db.logins.filter(l => l.userId !== u.id);
+    if (!pg) save();
+    setCookie(req, res, '', 0); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // ---- admin (strict admin-only) vs nathan (Nathan + Admin) ----
@@ -764,8 +1038,12 @@ const admin = (req, res, next) => {
 // ---- Nathan's dashboard: his own login (NATHAN_TOKEN, or auto-made in data/nathan-token.txt); the main admin token also works ----
 let NATHAN = process.env.NATHAN_TOKEN;
 const NTOKFILE = path.join(DATA, 'nathan-token.txt');
-if (!NATHAN) { try { NATHAN = fs.readFileSync(NTOKFILE, 'utf8').trim(); } catch { } }
-if (!NATHAN) { NATHAN = crypto.randomBytes(12).toString('hex'); fs.writeFileSync(NTOKFILE, NATHAN); }
+if (!NATHAN && !pg) { try { NATHAN = fs.readFileSync(NTOKFILE, 'utf8').trim(); } catch { } }
+if (!NATHAN) {
+  NATHAN = crypto.randomBytes(12).toString('hex');
+  if (!pg) fs.writeFileSync(NTOKFILE, NATHAN);
+  else console.warn('  !! NATHAN_TOKEN env var is missing in STORAGE_MODE=postgres; generated an ephemeral token for this run.');
+}
 const tokEq = (t, v) => { const a = Buffer.from(t), b = Buffer.from(v); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 const nathan = (req, res, next) => {
   const t = (req.get('authorization') || '').replace(/^Bearer /, '');
@@ -789,104 +1067,147 @@ const nOrder = o => {
     reviewed: db.reviews.some(r => r.order_id === o.id)
   };
 };
-app.get('/api/nathan/data', nathan, (req, res) => {
-  const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
-  const count = st => orders.filter(o => o.stage === st && isPaidLike({ status: o.order_status })).length;
-  const customers = new Map();
-  orders.forEach(o => {
-    const k = o.email.toLowerCase(); if (!k) return; const c = customers.get(k) || { email: k, name: '', orders: 0, spent: 0, products: [], last_at: null, customer_ids: [] };
-    c.name = c.name || o.name; c.orders++; if (o.order_status !== 'refunded') c.spent += o.amount; o.items.forEach(i => { if (c.products.indexOf(i.name) < 0) c.products.push(i.name); });
-    if (!c.last_at || o.placed_at > c.last_at) c.last_at = o.placed_at; if (o.ts && o.ts.id && c.customer_ids.indexOf(o.ts.id) < 0) c.customer_ids.push(o.ts.id); customers.set(k, c);
-  });
-  const prods = products.map(p => {
-    const lines = paid.flatMap(o => o.items.filter(i => i.id === p.id).map(i => ({ o, q: i.quantity || 1 })));
-    return { id: p.id, name: p.name, indicator: !!p.tradestation, price: p.price, sold: lines.reduce((n, x) => n + x.q, 0), value: lines.reduce((n, x) => n + x.q * p.price, 0), buyers: new Set(lines.map(x => (x.o.email || '').toLowerCase())).size, last_sold: lines.reduce((m, x) => { const d = x.o.paid_at || x.o.created_at; return !m || d > m ? d : m; }, null) };
-  });
-  const activity = []; list.forEach(o => (o.ts && o.ts.history || []).forEach(h => activity.push({ at: h.at, what: h.what, order: o.id, email: o.email })));
-  const rv = db.reviews.filter(r => !r.hidden);
-  res.json({
-    settings: { autoVerify: !!db.settings.autoVerify }, actor: req.actor,
-    summary: {
-      orders: paid.length,
-      awaiting_id: count('awaiting_id') + count('rejected'), to_verify: count('pending'), verified: count('verified'), sent: count('sent'), downloaded: count('downloaded'), reviews: rv.length, rating: rv.length ? Math.round(rv.reduce((n, r) => n + r.rating, 0) / rv.length * 10) / 10 : 0
-    },
-    orders, customers: Array.from(customers.values()).sort((a, b) => (b.last_at || '').localeCompare(a.last_at || '')), products: prods, notes: db.notes.slice().reverse(),
-    activity: activity.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15), reviews: db.reviews.slice().reverse().map(r => ({ id: r.id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: r.created_at }))
-  });
+app.get('/api/nathan/data', nathan, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
+    const count = st => orders.filter(o => o.stage === st && isPaidLike({ status: o.order_status })).length;
+    const customers = new Map();
+    orders.forEach(o => {
+      const k = o.email.toLowerCase(); if (!k) return; const c = customers.get(k) || { email: k, name: '', orders: 0, spent: 0, products: [], last_at: null, customer_ids: [] };
+      c.name = c.name || o.name; c.orders++; if (o.order_status !== 'refunded') c.spent += o.amount; o.items.forEach(i => { if (c.products.indexOf(i.name) < 0) c.products.push(i.name); });
+      if (!c.last_at || o.placed_at > c.last_at) c.last_at = o.placed_at; if (o.ts && o.ts.id && c.customer_ids.indexOf(o.ts.id) < 0) c.customer_ids.push(o.ts.id); customers.set(k, c);
+    });
+    const prods = products.map(p => {
+      const lines = paid.flatMap(o => o.items.filter(i => i.id === p.id).map(i => ({ o, q: i.quantity || 1 })));
+      return { id: p.id, name: p.name, indicator: !!p.tradestation, price: p.price, sold: lines.reduce((n, x) => n + x.q, 0), value: lines.reduce((n, x) => n + x.q * p.price, 0), buyers: new Set(lines.map(x => (x.o.email || '').toLowerCase())).size, last_sold: lines.reduce((m, x) => { const d = x.o.paid_at || x.o.created_at; return !m || d > m ? d : m; }, null) };
+    });
+    const activity = []; list.forEach(o => (o.ts && o.ts.history || []).forEach(h => activity.push({ at: h.at, what: h.what, order: o.id, email: o.email })));
+    const rv = db.reviews.filter(r => !r.hidden);
+    res.json({
+      settings: { autoVerify: !!db.settings.autoVerify }, actor: req.actor,
+      summary: {
+        orders: paid.length,
+        awaiting_id: count('awaiting_id') + count('rejected'), to_verify: count('pending'), verified: count('verified'), sent: count('sent'), downloaded: count('downloaded'), reviews: rv.length, rating: rv.length ? Math.round(rv.reduce((n, r) => n + r.rating, 0) / rv.length * 10) / 10 : 0
+      },
+      orders, customers: Array.from(customers.values()).sort((a, b) => (b.last_at || '').localeCompare(a.last_at || '')), products: prods, notes: db.notes.slice().reverse(),
+      activity: activity.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15), reviews: db.reviews.slice().reverse().map(r => ({ id: r.id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: r.created_at }))
+    });
+  } catch (e) { next(e); }
 });
-app.post('/api/nathan/notes', nathan, (req, res) => {
-  const b = req.body || {};
-  if (b.action === 'delete') { const n = db.notes.find(x => x.id === b.id); if (!n) return err(res, 404, 'Note not found.'); db.notes = db.notes.filter(x => x !== n); save(); return res.json({ ok: true }); }
-  const text = String(b.text || '').trim().slice(0, 1000), ref = b.kind === 'customer' ? String(b.ref || '').toLowerCase() : String(b.ref || '');
-  if (!['order', 'customer', 'product'].includes(b.kind) || !ref || !text) return err(res, 400, 'Write a note first.');
-  if (b.kind === 'order' && !db.orders.some(o => String(o.id) === ref)) return err(res, 404, 'Order not found.');
-  if (b.kind === 'product' && !byId(ref)) return err(res, 404, 'Product not found.');
-  db.notes.push({ id: ++db.seq, kind: b.kind, ref, text, by: req.actor, at: now() }); save(); res.json({ ok: true });
+app.post('/api/nathan/notes', nathan, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    if (b.action === 'delete') {
+      const n = db.notes.find(x => x.id === b.id); if (!n) return err(res, 404, 'Note not found.');
+      if (pg) await pg.deleteNote(n.id);
+      db.notes = db.notes.filter(x => x !== n); save(); return res.json({ ok: true });
+    }
+    const text = String(b.text || '').trim().slice(0, 1000), ref = b.kind === 'customer' ? String(b.ref || '').toLowerCase() : String(b.ref || '');
+    if (!['order', 'customer', 'product'].includes(b.kind) || !ref || !text) return err(res, 400, 'Write a note first.');
+    if (b.kind === 'order' && !db.orders.some(o => String(o.id) === ref)) return err(res, 404, 'Order not found.');
+    if (b.kind === 'product' && !byId(ref)) return err(res, 404, 'Product not found.');
+    const noteRec = { id: await nextId(), kind: b.kind, ref, text, by: req.actor, at: now() };
+    if (pg) await pg.insertNote(noteRec);
+    db.notes.push(noteRec); save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
-app.post('/api/nathan/settings', nathan, (req, res) => { db.settings.autoVerify = !!(req.body || {}).autoVerify; save(); res.json({ ok: true, autoVerify: db.settings.autoVerify }); });
-app.post('/api/nathan/reviews', nathan, (req, res) => {
-  const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
-  if (!r) return err(res, 404, 'Review not found.'); if (action !== 'hide' && action !== 'show') return err(res, 400, 'Bad action');
-  r.hidden = action === 'hide'; save(); res.json({ ok: true });
+app.post('/api/nathan/settings', nathan, async (req, res, next) => {
+  try {
+    db.settings.autoVerify = !!(req.body || {}).autoVerify;
+    if (pg) await pg.putAppState('settings', db.settings); else save();
+    res.json({ ok: true, autoVerify: db.settings.autoVerify });
+  } catch (e) { next(e); }
 });
-app.get('/api/nathan/verified-ids.csv', nathan, (req, res) => {
-  const q = v => { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
-  const rows = [['customer_id', 'product', 'order', 'email', 'verified_at', 'verified_by']].concat(db.orders.filter(o => o.ts && o.ts.status === 'active' && isPaidLike(o)).map(o => [o.ts.id, tsNames(o), o.id, o.email, o.ts.verified_at || o.ts.decided_at || '', o.ts.verified_by || '']));
-  res.set('Content-Type', 'text/csv; charset=utf-8'); res.set('Content-Disposition', 'attachment; filename="verified-customer-ids.csv"'); res.send(rows.map(r => r.map(q).join(',')).join('\n'));
+app.post('/api/nathan/reviews', nathan, async (req, res, next) => {
+  try {
+    const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
+    if (!r) return err(res, 404, 'Review not found.'); if (action !== 'hide' && action !== 'show') return err(res, 400, 'Bad action');
+    r.hidden = action === 'hide';
+    if (pg) await pg.setReviewHidden(r.id, r.hidden); else save();
+    res.json({ ok: true });
+  } catch (e) { next(e); }
+});
+app.get('/api/nathan/verified-ids.csv', nathan, async (req, res, next) => {
+  try {
+    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const q = v => { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+    const rows = [['customer_id', 'product', 'order', 'email', 'verified_at', 'verified_by']].concat(ordersList.filter(o => o.ts && o.ts.status === 'active' && isPaidLike(o)).map(o => [o.ts.id, tsNames(o), o.id, o.email, o.ts.verified_at || o.ts.decided_at || '', o.ts.verified_by || '']));
+    res.set('Content-Type', 'text/csv; charset=utf-8'); res.set('Content-Disposition', 'attachment; filename="verified-customer-ids.csv"'); res.send(rows.map(r => r.map(q).join(',')).join('\n'));
+  } catch (e) { next(e); }
 });
 
 // ---- live stream (YouTube / Mux): see live-stream.js ----
-const liveMod = require('./live-stream')(app, { db, admin, nathan: (req, res, next) => nathan(req, res, next), err, save, limited, isPaidLike, now, DATA, currentUser, PUB, port: PORT });
+const liveMod = require('./live-stream')(app, {
+  db, admin, nathan: (req, res, next) => nathan(req, res, next), err, save, limited, isPaidLike, now, DATA, currentUser, PUB, port: PORT,
+  pg, resolveUser: resolveCurrentUser, listOrders: () => (pg ? pg.listOrders() : Promise.resolve(db.orders)),
+});
 
-app.get('/api/admin/orders', admin, async (req, res) => {
-  for (const o of db.orders.filter(x => x.status === 'pending').slice(-20)) await reconcile(o);
-  const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
-  res.json({
-    totals: { orders: counted.length, cents: counted.reduce((n, o) => n + o.amount, 0), todayCents: counted.filter(o => (o.paid_at || '').startsWith(today)).reduce((n, o) => n + o.amount, 0) },
-    pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, pendingLicenses: db.orders.filter(o => o.ts && o.ts.status === 'pending' && isPaidLike(o)).length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
-    orders: db.orders.slice(-300).reverse().map(o => Object.assign({}, o, { items: JSON.stringify(o.items) }))
-  });
+app.get('/api/admin/orders', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    for (const o of db.orders.filter(x => x.status === 'pending').slice(-20)) await reconcile(o);
+    const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
+    res.json({
+      totals: { orders: counted.length, cents: counted.reduce((n, o) => n + o.amount, 0), todayCents: counted.filter(o => (o.paid_at || '').startsWith(today)).reduce((n, o) => n + o.amount, 0) },
+      pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, pendingLicenses: db.orders.filter(o => o.ts && o.ts.status === 'pending' && isPaidLike(o)).length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
+      orders: db.orders.slice(-300).reverse().map(o => Object.assign({}, o, { items: JSON.stringify(o.items) }))
+    });
+  } catch (e) { next(e); }
 });
-app.get('/api/admin/export.csv', admin, (req, res) => {
-  const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-  const rows = [['id', 'created', 'paid', 'email', 'status', 'items', 'total_usd', 'code', 'discount_usd']].concat(db.orders.map(o =>
-    [o.id, o.created_at, o.paid_at, o.email, o.status, o.items.map(i => i.name + ' x' + i.quantity).join('; '), (o.amount / 100).toFixed(2), o.code, ((o.discount || 0) / 100).toFixed(2)]));
-  res.type('text/csv').send(rows.map(r => r.map(q).join(',')).join('\n'));
+app.get('/api/admin/export.csv', admin, async (req, res, next) => {
+  try {
+    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
+    const rows = [['id', 'created', 'paid', 'email', 'status', 'items', 'total_usd', 'code', 'discount_usd']].concat(ordersList.map(o =>
+      [o.id, o.created_at, o.paid_at, o.email, o.status, o.items.map(i => i.name + ' x' + i.quantity).join('; '), (o.amount / 100).toFixed(2), o.code, ((o.discount || 0) / 100).toFixed(2)]));
+    res.type('text/csv').send(rows.map(r => r.map(q).join(',')).join('\n'));
+  } catch (e) { next(e); }
 });
-app.get('/api/admin/sessions', nathan, (req, res) => {
-  const t = new Date();
-  res.json({
-    interest: db.inbox.filter(m => m.kind === 'live' && !m.sessionId).length, items: db.sessions.slice().sort((a, b) => sessStart(b).localeCompare(sessStart(a))).map(x => Object.assign({}, x, {
-      end: sessEnd(x).toISOString(), when: whenText(x), spotsLeft: spotsLeft(x), state: x.cancelled ? 'cancelled' : t >= sessEnd(x) ? 'ended' : t >= new Date(sessStart(x) || 0) ? 'live' : 'upcoming',
-      registrants: regsOf(x).map(m => ({ name: m.name, email: m.email, created_at: m.created_at, message: m.message }))
-    }))
-  });
+app.get('/api/admin/sessions', nathan, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    const t = new Date();
+    res.json({
+      interest: db.inbox.filter(m => m.kind === 'live' && !m.sessionId).length, items: db.sessions.slice().sort((a, b) => sessStart(b).localeCompare(sessStart(a))).map(x => Object.assign({}, x, {
+        end: sessEnd(x).toISOString(), when: whenText(x), spotsLeft: spotsLeft(x), state: x.cancelled ? 'cancelled' : t >= sessEnd(x) ? 'ended' : t >= new Date(sessStart(x) || 0) ? 'live' : 'upcoming',
+        registrants: regsOf(x).map(m => ({ name: m.name, email: m.email, created_at: m.created_at, message: m.message }))
+      }))
+    });
+  } catch (e) { next(e); }
 });
-app.post('/api/admin/sessions', nathan, async (req, res) => {
-  const b = req.body || {}, find = () => db.sessions.find(x => x.id === b.id);
-  if (b.action === 'delete') { db.sessions = db.sessions.filter(x => x.id !== b.id); save(); return res.json({ ok: true }); }
-  if (b.action === 'cancel') {
-    const x = find(); if (!x) return err(res, 404, 'Session not found');
-    x.cancelled = !x.cancelled; save();
-    if (x.cancelled && b.notify) for (const m of regsOf(x)) await mail(m.email, 'Live session cancelled: ' + x.title, 'The live session "' + x.title + '" (' + whenText(x) + ') has been cancelled. We will email you when a new date is set.\n\nTrader WorkStation\n');
-    return res.json({ ok: true });
-  }
-  if (b.action === 'remind') {
-    const x = find(); if (!x) return err(res, 404, 'Session not found');
-    const regs = regsOf(x);
-    for (const m of regs) await mail(m.email, 'Reminder: ' + x.title, 'Hi ' + m.name + ',\n\n"' + x.title + '" starts ' + whenText(x) + '.\n' + (x.joinUrl ? 'Join here: ' + x.joinUrl + '\n' : 'We will send the join link shortly.\n') + '\nTrader WorkStation\n');
-    x.reminded_at = now(); save(); return res.json({ ok: true, sent: regs.length });
-  }
-  const start = new Date(b.start); if (isNaN(start)) return err(res, 400, 'Choose a valid date and time.');
-  const joinUrl = String(b.joinUrl || '').trim(); if (joinUrl && !/^https?:\/\/\S+$/i.test(joinUrl)) return err(res, 400, 'The join link must start with http:// or https://');
-  const rec = {
-    title: String(b.title || '').trim().slice(0, 100) || 'Live session', start: start.toISOString(), tz: validTz(b.tz) ? b.tz : 'UTC',
-    durationMin: Math.min(480, Math.max(15, Math.round(+b.durationMin) || 60)), capacity: Math.max(0, Math.min(10000, Math.round(+b.capacity) || 0)),
-    description: String(b.description || '').trim().slice(0, 500), joinUrl, open: b.open !== false
-  };
-  const x = b.id && find();
-  if (x) Object.assign(x, rec); else db.sessions.push(Object.assign({ id: ++db.seq, cancelled: false, created_at: now() }, rec));
-  save(); res.json({ ok: true });
+app.post('/api/admin/sessions', nathan, async (req, res, next) => {
+  try {
+    const b = req.body || {}, find = () => db.sessions.find(x => x.id === b.id);
+    if (b.action === 'delete') { if (pg) await pg.deleteSession(b.id); db.sessions = db.sessions.filter(x => x.id !== b.id); save(); return res.json({ ok: true }); }
+    if (b.action === 'cancel') {
+      const x = find(); if (!x) return err(res, 404, 'Session not found');
+      x.cancelled = !x.cancelled; if (pg) await pg.upsertSession(x); else save();
+      if (x.cancelled && b.notify) for (const m of regsOf(x)) await mail(m.email, 'Live session cancelled: ' + x.title, 'The live session "' + x.title + '" (' + whenText(x) + ') has been cancelled. We will email you when a new date is set.\n\nTrader WorkStation\n');
+      return res.json({ ok: true });
+    }
+    if (b.action === 'remind') {
+      const x = find(); if (!x) return err(res, 404, 'Session not found');
+      const regs = regsOf(x);
+      for (const m of regs) await mail(m.email, 'Reminder: ' + x.title, 'Hi ' + m.name + ',\n\n"' + x.title + '" starts ' + whenText(x) + '.\n' + (x.joinUrl ? 'Join here: ' + x.joinUrl + '\n' : 'We will send the join link shortly.\n') + '\nTrader WorkStation\n');
+      x.reminded_at = now(); if (pg) await pg.upsertSession(x); else save(); return res.json({ ok: true, sent: regs.length });
+    }
+    const start = new Date(b.start); if (isNaN(start)) return err(res, 400, 'Choose a valid date and time.');
+    const joinUrl = String(b.joinUrl || '').trim(); if (joinUrl && !/^https?:\/\/\S+$/i.test(joinUrl)) return err(res, 400, 'The join link must start with http:// or https://');
+    const rec = {
+      title: String(b.title || '').trim().slice(0, 100) || 'Live session', start: start.toISOString(), tz: validTz(b.tz) ? b.tz : 'UTC',
+      durationMin: Math.min(480, Math.max(15, Math.round(+b.durationMin) || 60)), capacity: Math.max(0, Math.min(10000, Math.round(+b.capacity) || 0)),
+      description: String(b.description || '').trim().slice(0, 500), joinUrl, open: b.open !== false
+    };
+    const x = b.id && find();
+    if (x) { Object.assign(x, rec); if (pg) await pg.upsertSession(x); }
+    else {
+      const created = Object.assign({ id: await nextId(), cancelled: false, created_at: now() }, rec);
+      if (pg) await pg.upsertSession(created);
+      db.sessions.push(created);
+    }
+    save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
 // ---- Stripe connection check and payment history (read-only, straight from Stripe) ----
@@ -919,19 +1240,33 @@ app.get('/api/admin/stripe/payments', admin, async (req, res) => {
     });
   } catch (e) { err(res, 502, 'Stripe said: ' + String(e.message || 'could not load payments').slice(0, 200)); }
 });
-app.get('/api/admin/users', admin, (req, res) => res.json(db.users.slice().reverse().map(u => ({ id: u.id, name: u.name, email: u.email, picture: u.picture, created_at: u.created_at, last_login: u.last_login, welcomed_at: u.welcomed_at, welcome_ok: !!u.welcome_ok, orders: userOrders(u).length }))));
-app.post('/api/admin/users', admin, async (req, res) => {
-  const b = req.body || {}, u = db.users.find(x => x.id === b.id); if (!u) return err(res, 404, 'User not found');
-  if (b.action === 'delete') { db.users = db.users.filter(x => x !== u); db.logins = db.logins.filter(l => l.userId !== u.id); save(); return res.json({ ok: true }); }
-  if (b.action === 'welcome') { await sendWelcome(u, baseUrl(req)); return res.json({ ok: true, sent: u.welcome_ok }); }
-  err(res, 400, 'Bad action');
+app.get('/api/admin/users', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    res.json(db.users.slice().reverse().map(u => ({ id: u.id, name: u.name, email: u.email, picture: u.picture, created_at: u.created_at, last_login: u.last_login, welcomed_at: u.welcomed_at, welcome_ok: !!u.welcome_ok, orders: userOrders(u).length })));
+  } catch (e) { next(e); }
 });
-app.get('/api/admin/inbox', admin, (req, res) => res.json(db.inbox.slice(-300).reverse()));
-app.get('/api/admin/outbox', admin, (req, res) => res.json(db.outbox.slice(-100).reverse()));
-app.post('/api/admin/resend', admin, (req, res) => {
-  const o = db.orders.find(x => x.id === (req.body || {}).id);
-  if (!o || !isPaidLike(o) || !o.email) return err(res, 400, 'Order has no email or is not paid.');
-  mail(o.email, 'Your Trader WorkStation order', receipt(o)).then(() => res.json({ ok: true }));
+app.post('/api/admin/users', admin, async (req, res, next) => {
+  try {
+    const b = req.body || {}, u = db.users.find(x => x.id === b.id); if (!u) return err(res, 404, 'User not found');
+    if (b.action === 'delete') {
+      if (pg) await pg.deleteUserAndLogins(u.id);
+      db.users = db.users.filter(x => x !== u); db.logins = db.logins.filter(l => l.userId !== u.id); save(); return res.json({ ok: true });
+    }
+    if (b.action === 'welcome') { await sendWelcome(u, baseUrl(req)); return res.json({ ok: true, sent: u.welcome_ok }); }
+    err(res, 400, 'Bad action');
+  } catch (e) { next(e); }
+});
+app.get('/api/admin/inbox', admin, async (req, res, next) => { try { if (pg) await pg.hydrateDb(db); res.json(db.inbox.slice(-300).reverse()); } catch (e) { next(e); } });
+app.get('/api/admin/outbox', admin, async (req, res, next) => { try { if (pg) await pg.hydrateDb(db); res.json(db.outbox.slice(-100).reverse()); } catch (e) { next(e); } });
+app.post('/api/admin/resend', admin, async (req, res, next) => {
+  try {
+    const id = (req.body || {}).id;
+    const o = pg ? syncOrderCache(await pg.getOrderById(id)) : db.orders.find(x => x.id === id);
+    if (!o || !isPaidLike(o) || !o.email) return err(res, 400, 'Order has no email or is not paid.');
+    await mail(o.email, 'Your Trader WorkStation order', receipt(o));
+    res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 const INV_META = {
   welcome: { title: 'Welcome Invitation', when: 'Sent once on a user\'s first Google sign-in', kind: 'Invitation' },
@@ -1017,13 +1352,17 @@ app.post('/api/admin/invitations/send', nathan, async (req, res) => {
 });
 app.post('/api/admin/refund', admin, async (req, res) => {
   const { id, action, note } = req.body || {};
-  const o = db.orders.find(x => x.id === id);
+  const o = pg ? syncOrderCache(await pg.getOrderById(id)) : db.orders.find(x => x.id === id);
   if (!['approve', 'reject'].includes(action)) return err(res, 400, 'Bad action');
   if (!o || !isPaidLike(o) || (action === 'reject' && o.status !== 'refund_requested')) return err(res, 400, 'Order cannot be changed.');
   const note_ = String(note || '').slice(0, 500);
   const decide = decision => { if (o.refund_request) { o.refund_request.decision = decision; o.refund_request.decided_at = now(); o.refund_request.decision_note = note_; } };
   // Revoke: the request is declined. The customer is emailed and can apply again.
-  if (action === 'reject') { o.status = 'paid'; o.admin_note = note_; decide('revoked'); save(); refundMail(o, 'revoked', { note: note_ }); return res.json({ ok: true }); }
+  if (action === 'reject') {
+    o.status = 'paid'; o.admin_note = note_; decide('revoked');
+    if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'paid', admin_note: note_, refund_request: o.refund_request || null })); else save();
+    refundMail(o, 'revoked', { note: note_ }); return res.json({ ok: true });
+  }
   // Verify: refund through Stripe, then the customer is emailed.
   if (!o.payment_intent) return err(res, 400, 'Cannot confirm Stripe refund: no Stripe payment intent on this order.');
   try {
@@ -1033,29 +1372,41 @@ app.post('/api/admin/refund', admin, async (req, res) => {
     }
     o.refund_id = ref.id; o.admin_note = note_;
     if (ref.status === 'succeeded') {
-      o.status = 'refunded'; revokeOnRefund(o); decide('verified'); save();
+      o.status = 'refunded'; revokeOnRefund(o); decide('verified');
+      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'refunded', refund_id: ref.id, admin_note: note_, ts: o.ts || null, refund_request: o.refund_request || null })); else save();
       refundMail(o, 'verified', { ref: ref.id });
       return res.json({ ok: true });
     }
-    decide('verified'); save();
+    decide('verified');
+    if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { refund_id: ref.id, admin_note: note_, refund_request: o.refund_request || null })); else save();
     return res.json({ ok: true, pending: true });
   } catch (e) { console.error('refund failed:', e.message); err(res, 502, 'Stripe refused the refund: ' + e.message); }
 });
-app.get('/api/admin/refunds', admin, (req, res) => {
-  res.set('Cache-Control', 'no-store');
-  res.json(db.orders.filter(o => o.refund_request || o.status === 'refund_requested').slice().reverse().map(o => {
-    const r = o.refund_request || {};
-    const status = o.status === 'refunded' || r.decision === 'verified' ? 'verified' : o.status === 'refund_requested' ? 'requested' : (r.decision || 'none');
-    return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', customer_id: r.customer_id || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };
-  }));
+app.get('/api/admin/refunds', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    res.set('Cache-Control', 'no-store');
+    res.json(db.orders.filter(o => o.refund_request || o.status === 'refund_requested').slice().reverse().map(o => {
+      const r = o.refund_request || {};
+      const status = o.status === 'refunded' || r.decision === 'verified' ? 'verified' : o.status === 'refund_requested' ? 'requested' : (r.decision || 'none');
+      return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', customer_id: r.customer_id || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };
+    }));
+  } catch (e) { next(e); }
 });
-app.get('/api/admin/refund-proof/:id', admin, (req, res) => {
-  const o = db.orders.find(x => String(x.id) === String(req.params.id));
-  const f = o && o.refund_request && o.refund_request.proof && o.refund_request.proof.file;
-  if (!f || !/^\d+-[a-f0-9]{16}\.pdf$/.test(f)) return err(res, 404, 'No proof was uploaded for this refund.');
-  const full = path.join(PROOF_DIR, f);
-  if (!fs.existsSync(full)) return err(res, 404, 'The proof file is missing from the server.');
-  res.set('Cache-Control', 'no-store'); res.type('application/pdf'); res.sendFile(full);
+app.get('/api/admin/refund-proof/:id', admin, async (req, res, next) => {
+  try {
+    const o = pg ? syncOrderCache(await pg.getOrderById(Number(req.params.id))) : db.orders.find(x => String(x.id) === String(req.params.id));
+    const f = o && o.refund_request && o.refund_request.proof && o.refund_request.proof.file;
+    if (!f || !/^\d+-[a-f0-9]{16}\.pdf$/.test(f)) return err(res, 404, 'No proof was uploaded for this refund.');
+    if (pg) {
+      const stored = await pg.getStoredFile('proof:' + f);
+      if (!stored) return err(res, 404, 'The proof file is missing from the server.');
+      res.set('Cache-Control', 'no-store'); res.type('application/pdf'); return res.send(stored.data);
+    }
+    const full = path.join(PROOF_DIR, f);
+    if (!fs.existsSync(full)) return err(res, 404, 'The proof file is missing from the server.');
+    res.set('Cache-Control', 'no-store'); res.type('application/pdf'); res.sendFile(full);
+  } catch (e) { next(e); }
 });
 const licenseRow = o => {
   const u = db.users.find(x => (o.userId && x.id === o.userId) || (x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase()));
@@ -1088,98 +1439,142 @@ const licenseRow = o => {
     history: o.ts.history || []
   };
 };
-const listLicenses = (req, res) => res.json(db.orders.filter(o => (o.ts && isPaidLike(o)) || (o.ts && o.status === 'refunded')).reverse().map(licenseRow));
+const listLicenses = async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    res.json(db.orders.filter(o => (o.ts && isPaidLike(o)) || (o.ts && o.status === 'refunded')).reverse().map(licenseRow));
+  } catch (e) { next(e); }
+};
 app.get('/api/admin/licenses', admin, listLicenses);
 app.get('/api/nathan/licenses', (req, res, next) => nathan(req, res, next), listLicenses);
-const licenseHandler = (req, res) => {
-  const { id, action, note } = req.body || {}, o = db.orders.find(x => x.id === id);
-  if (!o || !o.ts) return err(res, 404, 'Licence not found.');
-  const L = o.ts, n = String(note || '').slice(0, 300), actor = req.actor || 'Admin', by = ' by ' + actor;
-  if (action === 'approve') {
-    if (L.status === 'active') return err(res, 400, 'This Customer ID is already verified' + (L.verified_by ? ' by ' + L.verified_by : '') + '. Refreshing.');
-    if (L.status !== 'pending' || !isPaidLike(o)) return err(res, 400, 'Only paid orders waiting for approval can be verified.');
-    L.status = 'active'; L.note = ''; L.verified_at = now(); L.verified_by = actor; L.decided_by = actor; tsHist(o, 'Verified' + by);
-  }
-  else if (action === 'reject') {
-    if (L.status !== 'pending') return err(res, 400, 'This request is no longer pending (current status: ' + L.status + '). Refreshing.');
-    L.status = 'rejected'; L.note = n; L.decided_by = actor; tsHist(o, 'Rejected: ' + (n || 'no reason') + by);
-  }
-  else if (action === 'revoke') { if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.'); L.status = 'revoked'; L.note = n; L.decided_by = actor; tsHist(o, 'Revoked' + by); }
-  else if (action === 'reactivate') { if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.'); L.status = 'active'; L.note = ''; L.verified_at = L.verified_at || now(); L.verified_by = L.verified_by || actor; L.decided_by = actor; tsHist(o, 'Re-activated' + by); }
-  else if (action === 'resend') {
-    if (L.status !== 'active') return err(res, 400, 'Verify the Customer ID first.');
-    L.decided_at = L.decided_at || now(); save();
-    enqueueOrderMail(o.id, () => sendPack(o, true).catch(() => { }));
-    return res.json({ ok: true });
-  }
-  else return err(res, 400, 'Bad action');
-  L.decided_at = now(); save();
-  const link = orderLink(o);
-  if (action === 'approve') {
-    enqueueOrderMail(o.id, async () => {
-      if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, verificationDate: shortDate(), orderUrl: link }).catch(() => { });
-      await sendPack(o).catch(() => { });
-    });
-  }
-  if (o.email && action === 'reject') {
-    enqueueOrderMail(o.id, () => {
-      if (twsEmails) return twsEmails.sendCustomerIdUnsuccessful(orderUser(o), { id: o.id, product: orderProductSummary(o), note: n, orderUrl: link, decidedAt: L.decided_at }).catch(() => { });
-      return mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => { });
-    });
-  }
-  if (o.email && action === 'revoke') {
-    enqueueOrderMail(o.id, () => {
-      if (twsEmails) return twsEmails.sendCustomerIdRevoked(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, revokedDate: shortDate() }).catch(() => { });
-      return mail(o.email, 'Customer ID Access Revoked', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been revoked.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nReason: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
-    });
-  }
-  if (o.email && action === 'reactivate') {
-    enqueueOrderMail(o.id, () => {
-      if (twsEmails) return twsEmails.sendCustomerIdReactivated(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, reactivatedDate: shortDate() }).catch(() => { });
-      return mail(o.email, 'Your TWS Customer ID Access Has Been Reactivated', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been reactivated and restored.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nNote: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
-    });
-  }
-  res.json({ ok: true, status: L.status, verified_at: L.verified_at || null, verified_by: L.verified_by || '', decided_at: L.decided_at || null, decided_by: L.decided_by || '' });
+const licenseHandler = async (req, res, next) => {
+  try {
+    const { id, action, note } = req.body || {};
+    const o = pg ? syncOrderCache(await pg.getOrderById(id)) : db.orders.find(x => x.id === id);
+    if (!o || !o.ts) return err(res, 404, 'Licence not found.');
+    const L = Object.assign({}, o.ts, { history: Array.isArray(o.ts.history) ? o.ts.history.slice() : [] });
+    const n = String(note || '').slice(0, 300), actor = req.actor || 'Admin', by = ' by ' + actor;
+    const appendHist = what => { L.history = L.history.concat({ at: now(), what }).slice(-30); };
+    let allowedFrom = [];
+    if (action === 'approve') {
+      if (L.status === 'active') return err(res, 400, 'This Customer ID is already verified' + (L.verified_by ? ' by ' + L.verified_by : '') + '. Refreshing.');
+      if (L.status !== 'pending' || !isPaidLike(o)) return err(res, 400, 'Only paid orders waiting for approval can be verified.');
+      allowedFrom = ['pending'];
+      L.status = 'active'; L.note = ''; L.verified_at = now(); L.verified_by = actor; L.decided_by = actor; appendHist('Verified' + by);
+    }
+    else if (action === 'reject') {
+      if (L.status !== 'pending') return err(res, 400, 'This request is no longer pending (current status: ' + L.status + '). Refreshing.');
+      allowedFrom = ['pending'];
+      L.status = 'rejected'; L.note = n; L.decided_by = actor; appendHist('Rejected: ' + (n || 'no reason') + by);
+    }
+    else if (action === 'revoke') {
+      if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.');
+      allowedFrom = ['active'];
+      L.status = 'revoked'; L.note = n; L.decided_by = actor; appendHist('Revoked' + by);
+    }
+    else if (action === 'reactivate') {
+      if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.');
+      allowedFrom = ['revoked'];
+      L.status = 'active'; L.note = ''; L.verified_at = L.verified_at || now(); L.verified_by = L.verified_by || actor; L.decided_by = actor; appendHist('Re-activated' + by);
+    }
+    else if (action === 'resend') {
+      if (L.status !== 'active') return err(res, 400, 'Verify the Customer ID first.');
+      L.decided_at = L.decided_at || now();
+      o.ts = L;
+      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: L })); else save();
+      enqueueOrderMail(o.id, () => sendPack(o, true).catch(() => { }));
+      return res.json({ ok: true });
+    }
+    else return err(res, 400, 'Bad action');
+    L.decided_at = now();
+    if (pg) {
+      const tr = await pg.transitionTsStatusAtomic(o.id, allowedFrom, L);
+      if (tr.order) Object.assign(o, syncOrderCache(tr.order));
+      if (!tr.updated) return err(res, 400, 'This licence was updated concurrently. Refreshing.');
+    } else {
+      o.ts = L; save();
+    }
+    const link = orderLink(o);
+    if (action === 'approve') {
+      enqueueOrderMail(o.id, async () => {
+        if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, verificationDate: shortDate(), orderUrl: link }).catch(() => { });
+        await sendPack(o).catch(() => { });
+      });
+    }
+    if (o.email && action === 'reject') {
+      enqueueOrderMail(o.id, () => {
+        if (twsEmails) return twsEmails.sendCustomerIdUnsuccessful(orderUser(o), { id: o.id, product: orderProductSummary(o), note: n, orderUrl: link, decidedAt: L.decided_at }).catch(() => { });
+        return mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => { });
+      });
+    }
+    if (o.email && action === 'revoke') {
+      enqueueOrderMail(o.id, () => {
+        if (twsEmails) return twsEmails.sendCustomerIdRevoked(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, revokedDate: shortDate() }).catch(() => { });
+        return mail(o.email, 'Customer ID Access Revoked', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been revoked.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nReason: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
+      });
+    }
+    if (o.email && action === 'reactivate') {
+      enqueueOrderMail(o.id, () => {
+        if (twsEmails) return twsEmails.sendCustomerIdReactivated(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, reactivatedDate: shortDate() }).catch(() => { });
+        return mail(o.email, 'Your TWS Customer ID Access Has Been Reactivated', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been reactivated and restored.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nNote: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
+      });
+    }
+    res.json({ ok: true, status: L.status, verified_at: L.verified_at || null, verified_by: L.verified_by || '', decided_at: L.decided_at || null, decided_by: L.decided_by || '' });
+  } catch (e) { next(e); }
 };
 app.post('/api/admin/licenses', admin, licenseHandler);
 app.post('/api/nathan/licenses', (req, res, next) => nathan(req, res, next), licenseHandler);
 app.get('/api/admin/reviews', admin, (req, res) => res.json(db.reviews.slice().reverse()));
-app.post('/api/admin/reviews', admin, (req, res) => {
-  const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
-  if (!r) return err(res, 404, 'Review not found.');
-  if (action === 'hide') r.hidden = true; else if (action === 'show') r.hidden = false; else if (action === 'delete') db.reviews = db.reviews.filter(x => x !== r); else return err(res, 400, 'Bad action');
-  save(); res.json({ ok: true });
+app.post('/api/admin/reviews', admin, async (req, res, next) => {
+  try {
+    const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
+    if (!r) return err(res, 404, 'Review not found.');
+    if (action === 'hide') { r.hidden = true; if (pg) await pg.setReviewHidden(r.id, true); }
+    else if (action === 'show') { r.hidden = false; if (pg) await pg.setReviewHidden(r.id, false); }
+    else if (action === 'delete') { if (pg) await pg.deleteReview(r.id); db.reviews = db.reviews.filter(x => x !== r); }
+    else return err(res, 400, 'Bad action');
+    save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 app.get('/api/admin/codes', admin, (req, res) => res.json(db.codes));
-app.post('/api/admin/codes', admin, (req, res) => {
-  const b = req.body || {}, code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30), pct = Math.round(+b.percent);
-  if (b.action === 'toggle') { const c = db.codes.find(x => x.code === code); if (!c) return err(res, 404, 'Code not found'); c.active = !c.active; save(); return res.json({ ok: true }); }
-  if (b.action === 'delete') { db.codes = db.codes.filter(x => x.code !== code); save(); return res.json({ ok: true }); }
-  if (!code || !(pct >= 1 && pct <= 90)) return err(res, 400, 'Enter a code and a percent from 1 to 90.');
-  if (db.codes.some(x => x.code === code)) return err(res, 400, 'That code already exists.');
-  const mu = Math.round(+b.maxUses) || 0, ex = b.expires ? new Date(b.expires + 'T23:59:59').toISOString() : null;
-  db.codes.push({ code, percent: pct, active: true, used: 0, max_uses: mu > 0 ? mu : null, expires_at: ex, created_at: now() }); save(); res.json({ ok: true });
+app.post('/api/admin/codes', admin, async (req, res, next) => {
+  try {
+    const b = req.body || {}, code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30), pct = Math.round(+b.percent);
+    if (b.action === 'toggle') { const c = db.codes.find(x => x.code === code); if (!c) return err(res, 404, 'Code not found'); c.active = !c.active; if (pg) await pg.upsertCode(c); else save(); return res.json({ ok: true }); }
+    if (b.action === 'delete') { if (pg) await pg.deleteCode(code); db.codes = db.codes.filter(x => x.code !== code); save(); return res.json({ ok: true }); }
+    if (!code || !(pct >= 1 && pct <= 90)) return err(res, 400, 'Enter a code and a percent from 1 to 90.');
+    if (db.codes.some(x => x.code === code)) return err(res, 400, 'That code already exists.');
+    const mu = Math.round(+b.maxUses) || 0, ex = b.expires ? new Date(b.expires + 'T23:59:59').toISOString() : null;
+    const codeRec = { code, percent: pct, active: true, used: 0, max_uses: mu > 0 ? mu : null, expires_at: ex, created_at: now() };
+    if (pg) await pg.upsertCode(codeRec);
+    db.codes.push(codeRec); save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 app.get('/api/admin/posts', admin, (req, res) => res.json(db.posts.slice().sort((a, b) => b.date.localeCompare(a.date))));
-app.post('/api/admin/posts', admin, (req, res) => {
-  const b = req.body || {};
-  if (b.action === 'delete') { db.posts = db.posts.filter(p => p.id !== b.id); save(); return res.json({ ok: true }); }
-  const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000);
-  if (!title || !body) return err(res, 400, 'A title and text are required.');
-  const cat = String(b.category || 'Strategy').slice(0, 30), excerpt = String(b.excerpt || body.replace(/^## .*$/gm, '').trim().slice(0, 140)).slice(0, 220);
-  const readMin = Math.max(1, Math.round(body.split(/\s+/).length / 200)), pub = b.published !== false;
-  let p = b.id && db.posts.find(x => x.id === b.id);
-  if (p) Object.assign(p, { title, body, category: cat, excerpt, readMin, published: pub });
-  else {
-    let slug = slugify(title) || 'post', n = 2; while (db.posts.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
-    db.posts.push({ id: ++db.seq, slug, title, body, category: cat, excerpt, readMin, published: pub, date: now(), image: '/images/guide-' + (1 + db.posts.length % 4) + '.jpg' });
-  }
-  save(); res.json({ ok: true });
+app.post('/api/admin/posts', admin, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    if (b.action === 'delete') { if (pg) await pg.deletePost(b.id); db.posts = db.posts.filter(p => p.id !== b.id); save(); return res.json({ ok: true }); }
+    const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000);
+    if (!title || !body) return err(res, 400, 'A title and text are required.');
+    const cat = String(b.category || 'Strategy').slice(0, 30), excerpt = String(b.excerpt || body.replace(/^## .*$/gm, '').trim().slice(0, 140)).slice(0, 220);
+    const readMin = Math.max(1, Math.round(body.split(/\s+/).length / 200)), pub = b.published !== false;
+    let p = b.id && db.posts.find(x => x.id === b.id);
+    if (p) { Object.assign(p, { title, body, category: cat, excerpt, readMin, published: pub }); if (pg) await pg.upsertPost(p); }
+    else {
+      let slug = slugify(title) || 'post', n = 2; while (db.posts.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
+      p = { id: await nextId(), slug, title, body, category: cat, excerpt, readMin, published: pub, date: now(), image: '/images/guide-' + (1 + db.posts.length % 4) + '.jpg' };
+      if (pg) await pg.upsertPost(p);
+      db.posts.push(p);
+    }
+    save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 
-
-
-require('./assistant')(app, { db, products, byId, byIdOrAlias, REFUND_DAYS, admin, err, save, limited, isPaidLike, now, liveText, DATA, currentUser, userOrders });
+const assistantMod = require('./assistant')(app, {
+  db, products, byId, byIdOrAlias, REFUND_DAYS, admin, err, save, limited, isPaidLike, now, liveText, DATA, currentUser, userOrders,
+  pg, nextId, resolveUser: resolveCurrentUser, resolveUserOrders,
+});
 
 // ---- live market ticker: cached so visitors never hit the data providers directly ----
 // Crypto: Binance public market data (no key). US stocks/ETFs: Finnhub (free key in FINNHUB_API_KEY).
@@ -1219,7 +1614,8 @@ app.get('/api/ticker', async (req, res) => {
 });
 
 // ---- strategies: admin uploads PDF, video, AI audio and English captions ----
-const UP = path.join(DATA, 'uploads'); fs.mkdirSync(UP, { recursive: true });
+const UP = path.join(DATA, 'uploads'); if (!pg) fs.mkdirSync(UP, { recursive: true });
+const PG_MAX_FILE_BYTES = (Number(process.env.PG_MAX_FILE_MB) || 25) * 1048576;
 const MAXV = +process.env.MAX_VIDEO_MB || 1000;
 const KINDS = {
   pdf: { exts: { pdf: 'application/pdf' }, max: 100 },
@@ -1240,16 +1636,47 @@ const toVtt = txt => { txt = txt.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
 const upFile = u => path.join(UP, u.id + '.' + u.ext);
 function addUpload(kind, name, ext, size) {
   const id = crypto.randomBytes(12).toString('hex');
-  db.uploads[id] = { id, kind, name, ext, size, mime: KINDS[kind].exts[ext] || 'application/octet-stream', created: now() }; return db.uploads[id];
+  db.uploads[id] = { id, kind, name, ext, size, mime: KINDS[kind].exts[ext] || 'application/octet-stream', storageKey: 'upload:' + id + '.' + ext, created: now() }; return db.uploads[id];
 }
-function dropUpload(id) { const u = db.uploads[id]; if (!u) return; fs.unlink(upFile(u), () => { }); delete db.uploads[id]; }
+function dropUpload(id) {
+  const u = db.uploads[id]; if (!u) return;
+  if (pg) {
+    const sk = u.storageKey || ('upload:' + u.id + '.' + u.ext);
+    pg.deleteStoredFile(sk).catch(() => { });
+    pg.deleteUploadMeta(id).catch(() => { });
+    storedFileKeys.delete(sk);
+  } else fs.unlink(upFile(u), () => { });
+  delete db.uploads[id];
+}
 app.put('/api/admin/upload', admin, (req, res) => {
   const kind = String(req.query.kind || ''), k = KINDS[kind];
   if (!k) return err(res, 400, 'Unknown file type.');
   const orig = path.basename(String(req.query.name || 'file')).replace(/[^\w.\- ]/g, '_').slice(0, 120), ext = (orig.split('.').pop() || '').toLowerCase();
   if (!k.exts[ext]) return err(res, 400, 'For ' + kind + ' use: ' + Object.keys(k.exts).join(', ') + '.');
-  const max = k.max * 1048576;
-  if (+req.get('content-length') > max) return err(res, 413, 'File is too large (limit ' + k.max + ' MB).');
+  const max = pg ? Math.min(k.max * 1048576, PG_MAX_FILE_BYTES) : k.max * 1048576;
+  if (+req.get('content-length') > max) return err(res, 413, 'File is too large (limit ' + Math.round(max / 1048576) + ' MB).');
+  if (pg) {
+    const bufs = []; let size = 0, head = Buffer.alloc(0), done = false;
+    const reject = (code, msg) => { if (done) return; done = true; if (!res.headersSent) err(res, code, msg); };
+    req.on('data', c => { size += c.length; if (head.length < 16) head = Buffer.concat([head, c]).slice(0, 16); if (size > max) reject(413, 'File is too large (limit ' + Math.round(max / 1048576) + ' MB).'); else if (!done) bufs.push(c); });
+    req.on('aborted', () => reject(400, 'Upload interrupted.')); req.on('error', () => reject(400, 'Upload interrupted.'));
+    req.on('end', async () => {
+      if (done) return;
+      if (!size) return reject(400, 'The file is empty.');
+      if (!magicOk(kind, ext, head)) return reject(400, 'That does not look like a real ' + ext.toUpperCase() + ' file.');
+      let buf = Buffer.concat(bufs);
+      const storedExt = kind === 'captions' ? 'vtt' : ext;
+      if (kind === 'captions') { buf = Buffer.from(toVtt(buf.toString('utf8')), 'utf8'); size = buf.length; }
+      const u = addUpload(kind, orig, storedExt, size);
+      try {
+        await pg.putStoredFile({ storageKey: u.storageKey, category: 'upload', filename: u.name, mime: u.mime, data: buf });
+        await pg.insertUploadMeta(u);
+        storedFileKeys.add(u.storageKey);
+        done = true; res.json({ id: u.id, name: u.name, size: u.size, kind });
+      } catch (e) { delete db.uploads[u.id]; reject(500, 'Could not save the file.'); }
+    });
+    return;
+  }
   const tmp = path.join(UP, crypto.randomBytes(8).toString('hex') + '.part'), out = fs.createWriteStream(tmp);
   let size = 0, head = Buffer.alloc(0), done = false;
   const reject = (code, msg) => { if (done) return; done = true; out.destroy(); fs.unlink(tmp, () => { }); if (!res.headersSent) err(res, code, msg); };
@@ -1287,26 +1714,42 @@ app.get('/api/admin/strategies', admin, (req, res) => res.json({
   ttsAvailable: !!process.env.OPENAI_API_KEY, maxVideoMb: MAXV,
   items: db.strategies.slice().sort((a, b) => b.date.localeCompare(a.date)).map(s => Object.assign({}, s, { files: Object.fromEntries(FKEYS.map(k => [k, upMeta(s.files[k])])) }))
 }));
-app.post('/api/admin/strategies', admin, async (req, res) => {
-  const b = req.body || {};
-  if (b.action === 'delete') { const s = db.strategies.find(x => x.id === b.id); if (s) { FKEYS.forEach(k => s.files[k] && dropUpload(s.files[k])); db.strategies = db.strategies.filter(x => x !== s); save(); } return res.json({ ok: true }); }
-  if (b.action === 'tts') {
-    const text = String(b.text || '').trim().slice(0, 20000); if (!text) return err(res, 400, 'Write the text first, then generate the voice.');
-    try { const buf = await ttsMp3(text), u = addUpload('audio', 'ai-narration.mp3', 'mp3', buf.length); fs.writeFileSync(upFile(u), buf); save(); return res.json({ id: u.id, name: u.name, size: u.size, kind: 'audio' }); }
-    catch (e) { console.error('tts failed:', e.message); return err(res, 502, e.message); }
-  }
-  const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000), files = {};
-  for (const k of FKEYS) { const id = String((b.files || {})[k] || ''); if (id) { const u = db.uploads[id]; if (!u || u.kind !== k) return err(res, 400, 'A file is missing. Upload it again.'); files[k] = id; } }
-  if (!title) return err(res, 400, 'A title is required.');
-  if (!body && !files.pdf && !files.video && !files.audio) return err(res, 400, 'Add some text or at least one file.');
-  const cat = String(b.category || 'Strategy').slice(0, 30), summary = String(b.summary || body.replace(/^## .*$/gm, '').trim().slice(0, 160)).slice(0, 240), pub = b.published !== false, ai = !!b.aiAudio;
-  let s = b.id && db.strategies.find(x => x.id === b.id);
-  if (s) { FKEYS.forEach(k => { if (s.files[k] && s.files[k] !== files[k]) dropUpload(s.files[k]); }); Object.assign(s, { title, body, category: cat, summary, published: pub, aiAudio: ai, files }); }
-  else {
-    let slug = slugify(title) || 'strategy', n = 2; while (db.strategies.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
-    db.strategies.push({ id: ++db.seq, slug, title, body, category: cat, summary, published: pub, aiAudio: ai, files, date: now() });
-  }
-  save(); res.json({ ok: true });
+app.post('/api/admin/strategies', admin, async (req, res, next) => {
+  try {
+    const b = req.body || {};
+    if (b.action === 'delete') {
+      const s = db.strategies.find(x => x.id === b.id);
+      if (s) { FKEYS.forEach(k => s.files[k] && dropUpload(s.files[k])); if (pg) await pg.deleteStrategy(s.id); db.strategies = db.strategies.filter(x => x !== s); save(); }
+      return res.json({ ok: true });
+    }
+    if (b.action === 'tts') {
+      const text = String(b.text || '').trim().slice(0, 20000); if (!text) return err(res, 400, 'Write the text first, then generate the voice.');
+      try {
+        const buf = await ttsMp3(text), u = addUpload('audio', 'ai-narration.mp3', 'mp3', buf.length);
+        if (pg) {
+          await pg.putStoredFile({ storageKey: u.storageKey, category: 'upload', filename: u.name, mime: u.mime, data: buf });
+          await pg.insertUploadMeta(u);
+          storedFileKeys.add(u.storageKey);
+        } else { fs.writeFileSync(upFile(u), buf); save(); }
+        return res.json({ id: u.id, name: u.name, size: u.size, kind: 'audio' });
+      }
+      catch (e) { console.error('tts failed:', e.message); return err(res, 502, e.message); }
+    }
+    const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000), files = {};
+    for (const k of FKEYS) { const id = String((b.files || {})[k] || ''); if (id) { const u = db.uploads[id]; if (!u || u.kind !== k) return err(res, 400, 'A file is missing. Upload it again.'); files[k] = id; } }
+    if (!title) return err(res, 400, 'A title is required.');
+    if (!body && !files.pdf && !files.video && !files.audio) return err(res, 400, 'Add some text or at least one file.');
+    const cat = String(b.category || 'Strategy').slice(0, 30), summary = String(b.summary || body.replace(/^## .*$/gm, '').trim().slice(0, 160)).slice(0, 240), pub = b.published !== false, ai = !!b.aiAudio;
+    let s = b.id && db.strategies.find(x => x.id === b.id);
+    if (s) { FKEYS.forEach(k => { if (s.files[k] && s.files[k] !== files[k]) dropUpload(s.files[k]); }); Object.assign(s, { title, body, category: cat, summary, published: pub, aiAudio: ai, files }); if (pg) await pg.upsertStrategy(s); }
+    else {
+      let slug = slugify(title) || 'strategy', n = 2; while (db.strategies.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
+      s = { id: await nextId(), slug, title, body, category: cat, summary, published: pub, aiAudio: ai, files, date: now() };
+      if (pg) await pg.upsertStrategy(s);
+      db.strategies.push(s);
+    }
+    save(); res.json({ ok: true });
+  } catch (e) { next(e); }
 });
 const stratImg = s => s.files.image ? '/media/' + s.files.image : '/images/guide-' + (s.id % 4 + 1) + '.jpg';
 const stratCard = s => ({ slug: s.slug, title: s.title, category: s.category, summary: s.summary, image: stratImg(s), date: s.date, has: { video: !!s.files.video, pdf: !!s.files.pdf, audio: !!s.files.audio, captions: !!s.files.captions } });
@@ -1316,12 +1759,33 @@ app.get('/api/strategies/:slug', (req, res) => {
   const f = k => s.files[k] ? { url: '/media/' + s.files[k], name: db.uploads[s.files[k]].name, size: db.uploads[s.files[k]].size, mime: db.uploads[s.files[k]].mime } : null;
   res.json(Object.assign(stratCard(s), { body: s.body, aiAudio: s.aiAudio, files: { pdf: f('pdf'), video: f('video'), audio: f('audio'), captions: f('captions') } }));
 });
-app.get('/media/:id', (req, res) => {
-  const u = db.uploads[req.params.id];
-  if (!u || !db.strategies.some(s => s.published && Object.values(s.files).includes(u.id)) || !fs.existsSync(upFile(u))) return res.status(404).send('Not found.');
-  res.setHeader('Content-Type', u.mime); res.setHeader('X-Content-Type-Options', 'nosniff');
-  if (u.kind === 'pdf') res.setHeader('Content-Disposition', (req.query.download ? 'attachment' : 'inline') + '; filename="' + u.name.replace(/"/g, '') + '"');
-  res.sendFile(upFile(u));
+app.get('/media/:id', async (req, res, next) => {
+  try {
+    const u = db.uploads[req.params.id];
+    if (!u || !db.strategies.some(s => s.published && Object.values(s.files).includes(u.id))) return res.status(404).send('Not found.');
+    if (pg) {
+      const sk = u.storageKey || ('upload:' + u.id + '.' + u.ext);
+      const stored = await pg.getStoredFile(sk);
+      if (!stored) return res.status(404).send('Not found.');
+      const total = stored.data.length;
+      res.setHeader('Content-Type', u.mime); res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Accept-Ranges', 'bytes');
+      if (u.kind === 'pdf') res.setHeader('Content-Disposition', (req.query.download ? 'attachment' : 'inline') + '; filename="' + u.name.replace(/"/g, '') + '"');
+      const rng = String(req.headers.range || '');
+      const m = /^bytes=(\d*)-(\d*)$/.exec(rng);
+      if (m) {
+        const start = m[1] ? Number(m[1]) : 0;
+        const end = m[2] ? Math.min(total - 1, Number(m[2])) : total - 1;
+        if (start >= total || start > end) return res.status(416).set('Content-Range', 'bytes */' + total).end();
+        res.status(206).set({ 'Content-Range': `bytes ${start}-${end}/${total}`, 'Content-Length': String(end - start + 1) });
+        return res.send(stored.data.subarray(start, end + 1));
+      }
+      return res.send(stored.data);
+    }
+    if (!fs.existsSync(upFile(u))) return res.status(404).send('Not found.');
+    res.setHeader('Content-Type', u.mime); res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (u.kind === 'pdf') res.setHeader('Content-Disposition', (req.query.download ? 'attachment' : 'inline') + '; filename="' + u.name.replace(/"/g, '') + '"');
+    res.sendFile(upFile(u));
+  } catch (e) { next(e); }
 });
 
 // ---- pages (with search-engine tags filled in on the server) ----
@@ -1363,14 +1827,29 @@ app.get('/sitemap.xml', (req, res) => {
   const urls = ['/', '/products', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
-require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products });
+require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg });
 app.use(express.static(PUB, { extensions: ['html'] }));
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) return err(res, 404, 'Not found');
   res.status(404).sendFile(path.join(PUB, '404.html'));
 });
 
-if (require.main === module) {
+async function initPostgresApp() {
+  if (!pg) return;
+  await pg.initAndSync(seedPosts(), db.seq || 104);
+  const meta = await pg.hydrateDb(db);
+  storedFileKeys.clear();
+  if (meta && meta.storedKeys) meta.storedKeys.forEach(k => storedFileKeys.add(k));
+  if (twsEmails && twsEmails.hydrateSentLog) await twsEmails.hydrateSentLog();
+  if (liveMod && liveMod.hydrateLive) await liveMod.hydrateLive();
+  if (assistantMod && assistantMod.hydrateAssistantDocs) await assistantMod.hydrateAssistantDocs();
+  if (catalogOn()) {
+    const cached = await pg.getAppState('catalog_cache', null);
+    if (cached && Array.isArray(cached.list)) { applyCatalog(cached.list); cat.at = cached.at || null; }
+  }
+}
+
+function startServer() {
   const server = app.listen(PORT, HOST, () => {
     const live = /^(sk|rk)_live_/.test(KEY);
     console.log('\n  Trader WorkStation store');
@@ -1379,6 +1858,7 @@ if (require.main === module) {
     console.log('  Token:  ' + ADMIN);
     console.log("  Nathan's dashboard:  http://localhost:" + PORT + '/nathan.html   Token: ' + NATHAN);
     console.log('  Stripe: ' + (live ? 'LIVE - real money' : 'test mode'));
+    console.log('  Storage: ' + (pg ? 'Neon PostgreSQL (STORAGE_MODE=postgres)' : 'JSON (' + DATA + ')'));
     if (path.basename(ENV_PATH) !== '.env') console.log('  Env file: ' + path.basename(ENV_PATH) + '   Data dir: ' + DATA);
     console.log('  Email:  ' + (process.env.RESEND_API_KEY ? 'Resend enabled' : 'not set up (emails are saved in the admin Emails tab)'));
     console.log('  Market ticker: ' + (process.env.TICKER === 'off' ? 'off' : 'crypto live (Binance); US stocks ' + (process.env.FINNHUB_API_KEY ? 'live (Finnhub)' : 'off - add FINNHUB_API_KEY, free at finnhub.io')));
@@ -1387,7 +1867,6 @@ if (require.main === module) {
     console.log('  YouTube OAuth:  ' + (liveMod && liveMod.youtubeStatus ? liveMod.youtubeStatus() : 'off'));
     console.log('  Email: ' + (process.env.SMTP_HOST ? 'SMTP (' + process.env.SMTP_HOST + ')' : process.env.RESEND_API_KEY ? 'Resend' : 'not set up - emails are only saved in Admin > Emails'));
     console.log('  AI voice: ' + (process.env.OPENAI_API_KEY ? 'enabled' : 'not set up (you can still upload audio files)'));
-    // Friendly start-up check: is Stripe really connected, and is anything in .env silently ignored?
     let envText = ''; try { envText = fs.readFileSync(ENV_PATH, 'utf8'); } catch { }
     const notes = sh.envProblems(envText);
     const pk = String(process.env.STRIPE_PUBLISHABLE_KEY || '').trim();
@@ -1404,5 +1883,19 @@ if (require.main === module) {
       .catch(e => { const hh = sh.hint(e); console.log('  Stripe check: NOT connected. ' + hh.say + '\n     ' + hh.fix + '\n'); });
     else console.log('');
   }); server.requestTimeout = 0; server.timeout = 0;
+  return server;
 }
+
+if (require.main === module) {
+  if (pg) {
+    initPostgresApp().then(startServer).catch(e => {
+      console.error('Failed to initialize PostgreSQL storage:', e && e.message ? e.message : e);
+      process.exit(1);
+    });
+  } else {
+    startServer();
+  }
+}
+app.initStorage = initPostgresApp;
+app.pg = pg;
 module.exports = app;

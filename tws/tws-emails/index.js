@@ -5,6 +5,7 @@ const events = require('./events');
 const { render, NAMES } = require('./templates');
 const { startReminders, tick } = require('./reminders');
 const { getUpcomingSessions, setDbProvider } = require('./sessions');
+const { setPgStore, hydrateSentLog } = require('./sent-log');
 
 module.exports = {
   ...events,
@@ -14,6 +15,8 @@ module.exports = {
   runRemindersOnce: tick,
   getUpcomingSessions,
   setDbProvider,
+  setPgStore,
+  hydrateSentLog,
 };
 
 // Running "node index.js" on its own starts only the live session reminders.

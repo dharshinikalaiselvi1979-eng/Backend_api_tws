@@ -31,16 +31,22 @@
 const fs = require('fs'), path = require('path'), crypto = require('crypto');
 
 module.exports = function mountLiveStream(app, ctx) {
-  const { admin, err, limited, isPaidLike, now, DATA, currentUser } = ctx, PUBDIR = ctx.PUB || path.join(__dirname, 'public');
+  const { admin, err, limited, isPaidLike, now, DATA, currentUser, pg, resolveUser, listOrders } = ctx, PUBDIR = ctx.PUB || path.join(__dirname, 'public');
   const liveAuth = typeof ctx.nathan === 'function' ? ctx.nathan : admin;
   const DB = () => (ctx.getDb ? ctx.getDb() : ctx.db) || {};
   const FILE = path.join(DATA, 'live-stream.json');
   const DEFAULTS = { status: 'off', provider: 'youtube', access: 'public', youtubeId: '', muxPlaybackId: '', title: '', description: '', startsAt: '', startedAt: '', endedAt: '', updatedAt: '', autoDetect: true, autoManaged: false, ignoredYoutubeId: '' };
   let S = Object.assign({}, DEFAULTS);
-  try { S = Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first run */ }
+  if (!pg) {
+    try { S = Object.assign({}, DEFAULTS, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch (e) { /* first run */ }
+  }
   const persist = () => {
     S.updatedAt = now();
+    if (pg) {
+      return pg.putAppState('live_stream', S).catch((e) => { console.error('live-stream: could not save settings:', e.message); });
+    }
     try { fs.writeFileSync(FILE + '.tmp', JSON.stringify(S)); fs.renameSync(FILE + '.tmp', FILE); } catch (e) { console.error('live-stream: could not save settings:', e.message); }
+    return Promise.resolve();
   };
 
   // ---------- Mux signing (RS256, no extra packages) ----------
@@ -93,16 +99,19 @@ module.exports = function mountLiveStream(app, ctx) {
   }
 
   // ---------- who may watch (customers-only streams) ----------
-  function entitlement(req) {
-    const db = DB(), u = currentUser ? currentUser(req) : null, b = req.body || {};
+  async function entitlement(req) {
+    const db = DB();
+    const u = resolveUser ? await resolveUser(req) : (currentUser ? currentUser(req) : null);
+    const b = req.body || {};
+    const orders = listOrders ? await listOrders() : (db.orders || []);
     if (u) {
       const mail = String(u.email || '').toLowerCase();
-      const ok = (db.orders || []).some(o => isPaidLike(o) && (o.userId === u.id || (mail && String(o.email || '').toLowerCase() === mail)));
+      const ok = orders.some(o => isPaidLike(o) && (o.userId === u.id || (mail && String(o.email || '').toLowerCase() === mail)));
       return ok ? 'ok' : 'no-order';
     }
     const sid = String(b.session_id || '').slice(0, 300), tk = String(b.order_token || '').slice(0, 100);
     if (sid || tk) {
-      const o = (db.orders || []).find(x => (sid && x.session_id === sid) || (tk && x.token === tk));
+      const o = orders.find(x => (sid && x.session_id === sid) || (tk && x.token === tk));
       return o && isPaidLike(o) ? 'ok' : 'no-order';
     }
     return 'signed-out';
@@ -125,45 +134,50 @@ module.exports = function mountLiveStream(app, ctx) {
     res.json({ status: S.status, protected: S.access === 'customers' });
   });
 
-  app.post('/api/live/playback-token', (req, res) => {
-    res.set('Cache-Control', 'no-store');
-    if (limited('livetok:' + (req.ip || ''), 120)) return err(res, 429, 'Too many requests. Please try again later.');
-    if (S.status !== 'live') return err(res, 409, 'There is no live session right now.');
-    if (S.provider !== 'mux' || S.access !== 'customers') return err(res, 400, 'This stream does not need a token.');
-    if (!muxReady()) return err(res, 503, 'Protected streaming is not set up yet.');
-    const who = entitlement(req);
-    if (who === 'signed-out') return err(res, 401, 'This session is for customers. Please sign in with the account you bought with, or open your order link.');
-    if (who !== 'ok') return err(res, 403, 'We could not find a paid order for this account. If you bought with a different email, sign in with that one.');
-    const t = signMux(S.muxPlaybackId);
-    res.json({ playbackId: S.muxPlaybackId, token: t.token, expiresIn: t.expiresIn });
+  app.post('/api/live/playback-token', async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      if (limited('livetok:' + (req.ip || ''), 120)) return err(res, 429, 'Too many requests. Please try again later.');
+      if (S.status !== 'live') return err(res, 409, 'There is no live session right now.');
+      if (S.provider !== 'mux' || S.access !== 'customers') return err(res, 400, 'This stream does not need a token.');
+      if (!muxReady()) return err(res, 503, 'Protected streaming is not set up yet.');
+      const who = await entitlement(req);
+      if (who === 'signed-out') return err(res, 401, 'This session is for customers. Please sign in with the account you bought with, or open your order link.');
+      if (who !== 'ok') return err(res, 403, 'We could not find a paid order for this account. If you bought with a different email, sign in with that one.');
+      const t = signMux(S.muxPlaybackId);
+      res.json({ playbackId: S.muxPlaybackId, token: t.token, expiresIn: t.expiresIn });
+    } catch (e) { next(e); }
   });
 
   // ---------- admin routes ----------
   const adminView = () => ({ settings: Object.assign({}, S), muxReady: muxReady(), tokenHours: tokenHours() });
   app.get('/api/admin/stream', liveAuth, (req, res) => { res.set('Cache-Control', 'no-store'); res.json(adminView()); });
-  app.post('/api/admin/stream', liveAuth, (req, res) => {
-    const b = req.body || {}, action = b.action || 'save';
-    if (!['save', 'starting', 'live', 'end', 'off'].includes(action)) return err(res, 400, 'Unknown action.');
-    const r = apply(b); if (r.error) return err(res, 400, r.error);
-    if (action === 'starting' || action === 'live') { const m = readyToShow(r.next); if (m) return err(res, 400, m); }
-    if (action === 'live' && S.status === 'live' && r.next.youtubeId === S.youtubeId && r.next.muxPlaybackId === S.muxPlaybackId) { /* already live: fine */ }
-    S = r.next;
-    if (action === 'starting') { S.status = 'starting'; S.endedAt = ''; S.autoManaged = false; S.ignoredYoutubeId = ''; }
-    if (action === 'live') { if (S.status !== 'live') S.startedAt = now(); S.status = 'live'; S.endedAt = ''; S.autoManaged = false; S.ignoredYoutubeId = ''; }
-    if (action === 'end') { S.status = 'ended'; S.endedAt = now(); S.autoManaged = false; if (S.provider === 'youtube' && S.youtubeId) S.ignoredYoutubeId = S.youtubeId; }
-    if (action === 'off') { S.status = 'off'; S.autoManaged = false; if (S.provider === 'youtube' && S.youtubeId) S.ignoredYoutubeId = S.youtubeId; }
-    persist();
-    if (action !== 'save') console.log('  Live stream: ' + S.status + (S.title ? ' (' + S.title + ')' : ''));
-    res.json(adminView());
+  app.post('/api/admin/stream', liveAuth, async (req, res, next) => {
+    try {
+      const b = req.body || {}, action = b.action || 'save';
+      if (!['save', 'starting', 'live', 'end', 'off'].includes(action)) return err(res, 400, 'Unknown action.');
+      const r = apply(b); if (r.error) return err(res, 400, r.error);
+      if (action === 'starting' || action === 'live') { const m = readyToShow(r.next); if (m) return err(res, 400, m); }
+      if (action === 'live' && S.status === 'live' && r.next.youtubeId === S.youtubeId && r.next.muxPlaybackId === S.muxPlaybackId) { /* already live: fine */ }
+      S = r.next;
+      if (action === 'starting') { S.status = 'starting'; S.endedAt = ''; S.autoManaged = false; S.ignoredYoutubeId = ''; }
+      if (action === 'live') { if (S.status !== 'live') S.startedAt = now(); S.status = 'live'; S.endedAt = ''; S.autoManaged = false; S.ignoredYoutubeId = ''; }
+      if (action === 'end') { S.status = 'ended'; S.endedAt = now(); S.autoManaged = false; if (S.provider === 'youtube' && S.youtubeId) S.ignoredYoutubeId = S.youtubeId; }
+      if (action === 'off') { S.status = 'off'; S.autoManaged = false; if (S.provider === 'youtube' && S.youtubeId) S.ignoredYoutubeId = S.youtubeId; }
+      await persist();
+      if (action !== 'save') console.log('  Live stream: ' + S.status + (S.title ? ' (' + S.title + ')' : ''));
+      res.json(adminView());
+    } catch (e) { next(e); }
   });
 
   // ---------- registered members list (admin and Nathan only) ----------
   // Reads the existing "Reserve my spot" sign-ups (db.inbox, kind 'live') and adds two flags:
   // customer = has a paid order, account = has signed in. Nothing is written; nothing is public.
-  const membersData = () => {
+  const membersData = async () => {
     const db = DB(), low = v => String(v || '').trim().toLowerCase(), t = new Date();
+    const orders = listOrders ? await listOrders() : (db.orders || []);
     const paid = new Set(), accounts = new Set();
-    (db.orders || []).forEach(o => { if (o && isPaidLike(o) && o.email) paid.add(low(o.email)); });
+    orders.forEach(o => { if (o && isPaidLike(o) && o.email) paid.add(low(o.email)); });
     (db.users || []).forEach(u => { if (u && u.email) accounts.add(low(u.email)); });
     const sStart = x => x.start || x.startsAt || '', end = x => new Date(new Date(sStart(x) || 0).getTime() + (x.durationMin || 60) * 6e4);
     const raw = (db.inbox || []).filter(m => m && m.kind === 'live');
@@ -178,9 +192,9 @@ module.exports = function mountLiveStream(app, ctx) {
       customer: paid.has(low(m.email)), account: accounts.has(low(m.email)) }));
     return { sessions, members, totals: { all: members.length, customers: members.filter(m => m.customer).length, waiting: members.filter(m => !m.sessionId).length } };
   };
-  app.get('/api/admin/live/members', admin, (req, res) => { res.set('Cache-Control', 'no-store'); res.json(membersData()); });
+  app.get('/api/admin/live/members', admin, async (req, res, next) => { try { res.set('Cache-Control', 'no-store'); res.json(await membersData()); } catch (e) { next(e); } });
   if (typeof ctx.nathan === 'function') {
-    app.get('/api/nathan/live-members', ctx.nathan, (req, res) => { res.set('Cache-Control', 'no-store'); res.json(membersData()); });
+    app.get('/api/nathan/live-members', ctx.nathan, async (req, res, next) => { try { res.set('Cache-Control', 'no-store'); res.json(await membersData()); } catch (e) { next(e); } });
     // Nathan's page is sent with one extra <script> in its <head>. That script (public/nathan-live.js) adds the members list.
     // It is registered before the static files, so no edit of nathan.html is needed.
     const nathanPage = (req, res, next) => {
@@ -195,11 +209,33 @@ module.exports = function mountLiveStream(app, ctx) {
   // ---------- YouTube OAuth + YouTube Data API v3 ----------
   const YT_FILE = path.join(DATA, 'youtube-oauth.json');
   let YT = {};
-  try { YT = Object.assign({}, JSON.parse(fs.readFileSync(YT_FILE, 'utf8'))); } catch { }
+  if (!pg) {
+    try { YT = Object.assign({}, JSON.parse(fs.readFileSync(YT_FILE, 'utf8'))); } catch { }
+  }
   const persistYt = () => {
+    if (pg) {
+      return pg.putAppState('youtube_oauth', YT).catch((e) => { console.error('youtube-oauth: could not save tokens:', e.message); });
+    }
     try { fs.writeFileSync(YT_FILE + '.tmp', JSON.stringify(YT)); fs.renameSync(YT_FILE + '.tmp', YT_FILE); }
     catch (e) { console.error('youtube-oauth: could not save tokens:', e.message); }
+    return Promise.resolve();
   };
+  async function hydrateLive() {
+    if (!pg) return;
+    const [savedStream, savedYt, savedStates] = await Promise.all([
+      pg.getAppState('live_stream', null),
+      pg.getAppState('youtube_oauth', null),
+      pg.getAppState('yt_oauth_states', null),
+    ]);
+    if (savedStream && typeof savedStream === 'object') S = Object.assign({}, DEFAULTS, savedStream);
+    if (savedYt && typeof savedYt === 'object') YT = Object.assign({}, savedYt);
+    if (savedStates && typeof savedStates === 'object') {
+      const cutoff = Date.now() - 10 * 60 * 1000;
+      for (const [k, v] of Object.entries(savedStates)) {
+        if (v && v.createdAt >= cutoff) ytStates.set(k, v);
+      }
+    }
+  }
   const isPlaceholder = v => {
     const s = String(v || '').trim();
     return !s || /^(your[_-]|<|replace[_-]|changeme|example)/i.test(s);
@@ -459,12 +495,18 @@ module.exports = function mountLiveStream(app, ctx) {
     return YT.access_token;
   }
 
+  const persistYtStates = () => {
+    if (!pg) return Promise.resolve();
+    const obj = Object.fromEntries(ytStates.entries());
+    return pg.putAppState('yt_oauth_states', obj).catch(() => { });
+  };
+
   app.get('/api/youtube/status', liveAuth, (req, res) => {
     res.set('Cache-Control', 'no-store');
     res.json(ytStatusView());
   });
 
-  app.get('/api/youtube/auth', liveAuth, (req, res) => {
+  app.get('/api/youtube/auth', liveAuth, async (req, res) => {
     res.set('Cache-Control', 'no-store');
     if (limited('ytauth:' + (req.ip || ''), 30)) return err(res, 429, 'Too many requests. Please wait a minute.');
     const c = ytCfg();
@@ -474,6 +516,7 @@ module.exports = function mountLiveStream(app, ctx) {
     cleanStates();
     const state = crypto.randomBytes(24).toString('hex');
     ytStates.set(state, { createdAt: Date.now(), returnTo: safeReturnTo(req.query && req.query.from) });
+    await persistYtStates();
     const qs = new URLSearchParams({
       client_id: c.clientId,
       redirect_uri: c.redirectUri,
@@ -496,9 +539,10 @@ module.exports = function mountLiveStream(app, ctx) {
       return callbackPage(res, 400, false, 'Invalid or expired OAuth state', 'Please go back to Admin → Live sessions and click Connect YouTube again.', '/admin.html');
     }
     ytStates.delete(state);
+    await persistYtStates();
     if (q.error) {
       const msg = String(q.error_description || q.error || 'Access denied');
-      YT.lastError = msg; YT.updatedAt = now(); persistYt();
+      YT.lastError = msg; YT.updatedAt = now(); await persistYt();
       return callbackPage(res, 400, false, 'YouTube connection cancelled', msg, entry.returnTo);
     }
     const code = String(q.code || '').trim();
@@ -520,13 +564,13 @@ module.exports = function mountLiveStream(app, ctx) {
       YT.updatedAt = now();
       YT.lastError = '';
       await fetchAndSaveChannel(tok.access_token);
-      persistYt();
+      await persistYt();
       console.log('  YouTube OAuth: connected' + (YT.channelTitle ? ' (' + YT.channelTitle + ')' : ''));
       if (autoDetectEnabled()) await syncYouTubeLive({ force: true }).catch(() => {});
       const who = YT.channelTitle ? 'Connected to YouTube channel "' + YT.channelTitle + '". You can close this window and return to Admin → Live sessions.' : 'Your YouTube account is now connected. You can close this window.';
       return callbackPage(res, 200, true, 'YouTube Connected', who, entry.returnTo);
     } catch (e) {
-      YT.lastError = e.message; YT.updatedAt = now(); persistYt();
+      YT.lastError = e.message; YT.updatedAt = now(); await persistYt();
       return callbackPage(res, 502, false, 'Could not connect YouTube', e.message, entry.returnTo);
     }
   });
@@ -579,10 +623,11 @@ module.exports = function mountLiveStream(app, ctx) {
     }
   });
 
-  app.post('/api/youtube/disconnect', liveAuth, (req, res) => {
+  app.post('/api/youtube/disconnect', liveAuth, async (req, res) => {
     YT = {};
     autoSync.lastCheckedAt = null; autoSync.lastCheckedMs = 0; autoSync.lastResult = 'idle'; autoSync.lastError = ''; autoSync.activeBroadcastId = '';
-    try { if (fs.existsSync(YT_FILE)) fs.unlinkSync(YT_FILE); } catch { }
+    if (pg) await pg.putAppState('youtube_oauth', {}).catch(() => { });
+    else try { if (fs.existsSync(YT_FILE)) fs.unlinkSync(YT_FILE); } catch { }
     res.json({ ok: true, status: ytStatusView() });
   });
 
@@ -593,6 +638,7 @@ module.exports = function mountLiveStream(app, ctx) {
   }
 
   return {
+    hydrateLive,
     youtubeStatus: () => {
       const c = ytCfg();
       if (!c.configured) return 'not configured (replace placeholder YOUTUBE_CLIENT_ID / YOUTUBE_CLIENT_SECRET in .env)';

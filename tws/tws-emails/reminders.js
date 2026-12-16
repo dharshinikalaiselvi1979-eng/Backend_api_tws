@@ -87,7 +87,7 @@ function buildReminder(kind, session, member, tz) {
 async function sendOnce(key, to, message) {
   if (hasSent(key)) return;
   await sendMail({ to, subject: message.subject, text: message.text }); // no html = no card
-  markSent(key);
+  await markSent(key);
 }
 
 // Looks at all upcoming sessions and sends whatever is due right now.

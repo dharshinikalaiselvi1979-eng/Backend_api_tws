@@ -37,7 +37,10 @@ function buildAttachments(html, extraAttachments) {
   }
   if (Array.isArray(extraAttachments)) {
     for (const a of extraAttachments) {
-      if (a && a.path && fs.existsSync(a.path)) {
+      if (!a) continue;
+      if (Buffer.isBuffer(a.content)) {
+        list.push({ filename: a.filename || 'attachment.bin', content: a.content });
+      } else if (a.path && fs.existsSync(a.path)) {
         list.push({ filename: a.filename || path.basename(a.path), path: a.path });
       }
     }
@@ -70,10 +73,12 @@ async function sendMail({ to, subject, text, html, attachments }) {
     const site = String(process.env.BASE_URL || process.env.SITE_URL || '').replace(/\/+$/, '');
     const resendHtml = html && site ? html.replaceAll('cid:' + LOGO_CID, site + '/images/tws-logo.png') : html;
     const resendAtt = Array.isArray(attachments)
-      ? attachments.filter((a) => a && a.path && fs.existsSync(a.path)).map((a) => ({
-        filename: a.filename || path.basename(a.path),
-        content: fs.readFileSync(a.path).toString('base64'),
-      }))
+      ? attachments
+        .filter((a) => a && (Buffer.isBuffer(a.content) || (a.path && fs.existsSync(a.path))))
+        .map((a) => ({
+          filename: a.filename || (a.path ? path.basename(a.path) : 'attachment.bin'),
+          content: (Buffer.isBuffer(a.content) ? a.content : fs.readFileSync(a.path)).toString('base64'),
+        }))
       : [];
     const res = await fetch('https://api.resend.com/emails', {
       method: 'POST',

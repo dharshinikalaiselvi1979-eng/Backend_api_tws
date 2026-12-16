@@ -3,9 +3,10 @@
 // Works without any key (search mode). With ANTHROPIC_API_KEY (or OPENAI_API_KEY) it answers in full sentences.
 const fs = require('fs'), path = require('path');
 module.exports = function mountAssistant(app, c) {
-  const { db, products, byId, byIdOrAlias, REFUND_DAYS, admin, err, save, limited, isPaidLike, now, liveText, DATA, currentUser, userOrders } = c;
+  const { db, products, byId, byIdOrAlias, REFUND_DAYS, admin, err, save, limited, isPaidLike, now, liveText, DATA, currentUser, userOrders, pg, nextId, resolveUser, resolveUserOrders } = c;
   db.kb = db.kb || []; db.chatlog = db.chatlog || []; db.docs = db.docs || [];
-  const DOCDIR = path.join(DATA, 'knowledge'); fs.mkdirSync(DOCDIR, { recursive: true });
+  const DOCDIR = path.join(DATA, 'knowledge');
+  if (!pg) fs.mkdirSync(DOCDIR, { recursive: true });
 
   // ---------- provider ----------
   const provider = () => process.env.ASSISTANT_API_KEY ? (process.env.ASSISTANT_URL ? 'custom' : 'gemini') : process.env.ANTHROPIC_API_KEY ? 'anthropic' : process.env.OPENAI_API_KEY ? 'openai' : '';
@@ -21,12 +22,24 @@ module.exports = function mountAssistant(app, c) {
 
   // ---------- your own documents (PDF, text, Markdown, CSV, JSON) ----------
   const docCache = new Map(), vocabCache = new Map();
+  const mapDocChunks = (d, arr) => arr.map((x, i) => ({ id: 'd-' + d.id + '-' + i, type: 'doc', docId: d.id, title: x.title || d.title, text: x.text, url: d.productId ? '/p/' + d.productId : '', productId: d.productId || '', brief: gist(x.text, 220) }));
   function docChunks(d) {
     if (!docCache.has(d.id)) {
-      let arr = []; try { arr = JSON.parse(fs.readFileSync(path.join(DOCDIR, d.id + '.json'), 'utf8')); } catch (e) { /* missing file: treat as empty */ }
-      docCache.set(d.id, arr.map((x, i) => ({ id: 'd-' + d.id + '-' + i, type: 'doc', docId: d.id, title: x.title || d.title, text: x.text, url: d.productId ? '/p/' + d.productId : '', productId: d.productId || '', brief: gist(x.text, 220) })));
+      let arr = [];
+      if (!pg) {
+        try { arr = JSON.parse(fs.readFileSync(path.join(DOCDIR, d.id + '.json'), 'utf8')); } catch (e) { /* missing file: treat as empty */ }
+      }
+      docCache.set(d.id, mapDocChunks(d, arr));
     }
     return docCache.get(d.id);
+  }
+  async function hydrateAssistantDocs() {
+    if (!pg) return;
+    for (const d of db.docs || []) {
+      const arr = await pg.getDocChunks(d.id);
+      docCache.set(d.id, mapDocChunks(d, arr));
+      vocabCache.delete(d.id);
+    }
   }
   function docVocab(id) { // topical words used 3+ times in a document, so questions in its vocabulary count as on-topic
     if (!vocabCache.has(id)) { const n = new Map(); (docCache.get(id) || []).forEach(ch => tok(ch.text).forEach(w => { if (w.length >= 4) n.set(w, (n.get(w) || 0) + 1); })); vocabCache.set(id, new Set([...n].filter(x => x[1] >= 3).map(x => x[0]))); }
@@ -92,7 +105,7 @@ module.exports = function mountAssistant(app, c) {
     }
     await doc.destroy(); return pages;
   }
-  function addDoc(o) {
+  async function addDoc(o) {
     if (db.docs.length >= 100) throw new Error('Too many documents. Delete some first.');
     let chunks;
     if (o.pages) { chunks = []; o.pages.forEach((p, i) => chunks.push(...chunkText(p, `${o.title} (page ${i + 1})`))); }
@@ -102,8 +115,15 @@ module.exports = function mountAssistant(app, c) {
     if (!chunks.length) throw new Error('No readable text was found. (A scanned PDF has no text to read.)');
     if (chunks.length > 2000) throw new Error('This document is too large. Please split it into smaller files.');
     if (db.docs.reduce((n, d) => n + d.chunks, 0) + chunks.length > 6000) throw new Error('The assistant library is full. Delete some documents first.');
-    const id = ++db.seq; fs.writeFileSync(path.join(DOCDIR, id + '.json'), JSON.stringify(chunks));
+    const id = nextId ? await nextId() : ++db.seq;
     const d = { id, title: o.title, name: o.name || '', productId: o.productId || '', buyersOnly: !!(o.buyersOnly && o.productId), chunks: chunks.length, chars: chunks.reduce((n, x) => n + x.text.length, 0), created_at: now() };
+    if (pg) {
+      await pg.insertDoc(d, chunks);
+      docCache.set(d.id, mapDocChunks(d, chunks));
+      vocabCache.delete(d.id);
+    } else {
+      fs.writeFileSync(path.join(DOCDIR, id + '.json'), JSON.stringify(chunks));
+    }
     db.docs.push(d); save(); return d;
   }
   async function ingest(buf, name, ext, q) {
@@ -347,18 +367,34 @@ RULES
   const cachePut = (k, text, sugg) => { if (ACACHE.size >= 300) ACACHE.delete(ACACHE.keys().next().value); ACACHE.set(k, { at: Date.now(), text, sugg }); };
 
   let logTimer = null;
-  const log = (q, mode, owned) => { db.chatlog.push({ id: ++db.seq, at: now(), q: String(q).slice(0, 300), mode, owned: !!owned }); if (db.chatlog.length > 300) db.chatlog.shift(); if (!logTimer) logTimer = setTimeout(() => { logTimer = null; try { save(); } catch {} }, 3000); };
+  const log = (q, mode, owned) => {
+    const cleanQ = String(q).slice(0, 300), at = now();
+    if (pg && nextId) {
+      nextId().then(id => {
+        const entry = { id, at, q: cleanQ, mode, owned: !!owned };
+        db.chatlog.push(entry); if (db.chatlog.length > 300) db.chatlog.shift();
+        return pg.insertChatlog(entry);
+      }).catch(() => {});
+      return;
+    }
+    db.chatlog.push({ id: ++db.seq, at, q: cleanQ, mode, owned: !!owned }); if (db.chatlog.length > 300) db.chatlog.shift();
+    if (!logTimer) logTimer = setTimeout(() => { logTimer = null; try { save(); } catch {} }, 3000);
+  };
 
   // ---------- public endpoints ----------
-  app.post('/api/assistant/start', (req, res) => {
-    if (process.env.ASSISTANT === 'off') return res.json({ enabled: false });
-    const me = currentUser ? currentUser(req) : null, b = req.body || {}, owned = ownedFrom([].concat(b.orders || [], me ? userOrders(me).filter(isPaidLike).map(o => o.session_id) : [])), page = pageItem(b.page), names = owned.map(byId).filter(Boolean).map(p => p.name), hi = me ? 'Hi ' + String(me.name || '').split(' ')[0] + '!' : 'Hi!';
-    const greeting = names.length
-      ? `${hi} I can see you own ${names.join(' and ')}. Ask me anything about ${names.length > 1 ? 'them' : 'it'}, or about orders, downloads and refunds.`
-      : hi + ' I am the Trader WorkStation assistant. Ask me about our guides' + (products.some(p => p.tradestation) ? ', indicators' : '') + ', blog articles, live sessions, orders, downloads or refunds. New to trading? Just say so and I will suggest where to start.';
-    const chips = names.length ? [`How do I get the most out of ${names[0]}?`, 'What should I read next?', 'How do refunds work?']
-      : ['I am new, where do I start?', 'How do refunds work?', products.some(p => p.tradestation) ? 'How do I activate my indicator?' : 'What is new on the site?', 'How do I join the live session?'];
-    res.json({ enabled: true, ai: !!provider(), greeting, chips, owned: owned.map(byId).filter(Boolean).map(p => ({ id: p.id, name: p.name })), suggestions: recommend(owned, page) });
+  app.post('/api/assistant/start', async (req, res, next) => {
+    try {
+      if (process.env.ASSISTANT === 'off') return res.json({ enabled: false });
+      const me = resolveUser ? await resolveUser(req) : (currentUser ? currentUser(req) : null);
+      const uOrds = me ? (resolveUserOrders ? await resolveUserOrders(me) : userOrders(me)) : [];
+      const b = req.body || {}, owned = ownedFrom([].concat(b.orders || [], uOrds.filter(isPaidLike).map(o => o.session_id))), page = pageItem(b.page), names = owned.map(byId).filter(Boolean).map(p => p.name), hi = me ? 'Hi ' + String(me.name || '').split(' ')[0] + '!' : 'Hi!';
+      const greeting = names.length
+        ? `${hi} I can see you own ${names.join(' and ')}. Ask me anything about ${names.length > 1 ? 'them' : 'it'}, or about orders, downloads and refunds.`
+        : hi + ' I am the Trader WorkStation assistant. Ask me about our guides' + (products.some(p => p.tradestation) ? ', indicators' : '') + ', blog articles, live sessions, orders, downloads or refunds. New to trading? Just say so and I will suggest where to start.';
+      const chips = names.length ? [`How do I get the most out of ${names[0]}?`, 'What should I read next?', 'How do refunds work?']
+        : ['I am new, where do I start?', 'How do refunds work?', products.some(p => p.tradestation) ? 'How do I activate my indicator?' : 'What is new on the site?', 'How do I join the live session?'];
+      res.json({ enabled: true, ai: !!provider(), greeting, chips, owned: owned.map(byId).filter(Boolean).map(p => ({ id: p.id, name: p.name })), suggestions: recommend(owned, page) });
+    } catch (e) { next(e); }
   });
 
   app.post('/api/assistant', async (req, res) => {
@@ -366,7 +402,9 @@ RULES
     const b = req.body || {}, message = typeof b.message === 'string' ? b.message.trim() : '';
     if (!message || message.length > 500) return err(res, 400, 'Please type a question (up to 500 characters).');
     if (limited('ai:' + req.ip, 30)) return err(res, 429, 'You have asked a lot of questions. Please try again in a while, or use the contact page.');
-    const me = currentUser ? currentUser(req) : null, owned = ownedFrom([].concat(b.orders || [], me ? userOrders(me).filter(isPaidLike).map(o => o.session_id) : [])), page = pageItem(b.page), ownedP = owned.map(byId).filter(Boolean);
+    const me = resolveUser ? await resolveUser(req) : (currentUser ? currentUser(req) : null);
+    const uOrds = me ? (resolveUserOrders ? await resolveUserOrders(me) : userOrders(me)) : [];
+    const owned = ownedFrom([].concat(b.orders || [], uOrds.filter(isPaidLike).map(o => o.session_id))), page = pageItem(b.page), ownedP = owned.map(byId).filter(Boolean);
     const reply = (text, mode, sug, more) => { res.json({ reply: text, mode, suggestions: sug || [], more: more || '' }); log(message, mode, owned.length); };
     const hasInd = products.some(p => p.tradestation), canDo = 'I can help you choose a guide, explain how orders, downloads and refunds work' + (hasInd ? ', or help you activate an indicator' : '') + '.';
     if (RE_SMALL.test(message)) return reply(/bye|thank|thx/i.test(message) ? 'You are welcome! Ask me anything else about the site whenever you like.' : 'Hi there! ' + canDo + ' What brings you here today?', 'smalltalk');
@@ -423,21 +461,38 @@ RULES
   // ---------- admin: notes the assistant should know, and what visitors ask ----------
   app.get('/api/admin/assistant', admin, (req, res) => res.json({ provider: provider(), model: provider() ? modelName() : '', off: process.env.ASSISTANT === 'off', daily: { used: dayCount, max: DAILY },
     docs: db.docs, builtin: { answers: (knowledge().faq || []).length, terms: (knowledge().terms || []).length }, kb: db.kb, products: products.map(p => ({ id: p.id, name: p.name })), log: db.chatlog.slice(-100).reverse() }));
-  app.post('/api/admin/assistant', admin, (req, res) => {
-    const b = req.body || {}; ACACHE.clear();
-    if (b.action === 'delete') { db.kb = db.kb.filter(k => k.id !== b.id); save(); return res.json({ ok: true }); }
-    if (b.action === 'clearlog') { db.chatlog = []; save(); return res.json({ ok: true }); }
-    if (b.action === 'deldoc') { const d = db.docs.find(x => x.id === b.id); if (d) { fs.unlink(path.join(DOCDIR, d.id + '.json'), () => {}); docCache.delete(d.id); vocabCache.delete(d.id); db.docs = db.docs.filter(x => x !== d); save(); } return res.json({ ok: true }); }
-    if (b.action === 'adddoc') {
-      const text = String(b.text || '').trim().slice(0, 500000); if (text.length < 20) return err(res, 400, 'Paste some text first.');
-      return ingest(Buffer.from(text), 'pasted.txt', 'txt', { title: String(b.title || '').trim() || 'Pasted text', productId: b.productId, buyersOnly: b.buyersOnly }).then(d => res.json({ ok: true, doc: d })).catch(e => err(res, 400, e.message));
-    }
-    const title = String(b.title || '').trim().slice(0, 120), text = String(b.text || '').trim().slice(0, 4000), pid = String(b.productId || '');
-    if (!title || !text) return err(res, 400, 'A title and the note text are required.');
-    if (pid && !byId(pid)) return err(res, 400, 'Unknown product.');
-    const buyersOnly = !!b.buyersOnly && !!pid; let k = b.id && db.kb.find(x => x.id === b.id);
-    if (k) Object.assign(k, { title, text, productId: pid, buyersOnly });
-    else { if (db.kb.length >= 100) return err(res, 400, 'Too many notes. Delete some first.'); db.kb.push({ id: ++db.seq, title, text, productId: pid, buyersOnly, created_at: now() }); }
-    save(); res.json({ ok: true });
+  app.post('/api/admin/assistant', admin, async (req, res, next) => {
+    try {
+      const b = req.body || {}; ACACHE.clear();
+      if (b.action === 'delete') { db.kb = db.kb.filter(k => k.id !== b.id); if (pg) await pg.deleteKb(b.id); save(); return res.json({ ok: true }); }
+      if (b.action === 'clearlog') { db.chatlog = []; if (pg) await pg.clearChatlog(); save(); return res.json({ ok: true }); }
+      if (b.action === 'deldoc') {
+        const d = db.docs.find(x => x.id === b.id);
+        if (d) {
+          if (pg) await pg.deleteDoc(d.id);
+          else fs.unlink(path.join(DOCDIR, d.id + '.json'), () => {});
+          docCache.delete(d.id); vocabCache.delete(d.id); db.docs = db.docs.filter(x => x !== d); save();
+        }
+        return res.json({ ok: true });
+      }
+      if (b.action === 'adddoc') {
+        const text = String(b.text || '').trim().slice(0, 500000); if (text.length < 20) return err(res, 400, 'Paste some text first.');
+        return ingest(Buffer.from(text), 'pasted.txt', 'txt', { title: String(b.title || '').trim() || 'Pasted text', productId: b.productId, buyersOnly: b.buyersOnly }).then(d => res.json({ ok: true, doc: d })).catch(e => err(res, 400, e.message));
+      }
+      const title = String(b.title || '').trim().slice(0, 120), text = String(b.text || '').trim().slice(0, 4000), pid = String(b.productId || '');
+      if (!title || !text) return err(res, 400, 'A title and the note text are required.');
+      if (pid && !byId(pid)) return err(res, 400, 'Unknown product.');
+      const buyersOnly = !!b.buyersOnly && !!pid; let k = b.id && db.kb.find(x => x.id === b.id);
+      if (k) { Object.assign(k, { title, text, productId: pid, buyersOnly }); if (pg) await pg.upsertKb(k); }
+      else {
+        if (db.kb.length >= 100) return err(res, 400, 'Too many notes. Delete some first.');
+        const id = nextId ? await nextId() : ++db.seq;
+        k = { id, title, text, productId: pid, buyersOnly, created_at: now() };
+        if (pg) await pg.upsertKb(k);
+        db.kb.push(k);
+      }
+      save(); res.json({ ok: true });
+    } catch (e) { next(e); }
   });
+  return { hydrateAssistantDocs };
 };

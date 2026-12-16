@@ -43,15 +43,15 @@ async function send(name, data, dedupeKey) {
   try {
     const result = await sendMail({ to: email, subject, html, text, attachments });
     const status = result && result.dryRun ? 'dry-run' : 'sent';
-    if (key) markSent(key);
-    recordHistory({ template: name, to: email, subject, status });
+    if (key) await markSent(key);
+    await recordHistory({ template: name, to: email, subject, status });
     if (recorder) {
       try { recorder({ name, to: email, subject, text, sent: status === 'sent', dryRun: status === 'dry-run', error: '' }); } catch {}
     }
     return { sent: true, status, result };
   } catch (err) {
     const errMsg = String(err && err.message || err).slice(0, 200);
-    recordHistory({ template: name, to: email, subject, status: 'failed', error: errMsg });
+    await recordHistory({ template: name, to: email, subject, status: 'failed', error: errMsg });
     if (recorder) {
       try { recorder({ name, to: email, subject, text, sent: false, dryRun: false, error: errMsg }); } catch {}
     }
@@ -139,15 +139,15 @@ async function sendManualTemplate({ template, to, name, order, session, extra, f
   try {
     const result = await sendMail({ to: cleanEmail, subject: payload.subject, html: payload.html || undefined, text: payload.text });
     const status = result && result.dryRun ? 'dry-run' : 'sent';
-    markSent(dedupeKey);
-    recordHistory({ template, to: cleanEmail, subject: payload.subject, status, segment });
+    await markSent(dedupeKey);
+    await recordHistory({ template, to: cleanEmail, subject: payload.subject, status, segment });
     if (recorder) {
       try { recorder({ name: template, to: cleanEmail, subject: payload.subject, text: payload.text, sent: status === 'sent', dryRun: status === 'dry-run', error: '' }); } catch {}
     }
     return { sent: true, status, recipient: cleanEmail, result };
   } catch (err) {
     const errMsg = String(err && err.message || err).slice(0, 200);
-    recordHistory({ template, to: cleanEmail, subject: payload.subject, status: 'failed', error: errMsg, segment });
+    await recordHistory({ template, to: cleanEmail, subject: payload.subject, status: 'failed', error: errMsg, segment });
     if (recorder) {
       try { recorder({ name: template, to: cleanEmail, subject: payload.subject, text: payload.text, sent: false, dryRun: false, error: errMsg }); } catch {}
     }
