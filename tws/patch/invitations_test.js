@@ -23,7 +23,13 @@ const smtp = new SMTPServer({
 
 async function run() {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
+  const mockEnv = path.join(tmp, '.env.mock');
+  fs.writeFileSync(mockEnv, '');
+  process.env.ENV_FILE = mockEnv;
   process.env.STRIPE_SECRET_KEY = 'sk_test_inv';
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_inv';
+  process.env.STRIPE_CATALOG = 'off';
+  process.env.YOUTUBE_AUTO_POLL = 'off';
   process.env.DATA_DIR = path.join(tmp, 'data');
   process.env.DL_DIR = path.join(tmp, 'dl');
   process.env.ADMIN_TOKEN = 'adm_inv_1';
@@ -90,8 +96,8 @@ async function run() {
     // Accessible by both Admin token and Nathan token
     const dAdm = await fetch(B2 + '/api/admin/invitations', { headers: admAuth }).then((r) => r.json());
     const dNath = await fetch(B2 + '/api/admin/invitations', { headers: nathAuth }).then((r) => r.json());
-    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 15, 'All 15 template cards registered in admin');
-    ok(Array.isArray(dNath.templates) && dNath.templates.length === 15, 'All 15 template cards accessible to Nathan role');
+    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 17, 'All 17 template cards registered in admin');
+    ok(Array.isArray(dNath.templates) && dNath.templates.length === 17, 'All 17 template cards accessible to Nathan role');
     ok(dAdm.publicSiteUrl === 'https://store.traderworkstation.example', 'Uses PUBLIC_SITE_URL and ignores tunnel/localhost');
 
     // Preview every template: zero localhost, zero trycloudflare, zero personal gmail

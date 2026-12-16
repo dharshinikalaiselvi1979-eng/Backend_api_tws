@@ -20,6 +20,8 @@ const TEMPLATES = {
   refundIssued: require('./templates/refundIssued'),
   paymentFailed: require('./templates/paymentFailed'),
   customerIdUnsuccessful: require('./templates/customerIdUnsuccessful'),
+  customerIdRevoked: require('./templates/customerIdRevoked'),
+  customerIdReactivated: require('./templates/customerIdReactivated'),
   refundNotVerified: require('./templates/refundNotVerified'),
 };
 

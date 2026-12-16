@@ -55,10 +55,22 @@ function resolveEnvPath(dir) {
   return path.isAbsolute(rel) ? rel : path.join(dir, rel || '.env');
 }
 
+function isTestEnvPath(envPath) {
+  return path.basename(String(envPath || '')).toLowerCase() === '.env.test';
+}
+
+function assertSafeStripeKey(envPath, key) {
+  const k = String(key || '').trim().replace(/^["']+|["']+$/g, '');
+  if (isTestEnvPath(envPath) && /^(sk|rk)_live_/i.test(k)) {
+    throw new Error('Refusing live Stripe key (' + k.slice(0, 8) + '...) while ' + path.basename(String(envPath)) + ' is active. Only Stripe Test Mode keys (sk_test_ or rk_test_) are allowed.');
+  }
+  return k;
+}
+
 function loadEnv(dir) {
   const envPath = resolveEnvPath(dir);
   require('dotenv').config({ path: envPath });
   return envPath;
 }
 
-module.exports = { hint, checkoutExtras, envProblems, resolveEnvPath, loadEnv };
+module.exports = { hint, checkoutExtras, envProblems, resolveEnvPath, isTestEnvPath, assertSafeStripeKey, loadEnv };

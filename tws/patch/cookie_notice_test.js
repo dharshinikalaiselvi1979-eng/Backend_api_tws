@@ -43,7 +43,13 @@ async function run() {
   await new Promise((r) => smtp.listen(0, '127.0.0.1', r));
   await new Promise((r) => certsSrv.listen(0, '127.0.0.1', r));
 
+  const mockEnv = path.join(tmp, '.env.mock');
+  fs.writeFileSync(mockEnv, '');
+  process.env.ENV_FILE = mockEnv;
   process.env.STRIPE_SECRET_KEY = 'sk_test_cookie';
+  process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_cookie';
+  process.env.STRIPE_CATALOG = 'off';
+  process.env.YOUTUBE_AUTO_POLL = 'off';
   process.env.DATA_DIR = path.join(tmp, 'data');
   process.env.DL_DIR = path.join(tmp, 'dl');
   process.env.GOOGLE_CLIENT_ID = 'test-client-id';

@@ -305,7 +305,7 @@
         header.insertAdjacentElement('afterend', h('a', { class: 'live-now', href: '/live.html', 'aria-label': 'A live session is on now. Watch it.' }, h('b', { text: '● LIVE NOW' }), h('span', { text: 'Watch the session →' })));
       }).catch(function () {});
     })();
-    // market ticker bar removed (to bring it back, restore: document.body.insertBefore(buildTicker(), main || header.nextSibling);)
+    document.body.insertBefore(buildTicker(), main || header.nextSibling);
     document.body.insertBefore(h('a', { href: '#main', style: 'position:absolute;left:-999px', onfocus: function (e) { e.target.style.left = '10px'; }, text: 'Skip to content' }), header);
     if (main) main.id = main.id || 'main';
 

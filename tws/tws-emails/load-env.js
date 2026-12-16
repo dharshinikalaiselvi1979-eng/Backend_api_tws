@@ -18,5 +18,18 @@ function loadFile(file) {
   }
 }
 
-loadFile(path.join(__dirname, '.env'));
-loadFile(path.join(__dirname, '..', '.env'));
+function resolveParentEnv(parentDir) {
+  const arg = process.argv.find((a) => a.startsWith('--env='));
+  const rel = arg ? arg.slice(6).trim() : String(process.env.ENV_FILE || '.env').trim();
+  return path.isAbsolute(rel) ? rel : path.join(parentDir, rel || '.env');
+}
+
+const parentDir = path.join(__dirname, '..');
+const parentEnv = resolveParentEnv(parentDir);
+if (path.basename(parentEnv) !== '.env') {
+  // Custom env mode (for example --env=.env.test): never backfill from production .env or tws-emails/.env
+  loadFile(parentEnv);
+} else {
+  loadFile(path.join(__dirname, '.env'));
+  loadFile(parentEnv);
+}

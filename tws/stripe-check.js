@@ -5,6 +5,7 @@ const fs = require('fs'), path = require('path'), Stripe = require('stripe'), sh
 const ENV_PATH = sh.loadEnv(__dirname);
 
 const KEY = String(process.env.STRIPE_SECRET_KEY || '').trim().replace(/^["']+|["']+$/g, '');
+try { sh.assertSafeStripeKey(ENV_PATH, KEY); } catch (e) { console.error('  [FAIL] ' + e.message + '\n'); process.exit(1); }
 const ok = t => console.log('  [ OK ] ' + t), bad = (t, f) => { console.log('  [FAIL] ' + t); if (f) console.log('         -> ' + f); problems++; }, warn = (t, f) => { console.log('  [ !! ] ' + t); if (f) console.log('         -> ' + f); }, info = t => console.log('         ' + t);
 let problems = 0;
 console.log('\nSTRIPE CHECK (nothing is charged, no keys are shown)\n');

@@ -9,6 +9,9 @@ data
 data-test
 downloads/*.zip
 downloads/*.pdf
+downloads/*.xlsx
 downloads-test
+backups
 tws-emails/.env
 tws-emails/data/sent-log.json
+*.before-email-seq

@@ -703,10 +703,10 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .tsbox{border:1px solid var(--card-border);background:var(--input-bg);border-radius:16px;padding:22px;margin:18px 0 6px}
 .tsbox h3{margin:14px 0 8px}
 .steps{list-style:none;margin:14px 0 6px;padding:0}
-.steps li{position:relative;display:flex;align-items:center;gap:12px;padding:7px 0;font-size:.92rem;color:var(--text-dim);font-weight:600;flex-wrap:wrap}
+.steps li{position:relative;display:flex;align-items:center;gap:4px 12px;min-height:40px;padding:7px 0 7px 38px;font-size:.92rem;color:var(--text-dim);font-weight:600;flex-wrap:wrap}
 .steps li:not(:last-child)::after{content:"";position:absolute;left:12px;top:34px;bottom:-7px;width:2px;background:var(--border-light)}
 .steps li.done:not(:last-child)::after{background:var(--success)}
-.steps .dot{flex:none;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-light);font-size:.78rem;background:var(--input-bg);position:relative;z-index:1}
+.steps .dot{position:absolute;left:0;top:7px;width:26px;height:26px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--border-light);font-size:.78rem;background:var(--input-bg);z-index:1}
 .steps li.now{color:var(--text-main)}.steps li.now .dot{background:var(--primary);border-color:var(--primary);color:#fff}
 .steps li.done{color:var(--text-main)}.steps li.done .dot{background:var(--success);border-color:var(--success);color:#fff}
 .steps .when{font-weight:500;font-size:.8rem;color:var(--text-dim)}.steps .when.warn{color:var(--amber)}

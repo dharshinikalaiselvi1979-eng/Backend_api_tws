@@ -29,10 +29,11 @@ const makeGoogleJwt = (sub, email, name) => {
 let pass = 0, fail = 0;
 const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + m); };
 smtp.listen(0, '127.0.0.1', () => certsSrv.listen(0, '127.0.0.1', () => mock.listen(0, async () => {
-  process.env.STRIPE_SECRET_KEY = 'sk_test_x'; process.env.STRIPE_MOCK_PORT = mock.address().port; process.env.STRIPE_CATALOG = 'off';
-  process.env.OVERRIDE_PRICE_USD = '0'; process.env.DRY_RUN = 'false';
+  const mockEnv = path.join(tmp, '.env.mock'); fs.writeFileSync(mockEnv, ''); process.env.ENV_FILE = mockEnv;
+  process.env.STRIPE_SECRET_KEY = 'sk_test_x'; process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test_mock'; process.env.STRIPE_MOCK_PORT = mock.address().port; process.env.STRIPE_CATALOG = 'off';
+  process.env.OVERRIDE_PRICE_USD = '0'; process.env.DRY_RUN = 'false'; process.env.YOUTUBE_AUTO_POLL = 'off';
   process.env.SMTP_HOST = '127.0.0.1'; process.env.SMTP_PORT = String(smtp.server.address().port); process.env.SMTP_SECURE = 'false';
-  process.env.SMTP_USER = 'noreply@traderworkstation.example'; process.env.RESEND_API_KEY = '';
+  process.env.SMTP_USER = 'noreply@traderworkstation.example'; process.env.MAIL_FROM = 'Trader WorkStation <noreply@traderworkstation.example>'; process.env.RESEND_API_KEY = '';
   process.env.GOOGLE_CLIENT_ID = 'test-google-client'; process.env.GOOGLE_CERTS_URL = 'http://127.0.0.1:' + certsSrv.address().port;
   process.env.DATA_DIR = path.join(tmp, 'data'); process.env.DL_DIR = path.join(tmp, 'dl'); process.env.ADMIN_TOKEN = 'secret'; process.env.OPENAI_API_KEY = 'test-key'; process.env.TTS_URL = 'http://localhost:' + mockTts.address().port + '/v1/audio/speech';
   const app = require('../server.js'); const srv = app.listen(0);
@@ -92,7 +93,10 @@ smtp.listen(0, '127.0.0.1', () => certsSrv.listen(0, '127.0.0.1', () => mock.lis
     // ---- new features ----
     const sleep = ms => new Promise(r => setTimeout(r, ms));
     const store = () => JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8'));
-    ok(store().outbox.some(m => m.to === 'buyer@example.com' && /order/i.test(m.subject) && /Licence keys/.test(m.text)), 'receipt email created after payment');
+    const hasReceipt = () => store().outbox.some(m => m.to === 'buyer@example.com' && /order/i.test(m.subject) && /Licence keys/.test(m.text));
+    for (let i = 0; i < 40 && !hasReceipt(); i++) await sleep(50);
+    ok(hasReceipt(), 'receipt email created after payment');
+    ok(!store().outbox.some(m => m.to === 'buyer@example.com' && m.subject === 'Your Trader WorkStation order'), 'redundant plain-text receipt suppressed when branded emails are active');
     ok((await P('/api/admin/codes', { code: 'x', percent: 10 })).s === 401, 'codes need admin token');
     ok((await P('/api/admin/codes', { code: 'test10', percent: 10, maxUses: 1 }, 'secret')).d.ok, 'admin creates a discount code');
     ok((await P('/api/admin/codes', { code: 'TEST10', percent: 10 }, 'secret')).s === 400, 'duplicate code rejected');

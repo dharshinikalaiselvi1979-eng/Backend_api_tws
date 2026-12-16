@@ -4,9 +4,10 @@
 // Safe to run again: a product whose slug already exists in Stripe is skipped, never changed or duplicated.
 // It uses the key in .env, so run it with the key of the mode you want (sk_live_ = real products, sk_test_ = test products).
 const fs = require('fs'), path = require('path'), Stripe = require('stripe'), sh = require('./stripe-help');
-sh.loadEnv(__dirname);
+const ENV_PATH = sh.loadEnv(__dirname);
 const DRY = process.argv.includes('--dry-run');
 const KEY = String(process.env.STRIPE_SECRET_KEY || '').trim().replace(/^["']+|["']+$/g, '');
+try { sh.assertSafeStripeKey(ENV_PATH, KEY); } catch (e) { console.error('\n' + e.message + '\n'); process.exit(1); }
 if (!KEY || /^pk_/.test(KEY)) { console.log('\nSTRIPE_SECRET_KEY is missing or is not a secret key. Fix .env first (node stripe-check.js helps).\n'); process.exit(1); }
 const live = /^(sk|rk)_live_/.test(KEY);
 const base = String(process.env.BASE_URL || '').trim().replace(/\/$/, '');

@@ -189,6 +189,12 @@ module.exports = {
   // 8. customer ID could not be verified (once per decision)
   sendCustomerIdUnsuccessful: (user, order) => send('customerIdUnsuccessful', { user, order }, hasId(order) ? keyOf(`id-unsuccessful:${order.id}:${order.decidedAt || ''}`, order) : null),
 
+  // 8b. customer ID access revoked (once per decision)
+  sendCustomerIdRevoked: (user, order) => send('customerIdRevoked', { user, order }, hasId(order) ? keyOf(`id-revoked:${order.id}:${order.decidedAt || ''}`, order) : null),
+
+  // 8c. customer ID access reactivated (once per decision)
+  sendCustomerIdReactivated: (user, order) => send('customerIdReactivated', { user, order }, hasId(order) ? keyOf(`id-reactivated:${order.id}:${order.decidedAt || ''}`, order) : null),
+
   // 9. pack sent to the customer's email (salt is set when the owner presses "Resend pack")
   sendPackSent: (user, order) => send('packSent', { user, order }, hasId(order) ? keyOf(`pack-sent:${order.id}`, order) : null),
 

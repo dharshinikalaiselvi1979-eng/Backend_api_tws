@@ -7,11 +7,15 @@ module.exports = function buildOrderPlaced(d) {
   const prod = o.product || 'Trader WorkStation Product';
   const ordDate = S.formatDate(o.date);
   const ordStatus = o.orderStatus || (o.needsCustomerId ? 'Awaiting Customer ID' : 'Confirmed');
+  const payStatus = o.paymentStatus || 'Successful';
+  const cardLine = (o.cardBrand && o.cardLast4) ? `${o.cardBrand} ending in ${o.cardLast4}` : (o.cardBrand || '');
+  const txRef = o.transactionId || o.paymentIntent || '';
+  const keys = Array.isArray(o.licenseKeys) ? o.licenseKeys.filter(Boolean) : [];
   const nextInfo = o.needsCustomerId
     ? 'To activate your TradeStation indicator, submit your TradeStation Customer ID from your order page so we can verify and prepare your pack.'
     : "We'll keep you informed as your order progresses and your digital access is ready on your order page.";
   const subject = `Your Trader WorkStation Order Has Been Received – ${ordNo}`;
-  const preheader = 'Your order details are ready to review.';
+  const preheader = 'Your order and payment are confirmed.';
 
   const headerHtml = S.brandHeader(d, {
     badgeText: 'ORDER RECEIVED',
@@ -24,7 +28,7 @@ module.exports = function buildOrderPlaced(d) {
 <tr><td style="padding-bottom:16px;">
 <h1 style="margin:0 0 8px 0;font-size:25px;line-height:1.25;font-weight:900;color:${S.COLORS.text};font-family:${S.FONT};">We have received your order!</h1>
 <div style="font-size:15px;font-weight:700;color:${S.COLORS.text};margin-bottom:8px;font-family:${S.FONT};">Hello ${S.esc(d.customerName)},</div>
-<div style="font-size:14px;line-height:1.65;color:${S.COLORS.body};font-family:${S.FONT};">Thank you for placing your order with Trader WorkStation. We've received your order successfully.</div>
+<div style="font-size:14px;line-height:1.65;color:${S.COLORS.body};font-family:${S.FONT};">Thank you for your order with Trader WorkStation. Your payment was successful and we've received your order.</div>
 </td></tr>
 
 <tr><td style="padding-bottom:14px;">
@@ -49,15 +53,22 @@ ${S.detailsTable('ORDER SUMMARY', [
   ['Product', prod],
   ['Order date', ordDate],
   ['Order status', ordStatus, o.needsCustomerId ? 'amber' : 'green'],
-], o.amount ? { label: 'Order Total', value: o.amount } : null)}
+  ['Payment status', payStatus, 'green'],
+  cardLine ? ['Payment method', cardLine] : null,
+  txRef ? ['Transaction reference', txRef, null, 'mono'] : null,
+].filter(Boolean), o.amount ? { label: 'Amount Paid', value: o.amount } : null)}
 </td></tr>
+
+${keys.length ? `<tr><td style="padding-bottom:18px;">
+${S.detailsTable('LICENCE KEYS', keys.map((k) => [k.name || 'Licence key', k.key || k, null, 'mono']))}
+</td></tr>` : ''}
 
 <tr><td style="padding-bottom:18px;">
 ${S.calloutBox({ title: 'NEXT STEP', text: nextInfo, toneName: 'blue' })}
 </td></tr>
 
 <tr><td style="padding-bottom:18px;">
-${S.ctaButton({ label: 'VIEW YOUR ORDER →', url: o.orderUrl || d.L.orders })}
+${S.ctaButton({ label: 'VIEW YOUR ORDER →', url: o.orderUrl || d.L.orders }, o.receiptUrl ? { label: 'View Stripe receipt', url: o.receiptUrl } : null)}
 </td></tr>
 
 <tr><td style="font-size:14px;line-height:1.6;color:${S.COLORS.body};font-family:${S.FONT};">
@@ -68,7 +79,7 @@ Thank you for shopping with Trader WorkStation.<br>
 
   const text = S.buildPlainText({
     greeting: `Hello ${d.customerName},`,
-    intro: ["Thank you for placing your order with Trader WorkStation. We've received your order successfully."],
+    intro: ["Thank you for your order with Trader WorkStation. Your payment was successful and we've received your order."],
     sections: [
       {
         heading: 'ORDER SUMMARY',
@@ -77,12 +88,20 @@ Thank you for shopping with Trader WorkStation.<br>
           `- Product: ${prod}`,
           `- Order date: ${ordDate}`,
           `- Order status: ${ordStatus}`,
-          o.amount ? `- Amount: ${o.amount}` : null,
+          `- Payment status: ${payStatus}`,
+          cardLine ? `- Payment method: ${cardLine}` : null,
+          txRef ? `- Transaction reference: ${txRef}` : null,
+          o.amount ? `- Amount paid: ${o.amount}` : null,
         ].filter(Boolean),
       },
+      keys.length ? {
+        heading: 'Licence keys',
+        lines: keys.map((k) => `- ${k.name ? k.name + ': ' : ''}${k.key || k}`),
+      } : null,
       { heading: 'NEXT STEP', lines: [nextInfo] },
     ],
     cta: { label: 'VIEW YOUR ORDER', url: o.orderUrl || d.L.orders },
+    secondary: o.receiptUrl ? { label: 'View Stripe receipt', url: o.receiptUrl } : null,
     closing: ['Thank you for shopping with Trader WorkStation.', 'The Trader WorkStation Team'],
   });
 

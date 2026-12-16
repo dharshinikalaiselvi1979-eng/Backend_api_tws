@@ -323,7 +323,7 @@
     var statusBox = function () {
       var title = '', desc = '', btnText = '', btnAction = null, btnHref = null;
       if (st === 'awaiting_id' || st === 'rejected') {
-        title = 'Waiting for Customer ID';
+        title = st === 'rejected' ? 'Customer ID needs correction' : 'Waiting for Customer ID';
         desc = st === 'rejected' ? (L.note || 'We could not confirm that number. Please check it and send it again.') : 'Enter your TradeStation Customer ID so we can verify and lock the indicator to your account.';
         btnText = 'Enter your Customer ID';
         btnAction = function () {
