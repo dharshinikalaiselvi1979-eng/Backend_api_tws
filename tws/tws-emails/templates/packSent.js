@@ -1,7 +1,6 @@
 'use strict';
 const S = require('./_shared');
 
-const LEGACY_ACTIVATION_STEPS = ['Order placed', 'Customer ID entered', 'Verified', 'Pack sent', 'Downloaded'];
 const SUBSCRIPTION_ACTIVATION_STEPS = ['Order placed', 'Payment confirmed', 'Subscription active', 'Pack sent', 'Ready to download'];
 
 module.exports = function buildPackSent(d) {
@@ -9,10 +8,8 @@ module.exports = function buildPackSent(d) {
   const ordNo = S.formatOrderNo(o.id);
   const prod = o.product || 'Trader WorkStation Pack';
   const delivDate = S.formatDate(o.deliveryDate || o.date);
-  const steps = o.needsCustomerId ? LEGACY_ACTIVATION_STEPS : SUBSCRIPTION_ACTIVATION_STEPS;
-  const accessReminder = o.needsCustomerId
-    ? 'Use the secure link below to access your product files. Keep your purchase and activation details safe, and never share your TradeStation password with anyone.'
-    : 'Use the secure link below to access your product files and subscription details. Keep your account credentials and order link private.';
+  const steps = SUBSCRIPTION_ACTIVATION_STEPS;
+  const accessReminder = 'Use the secure link below to access your product files and subscription details. Keep your account credentials and order link private.';
   const subject = `Your Product Pack Is Ready – ${prod}`;
   const preheader = 'Your files have been delivered and are ready to access.';
 

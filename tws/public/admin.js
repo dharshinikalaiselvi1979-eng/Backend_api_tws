@@ -1,6 +1,6 @@
 (function () {
   var NATH = window.TWS_ROLE === 'nathan', SKEY = NATH ? 'twsNathan' : 'twsAdmin';
-  var root = document.getElementById('root'), tok = null, tab = (location.hash === '#licenses' || location.hash === '#customer-id-verification') ? 'licenses' : (location.hash === '#live' ? 'live' : (location.hash === '#partner' && !NATH ? 'partner' : 'dashboard')), data = {}, editing = null, timer = null, orderNotes = [];
+  var root = document.getElementById('root'), tok = null, tab = location.hash === '#live' ? 'live' : (location.hash === '#partner' && !NATH ? 'partner' : 'dashboard'), data = {}, editing = null, timer = null;
   try { tok = sessionStorage.getItem(SKEY); } catch (e) {}
   function h(tag, props) { var el = document.createElement(tag);
     for (var k in (props || {})) { var v = props[k]; if (k === 'text') el.textContent = v; else if (k.slice(0, 2) === 'on') el.addEventListener(k.slice(2), v); else if (v !== null && v !== undefined && v !== false) el.setAttribute(k, v); }
@@ -29,16 +29,14 @@
     }
     json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (e.auth) { try { sessionStorage.removeItem(SKEY); } catch (x) {} login(tok ? 'Wrong token.' : ''); } else login(e.message); });
   }
-  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['licenses', 'Customer ID Verification'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
-  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['licenses', 'Customer ID Verification'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
+  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
+  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
   var TABS = NATH ? NATHAN_TABS : ALL_TABS;
   function shell() {
     root.textContent = '';
     var main = h('main', { id: 'view' });
     var side = h('aside', {}, h('div', { class: 'logo', text: NATH ? "Nathan's dashboard" : 'TWS Admin' }), TABS.map(function (t) {
-      var cnt = t[0] === 'licenses'
-        ? (NATH ? (data.nathan && data.nathan.summary ? data.nathan.summary.to_verify : 0) : (data.orders ? data.orders.pendingLicenses : 0))
-        : t[0] === 'refunds' ? (data.orders ? data.orders.pendingRefunds : 0) : 0;
+      var cnt = t[0] === 'refunds' ? (data.orders ? data.orders.pendingRefunds : 0) : 0;
       var pr = cnt ? h('span', { class: 'badge', text: String(cnt) }) : null;
       return h('button', { class: 'nav', 'data-tab': t[0], 'aria-current': String(tab === t[0]), onclick: function () { clearTimeout(timer); tab = t[0]; editing = null; shell(); } }, t[1], pr);
     }), h('div', { style: 'flex:1' }), h('a', { class: 'nav', href: '/', style: 'padding:10px 12px;color:#93a0bf;text-decoration:none', text: 'View store ↗' }),
@@ -47,25 +45,27 @@
   }
   function view(main) {
     if (NATH && !NATHAN_TABS.some(function (t) { return t[0] === tab; })) tab = 'dashboard';
-    var f = { dashboard: dash, orders: orders, licenses: licenses, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, strategies: strategies, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
+    var f = { dashboard: dash, orders: orders, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, strategies: strategies, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
     f(main);
   }
 
   function dash(m) {
     if (NATH) {
-      var nd = data.nathan || {}, s = nd.summary || {}, indOrders = (nd.orders || []).filter(function (o) { return o.indicator; });
-      m.appendChild(h('h1', { text: "Nathan's dashboard" })); m.appendChild(h('p', { class: 'sub', text: 'TradeStation Customer ID verification queue, indicator deliveries, and live sessions.' }));
-      var nItems = [['Pending verification', s.to_verify || 0], ['Waiting for ID', s.awaiting_id || 0], ['Verified', s.verified || 0], ['Packs sent', s.sent || 0], ['Downloaded', s.downloaded || 0], ['Reviews', s.reviews || 0]];
+      var nd = data.nathan || {}, s = nd.summary || {}, recentOrders = nd.orders || [];
+      m.appendChild(h('h1', { text: "Nathan's dashboard" })); m.appendChild(h('p', { class: 'sub', text: 'Subscription deliveries, live sessions, registrations, reviews, and member invitations.' }));
+      var nItems = [['Paid orders', s.orders || 0], ['Packs sent', s.sent || 0], ['Downloaded', s.downloaded || 0], ['Reviews', s.reviews || 0], ['Average rating', s.rating ? s.rating.toFixed(1) + '★' : '—']];
       m.appendChild(h('div', { class: 'cards' }, nItems.map(function (x) { return h('div', { class: 'card' }, h('div', { class: 'k', text: x[0] }), h('div', { class: 'v', text: String(x[1]) })); })));
-      m.appendChild(h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'btn', type: 'button', text: 'Open Customer ID Verification →', onclick: function () { clearTimeout(timer); tab = 'licenses'; shell(); } })));
+      m.appendChild(h('div', { class: 'row', style: 'margin-top:14px;gap:10px;flex-wrap:wrap' },
+        h('button', { class: 'btn', type: 'button', text: 'Live sessions →', onclick: function () { clearTimeout(timer); tab = 'live'; shell(); } }),
+        h('button', { class: 'btn g', type: 'button', text: 'Invitations & Reminders →', onclick: function () { clearTimeout(timer); tab = 'invitations'; shell(); } })));
       m.appendChild(membersCard(true));
-      m.appendChild(h('h2', { text: 'Recent indicator orders' }));
-      m.appendChild(indOrders.length
-        ? table(['#', 'Date', 'Customer', 'Product', 'Customer ID', 'Status'], indOrders.slice(0, 8).map(function (x) {
-          var st = x.ts ? x.ts.status : 'awaiting_id';
-          return td('#' + x.id, when(x.placed_at), (x.name ? x.name + ' · ' : '') + x.email, x.items.map(function (i) { return i.name; }).join(', '), x.ts && x.ts.id ? h('span', { class: 'lic-cid', text: x.ts.id }) : '—', h('span', { class: 'lic-pill ' + st, text: LST[st] || st }));
+      m.appendChild(h('h2', { text: 'Recent paid orders' }));
+      m.appendChild(recentOrders.length
+        ? table(['#', 'Date', 'Customer', 'Product', 'Status'], recentOrders.slice(0, 8).map(function (x) {
+          var st = x.order_status || 'paid';
+          return td('#' + x.id, when(x.placed_at), (x.name ? x.name + ' · ' : '') + x.email, x.items.map(function (i) { return i.name + (i.quantity > 1 ? ' ×' + i.quantity : ''); }).join(', '), h('span', { class: 'st ' + st, text: st.replace('_', ' ') }));
         }))
-        : h('p', { class: 'note', text: 'No indicator orders yet.' }));
+        : h('p', { class: 'note', text: 'No orders yet.' }));
       clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function () {}); }, 15000);
       return;
     }
@@ -108,236 +108,7 @@
     q.addEventListener('input', draw); draw();
   }
 
-  var LST = { awaiting_id: 'Waiting for Customer ID', pending: 'Pending Customer ID', active: 'Verified Customer ID', rejected: 'Rejected Customer ID', revoked: 'Revoked' };
-  function updateBadge(tabName, count) {
-    var btn = document.querySelector('aside button.nav[data-tab="' + tabName + '"]');
-    if (!btn) return;
-    var old = btn.querySelector('.badge');
-    if (old) old.remove();
-    if (count) btn.appendChild(h('span', { class: 'badge', text: String(count) }));
-  }
-  function licenses(m) {
-    clearTimeout(timer);
-    m.appendChild(h('div', { class: 'note', style: 'margin-bottom:4px', text: (NATH ? "Nathan's Dashboard" : 'Admin') + ' / Customer ID Verification' }));
-    m.appendChild(h('h1', { text: 'Customer ID Verification' }));
-    m.appendChild(h('p', { class: 'sub', text: 'TradeStation Customer IDs for indicator orders. Review Customer ID Details, then click Verify Customer ID to send verification & pack emails, or Reject Customer ID with a reason.' }));
-    var msg = h('p', { class: 'msg', role: 'status' });
-    var q = h('input', { type: 'search', class: 'lic-search', placeholder: 'Search order #, customer name, email, product or Customer ID', 'aria-label': 'Search Customer ID submissions' });
-    var filt = h('select', { class: 'lic-filter', 'aria-label': 'Filter by Customer ID status' }, [
-      ['all', 'All Customer IDs'], ['pending', 'Pending Customer IDs'], ['active', 'Verified Customer IDs'], ['rejected', 'Rejected Customer IDs'], ['awaiting_id', 'Waiting for Customer ID'], ['revoked', 'Revoked Customer IDs']
-    ].map(function (o) { return h('option', { value: o[0], text: o[1] }); }));
-    var updatedEl = h('span', { class: 'lic-meta', text: 'Loading…' });
-    var refBtn = h('button', { class: 'btn g s', type: 'button', text: 'Refresh', onclick: function () { loadAll(true); } });
-    var summaryBox = h('div', { class: 'lic-summary' });
-    var holder = h('div', {}, h('div', { class: 'card lic-empty' }, h('p', { class: 'note', text: 'Loading Customer ID submissions…' })));
-    var list = [], inspectId = null, busy = {};
 
-    licenseTools(m);
-    m.appendChild(h('div', { class: 'lic-toolbar' }, q, filt, refBtn, updatedEl));
-    m.appendChild(summaryBox);
-    m.appendChild(msg);
-    m.appendChild(holder);
-
-    var licUrl = NATH ? '/api/nathan/licenses' : '/api/admin/licenses';
-    function loadAll(manual) {
-      return Promise.all([
-        json(licUrl),
-        json('/api/nathan/data').catch(function () { return { notes: [] }; }),
-        NATH ? Promise.resolve(null) : json('/api/admin/orders').catch(function () { return null; })
-      ]).then(function (r) {
-        list = r[0] || [];
-        orderNotes = (r[1] && r[1].notes) || [];
-        if (NATH && r[1] && r[1].summary) data.nathan = r[1];
-        if (r[2]) {
-          data.orders = r[2];
-          updateBadge('licenses', r[2].pendingLicenses);
-          updateBadge('refunds', r[2].pendingRefunds);
-        } else {
-          updateBadge('licenses', list.filter(function (x) { return x.status === 'pending' && x.order_status !== 'refunded'; }).length);
-        }
-        updatedEl.textContent = 'Synced ' + new Date().toLocaleTimeString();
-        if (manual) { msg.textContent = 'Customer ID list refreshed.'; msg.className = 'msg ok'; }
-        draw();
-      }).catch(function (e) {
-        if (e.auth) { login('Session expired. Please sign in again.'); return; }
-        msg.textContent = e.message; msg.className = 'msg bad';
-        if (!list.length) { holder.textContent = ''; holder.appendChild(h('div', { class: 'card lic-empty' }, h('p', { class: 'msg bad', text: e.message }))); }
-      });
-    }
-
-    function act(x, action) {
-      if (busy[x.id]) return;
-      var note = action === 'reject'
-        ? prompt('Reason for rejecting this Customer ID (shown on customer order page):')
-        : action === 'revoke' ? prompt('Optional note:') : '';
-      if (note === null) return;
-      if (action === 'revoke' && !confirm('Remove Customer ID access for ' + x.email + '?')) return;
-      busy[x.id] = true; draw();
-      msg.textContent = action === 'approve' ? 'Verifying Customer ID #' + (x.customer_id || '') + '…' : 'Updating Order #' + x.id + '…';
-      msg.className = 'msg';
-      json(licUrl, { id: x.id, action: action, note: note || '' }).then(function (res) {
-        delete busy[x.id];
-        if (action === 'approve') msg.textContent = 'Verified Customer ID for Order #' + x.id + (res && res.verified_by ? ' by ' + res.verified_by : '') + '. Verification & product pack emails queued.';
-        else if (action === 'reject') msg.textContent = 'Rejected Customer ID for Order #' + x.id + '. Customer notified to re-enter their Customer ID.';
-        else if (action === 'revoke') msg.textContent = 'Revoked Customer ID for Order #' + x.id + (res && res.decided_by ? ' by ' + res.decided_by : '') + '. Customer notified.';
-        else if (action === 'reactivate') msg.textContent = 'Reactivated Customer ID for Order #' + x.id + (res && res.decided_by ? ' by ' + res.decided_by : '') + '. Customer notified.';
-        else if (action === 'resend') msg.textContent = 'Pack email queued for Order #' + x.id + '.';
-        else msg.textContent = 'Updated Order #' + x.id + '.';
-        msg.className = 'msg ok';
-        return loadAll(false);
-      }).catch(function (e) {
-        delete busy[x.id];
-        msg.textContent = e.message; msg.className = 'msg bad';
-        loadAll(false);
-      });
-    }
-
-    function inspectPanel(x) {
-      var lics = (x.licenses || []).map(function (l) { return (l.name || 'Product Key') + ': ' + l.key; });
-      var acts = h('div', { class: 'lic-actions' });
-      if (x.status === 'pending') {
-        acts.appendChild(h('button', { class: 'btn s', type: 'button', disabled: !!busy[x.id], text: 'Verify Customer ID', onclick: function () { act(x, 'approve'); } }));
-        acts.appendChild(h('button', { class: 'btn d s', type: 'button', disabled: !!busy[x.id], text: 'Reject Customer ID', onclick: function () { act(x, 'reject'); } }));
-      }
-      acts.appendChild(h('button', { class: 'btn g s', type: 'button', text: 'Close', onclick: function () { inspectId = null; draw(); } }));
-      return h('tr', { class: 'lic-inspect-row' }, h('td', { colspan: '7' }, h('div', { class: 'lic-inspect' },
-        h('div', { class: 'lic-inspect-head' },
-          h('strong', { text: 'Customer ID Details — Order #' + x.id + ' (' + (x.product || 'Indicator') + ')' }), acts),
-        h('div', { class: 'lic-inspect-grid' },
-          h('div', { class: 'lic-kv' }, h('div', { class: 'k', text: 'Order & Payment' }),
-            h('div', { class: 'v', text: 'Order #' + x.id + ' · ' + cents(x.amount || 0) + ' · ' + (x.order_status || 'paid') }),
-            h('div', { class: 'lic-subnote', text: 'Placed: ' + (when(x.placed_at) || '—') }),
-            x.payment_intent ? h('div', { class: 'lic-subnote', text: 'Ref: ' + x.payment_intent }) : null),
-          h('div', { class: 'lic-kv' }, h('div', { class: 'k', text: 'Customer & Delivery' }),
-            h('div', { class: 'v', text: (x.customer_name ? x.customer_name + ' · ' : '') + (x.email || '—') }),
-            h('div', { class: 'lic-subnote', text: 'Pack delivery: ' + (x.delivery_email || x.email || '—') }),
-            h('div', { class: 'lic-subnote', text: 'Customer ID: ' + (x.customer_id || 'Not submitted') + (x.submitted_at ? ' · Submitted ' + when(x.submitted_at) : '') })),
-          h('div', { class: 'lic-kv' }, h('div', { class: 'k', text: 'Verification & Pack' }),
-            h('div', { class: 'v', text: 'Status: ' + (LST[x.status] || x.status) }),
-            x.verified_at ? h('div', { class: 'lic-subnote', text: 'Verified: ' + when(x.verified_at) + (x.verified_by ? ' by ' + x.verified_by : '') }) : null,
-            x.status === 'rejected' ? h('div', { class: 'lic-subnote bad', text: 'Reason: ' + (x.note || 'No reason recorded') + (x.decided_by ? ' (' + x.decided_by + ')' : '') }) : null,
-            h('div', { class: 'lic-subnote', text: 'Pack email: ' + (x.pack_sent_at ? 'Sent ' + when(x.pack_sent_at) : x.pack_error ? 'Error: ' + x.pack_error : 'Waiting verification') })),
-          lics.length ? h('div', { class: 'lic-kv' }, h('div', { class: 'k', text: 'Product Keys' }),
-            lics.map(function (line) { return h('div', { class: 'v', style: 'font-family:ui-monospace,monospace;font-size:.82rem', text: line }); })) : null
-        )
-      )));
-    }
-
-    function draw() {
-      var counts = { pending: 0, active: 0, rejected: 0 };
-      list.forEach(function (x) { if (counts[x.status] !== undefined) counts[x.status]++; });
-      summaryBox.textContent = '';
-      summaryBox.appendChild(h('span', { class: 'lic-chip', text: list.length + ' total' }));
-      summaryBox.appendChild(h('span', { class: 'lic-chip', text: counts.pending + ' Pending Customer IDs' }));
-      summaryBox.appendChild(h('span', { class: 'lic-chip', text: counts.active + ' Verified Customer IDs' }));
-      summaryBox.appendChild(h('span', { class: 'lic-chip', text: counts.rejected + ' Rejected Customer IDs' }));
-
-      var t = q.value.toLowerCase().trim(), fval = filt.value;
-      var filtered = list.filter(function (x) {
-        var okStatus = fval === 'all' || x.status === fval;
-        var hay = [x.id, x.customer_name, x.email, x.delivery_email, x.product, x.customer_id, LST[x.status], x.status].join(' ').toLowerCase();
-        return okStatus && (!t || hay.indexOf(t) > -1);
-      }).sort(function (a, b) { return (b.status === 'pending') - (a.status === 'pending'); });
-
-      var heads = ['Order', 'Customer', 'Product', 'Customer ID', 'Status', 'Delivery', 'Actions'];
-      var tbodyRows = [];
-      filtered.forEach(function (x) {
-        var isBusy = !!busy[x.id];
-        var acts = h('div', { class: 'lic-actions' });
-        if (x.status === 'pending') {
-          acts.appendChild(h('button', { class: 'btn s', type: 'button', disabled: isBusy, text: 'Verify Customer ID', onclick: function () { act(x, 'approve'); } }));
-          acts.appendChild(h('button', { class: 'btn d s', type: 'button', disabled: isBusy, text: 'Reject Customer ID', onclick: function () { act(x, 'reject'); } }));
-        }
-        if (x.status === 'active') {
-          acts.appendChild(h('button', { class: 'btn g s', type: 'button', disabled: isBusy, text: 'Resend pack', onclick: function () { act(x, 'resend'); } }));
-          acts.appendChild(h('button', { class: 'btn d s', type: 'button', disabled: isBusy, text: 'Revoke', onclick: function () { act(x, 'revoke'); } }));
-        }
-        if (x.status === 'revoked') {
-          acts.appendChild(h('button', { class: 'btn g s', type: 'button', disabled: isBusy, text: 'Re-activate', onclick: function () { act(x, 'reactivate'); } }));
-        }
-        acts.appendChild(h('button', { class: 'btn g s', type: 'button', text: inspectId === x.id ? 'Hide details' : 'Customer ID Details', onclick: function () { inspectId = inspectId === x.id ? null : x.id; draw(); } }));
-
-        var hist = h('details', {}, h('summary', { text: 'Verification History (' + (x.history || []).length + ')' }),
-          h('ul', { style: 'margin:6px 0 0 16px;font-size:.82rem' }, (x.history || []).slice().reverse().map(function (e) { return h('li', { text: when(e.at) + ' · ' + e.what }); })));
-        var subTools = h('div', { class: 'lic-subtools' }, hist, noteBox(x));
-
-        var custCell = h('div', {},
-          x.customer_name ? h('div', { class: 'lic-cust-name', text: x.customer_name }) : null,
-          h('div', { text: x.email || '—' }),
-          x.delivery_email && x.delivery_email !== x.email ? h('div', { class: 'lic-subnote', text: 'ZIP to: ' + x.delivery_email }) : null);
-
-        var idCell = h('div', {},
-          x.customer_id ? h('span', { class: 'lic-cid', text: x.customer_id }) : h('span', { class: 'lic-subnote', text: 'Not submitted yet' }),
-          x.submitted_at ? h('div', { class: 'lic-subnote', text: 'Submitted ' + when(x.submitted_at) }) : null);
-
-        var pillCls = 'lic-pill ' + (LST[x.status] ? x.status : 'muted');
-        var stCell = h('div', {},
-          h('span', { class: pillCls, text: (LST[x.status] || x.status) + (x.order_status === 'refunded' ? ' (refunded)' : '') }),
-          x.status === 'active' && (x.verified_at || x.verified_by)
-            ? h('div', { class: 'lic-subnote', text: (x.verified_by ? 'By ' + x.verified_by + ' · ' : '') + (when(x.verified_at) || '') }) : null,
-          (x.status === 'rejected' || x.status === 'revoked') && (x.note || x.decided_by)
-            ? h('div', { class: 'lic-subnote bad', text: (x.decided_by ? 'By ' + x.decided_by + (x.note ? ' · ' : '') : '') + (x.note ? 'Reason: ' + x.note : '') }) : null);
-
-        var delivCell = h('div', {},
-          x.pack_sent_at
-            ? h('span', { class: 'lic-pill active', text: 'Pack sent' })
-            : x.status === 'active'
-              ? h('span', { class: 'lic-pill ' + (x.pack_error ? 'rejected' : 'pending'), title: x.pack_error || '', text: x.pack_error ? 'Not sent' : 'Queued' })
-              : h('span', { class: 'lic-pill muted', text: 'Waiting' }),
-          x.pack_sent_at ? h('div', { class: 'lic-subnote', text: when(x.pack_sent_at) }) : null,
-          x.pack_error && !x.pack_sent_at ? h('div', { class: 'lic-subnote bad', text: x.pack_error }) : null,
-          x.downloaded_at ? h('div', { class: 'lic-subnote', text: 'Downloaded ' + when(x.downloaded_at) }) : null,
-          x.reviewed ? h('div', { class: 'lic-subnote', text: 'Reviewed: Yes' }) : null);
-
-        var cells = [
-          h('div', {}, h('strong', { text: '#' + x.id }), x.placed_at ? h('div', { class: 'lic-subnote', text: when(x.placed_at) }) : null),
-          custCell,
-          h('div', {}, x.product || '—'),
-          idCell,
-          stCell,
-          delivCell,
-          h('div', {}, acts, subTools)
-        ];
-        tbodyRows.push(h('tr', {}, cells.map(function (c, idx) { return h('td', { 'data-label': heads[idx] }, c); })));
-        if (inspectId === x.id) tbodyRows.push(inspectPanel(x));
-      });
-
-      holder.textContent = '';
-      if (!list.length) {
-        holder.appendChild(h('div', { class: 'card lic-empty' }, h('p', { class: 'note', text: 'No Customer ID verification records yet. Add "tradestation": true to an indicator in products.json to start collecting Customer IDs.' })));
-      } else if (!tbodyRows.length) {
-        holder.appendChild(h('div', { class: 'card lic-empty' },
-          h('p', { class: 'note', text: 'No Customer ID submissions match your current search or filter.' }),
-          h('button', { class: 'btn g s', type: 'button', text: 'Clear filters', onclick: function () { q.value = ''; filt.value = 'all'; draw(); } })));
-      } else {
-        holder.appendChild(h('div', { class: 'tw' }, h('table', { class: 'lic-table' },
-          h('thead', {}, h('tr', {}, [
-            h('th', { class: 'lic-order-col', text: 'Order' }),
-            h('th', { class: 'lic-cust-col', text: 'Customer' }),
-            h('th', { class: 'lic-prod-col', text: 'Product' }),
-            h('th', { class: 'lic-id-col', text: 'Customer ID' }),
-            h('th', { class: 'lic-status-col', text: 'Status' }),
-            h('th', { class: 'lic-pack-col', text: 'Delivery' }),
-            h('th', { class: 'lic-act-col', text: 'Actions' })
-          ])),
-          h('tbody', {}, tbodyRows))));
-      }
-    }
-
-    function poll() {
-      timer = setTimeout(function () {
-        if (tab !== 'licenses' || !holder.isConnected) return;
-        var active = document.activeElement;
-        var typingInHolder = active && holder.contains(active) && (active.tagName === 'TEXTAREA' || active.tagName === 'INPUT');
-        if (!typingInHolder) loadAll(false).finally(poll);
-        else poll();
-      }, 10000);
-    }
-
-    q.addEventListener('input', draw);
-    filt.addEventListener('change', draw);
-    loadAll(false).finally(poll);
-  }
 
   function reviewsTab(m) {
     m.appendChild(h('h1', { text: 'Reviews' })); m.appendChild(h('p', { class: 'sub', text: 'Reviews written by paying customers (one per order). They show on the Reviews page at once. Hide any you do not want shown.' }));
@@ -549,30 +320,6 @@
   }
 
   // ---- registered members of the live sessions (full list on Live sessions, short list on Dashboard) ----
-  // ---- Licences extras (from Nathan's dashboard): auto-verify switch and verified Customer IDs CSV ----
-  function licenseTools(m) {
-    var msg = h('p', { class: 'msg', role: 'status' }), cb = h('input', { type: 'checkbox', id: 'autov' });
-    json('/api/nathan/data').then(function (d) { cb.checked = !!(d.settings && d.settings.autoVerify); }).catch(function () {});
-    cb.addEventListener('change', function () {
-      json('/api/nathan/settings', { autoVerify: cb.checked }).then(function () { msg.textContent = cb.checked ? 'Customer IDs are now verified automatically.' : 'Customer IDs now wait for your approval.'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; cb.checked = !cb.checked; });
-    });
-    var csv = h('button', { class: 'btn g s', text: 'Download verified IDs (CSV)', onclick: function () {
-      fetch('/api/nathan/verified-ids.csv', { headers: { Authorization: 'Bearer ' + tok } }).then(function (r) { if (!r.ok) throw new Error('Could not download the file.'); return r.blob(); }).then(function (b) { var a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'verified-customer-ids.csv'; a.click(); }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
-    } });
-    m.appendChild(h('div', { class: 'row', style: 'gap:14px;flex-wrap:wrap;margin:10px 0' }, h('label', { for: 'autov', class: 'chk', style: 'margin:0' }, cb, 'Verify Customer IDs automatically'), csv));
-    m.appendChild(msg);
-  }
-  // Notes on an order (shared with Nathan's notes)
-  function noteBox(x) {
-    var ref = String(x.id), mine = orderNotes.filter(function (n) { return n.kind === 'order' && String(n.ref) === ref; });
-    var ta = h('textarea', { rows: 2, maxlength: 1000, 'aria-label': 'Note for order ' + ref, style: 'width:100%;margin-top:6px' }), msg = h('p', { class: 'msg', role: 'status' });
-    var save = h('button', { class: 'btn g s', text: 'Save note', onclick: function () {
-      if (!ta.value.trim()) return;
-      json('/api/nathan/notes', { kind: 'order', ref: ref, text: ta.value }).then(function () { return json('/api/nathan/data'); }).then(function (d) { orderNotes = d.notes || []; ta.value = ''; msg.textContent = 'Note saved.'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
-    } });
-    return h('details', {}, h('summary', { text: 'Notes (' + mine.length + ')' }), h('ul', { style: 'margin:6px 0 0 16px;font-size:.82rem' }, mine.map(function (n) { return h('li', { text: when(n.at) + ' · ' + (n.by || '') + ': ' + n.text }); })), ta, save, msg);
-  }
-
   // ---- Refunds: customer requests, Verify (refund through Stripe) and Revoke (not verified) ----
   function refundsTab(m) {
     m.appendChild(h('h1', { text: 'Refund requests' }));
@@ -597,7 +344,7 @@
       holder.textContent = '';
       if (!rows.length) { holder.appendChild(h('p', { class: 'note', text: 'No refund requests in this view.' })); return; }
       var LABEL = { requested: ['Waiting', 'refund_requested'], verified: ['Verified', 'paid'], revoked: ['Not verified', 'expired'], none: ['—', 'expired'] };
-      holder.appendChild(table(['Requested', 'Order', 'Customer', 'Amount', 'Paid on', 'Reason', 'Customer ID', 'Zip goes to', 'Proof', 'Status', 'Actions'], rows.map(function (x) {
+      holder.appendChild(table(['Requested', 'Order', 'Customer', 'Amount', 'Paid on', 'Reason', 'Zip goes to', 'Proof', 'Status', 'Actions'], rows.map(function (x) {
         var st = LABEL[x.status] || LABEL.none, acts = h('div', { class: 'row' });
         if (x.status === 'requested') {
           acts.appendChild(h('button', { class: 'btn s', text: 'Verify', onclick: function () { act(x, 'approve'); } }));
@@ -605,7 +352,6 @@
         }
         return td(when(x.requested_at), h('div', {}, '#' + x.id, h('div', { class: 'note', text: x.product })), h('div', {}, x.name || '', x.name ? h('br') : '', x.email),
           '$' + (x.amount / 100).toFixed(2), x.payment_date || '', h('div', { text: x.reason || '—' }),
-          x.customer_id ? h('span', { class: 'key', style: 'font-family:ui-monospace,monospace', text: x.customer_id }) : '',
           x.delivery_email || 'Order email',
           x.proof ? h('button', { class: 'btn g s', text: 'Open PDF', onclick: function () { openProof(x); } }) : h('span', { class: 'note', text: 'None' }),
           h('div', {}, h('span', { class: 'st ' + st[1], text: st[0] }), x.decision_note ? h('div', { class: 'note', text: x.decision_note }) : ''), acts);

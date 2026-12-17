@@ -366,6 +366,59 @@ async function run() {
 
     console.log('\nSAMPLE_PARTNER_API_ACTIVE_RESPONSE:\n' + JSON.stringify(partnerSingle, null, 2));
 
+    // Renewal test: same customer purchases order-flow-mastery again (qty 2) while first order is active
+    // Expected: Order 1 stays untouched (paidAt -> exp1), Renewal Order starts at exp1 and ends at addCalendarMonthsUtc(exp1, 2)
+    const chkRen = await fetch(base + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 2 }] }),
+    }).then(r => r.json());
+    const renSid = chkRen.url.split('/').pop();
+    const renSess = mockStripe.getSession(renSid);
+    const renOid = Number(renSess.client_reference_id);
+    const evtRen = JSON.stringify({
+      id: 'evt_sub_renew_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: renSid,
+          client_reference_id: String(renOid),
+          payment_status: 'paid',
+          payment_intent: renSess.payment_intent,
+          customer_details: { email: 'multi.sub@example.com', name: 'Multi Buyer' },
+        },
+      },
+    });
+    const whRen = await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evtRen, whSecret) },
+      body: evtRen,
+    });
+    const firstAfterRen = await fetch(base + '/api/partner/customers/' + oid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+    const renRec = await fetch(base + '/api/partner/customers/' + renOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+    const expRenEnd = subMod.addCalendarMonthsUtc(exp1, 2);
+    const renOrdPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(renSid)).then(r => r.json());
+    const renDl = await fetch(base + '/download/' + renOrdPub.token + '/order-flow-mastery');
+    ok(whRen.status === 200
+      && firstAfterRen.record.products[0].subscriptionFromDate === paidAt
+      && firstAfterRen.record.products[0].subscriptionToDate === exp1
+      && renRec.record.products[0].subscriptionFromDate === exp1
+      && renRec.record.products[0].subscriptionToDate === expRenEnd
+      && renDl.status === 200,
+      'Renewal extends from active prior expiry (exp1 -> +2 calendar months) without overwriting active Order 1 & allows immediate download');
+
+    // Subscription Plans page & navbar/sitemap integration checks
+    const subPageHtml = await fetch(base + '/subscriptions.html').then(r => ({ s: r.status, t: r.text() }));
+    const subHtmlText = await subPageHtml.t;
+    const subRoute = await fetch(base + '/subscriptions');
+    const rocketCss = fs.readFileSync(path.join(twsDir, 'public', 'rocket.css'), 'utf8');
+    const pageJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
+    const rocketJs = fs.readFileSync(path.join(twsDir, 'public', 'rocket.js'), 'utf8');
+    ok(subPageHtml.s === 200 && subRoute.status === 200 && subHtmlText.includes('id="plansGrid"') && subHtmlText.includes('/api/products') === false
+      && pageJs.includes('var plansGrid') && pageJs.includes('calendar months') && rocketJs.includes("'/subscriptions.html'")
+      && rocketCss.includes('.plans-grid') && rocketCss.includes('.plan-dur-group'),
+      'Subscription Plans page (/subscriptions.html), navbar link, calendar-month builder, and mobile CSS present');
+
     // Refund webhook -> order & all products must NOT be treated as active subscriptions
     const evtRef = JSON.stringify({
       id: 'evt_sub_refund_1',

@@ -147,17 +147,12 @@ const alertAdmin = (subject, text) => [process.env.ADMIN_EMAIL, process.env.NATH
 const receipt = o => 'Thank you for your order at Trader WorkStation.\n\n' +
   o.items.map(i => '- ' + i.name + ' x ' + i.quantity).join('\n') + '\n\nTotal: ' + money(o.amount) + (o.code ? ' (code ' + o.code + ')' : '') +
   '\n\nLicence keys:\n' + (o.licenses || []).map(l => '- ' + l.name + ': ' + l.key).join('\n') +
-  (needsTsId(o) ? '\n\nNext step: open your order page and enter your TradeStation Customer ID to activate your indicator. Never share your TradeStation password.' : '') + '\n\nYour order page (downloads, keys and refund requests):\n' + orderLink(o) +
+  '\n\nYour order page (downloads, subscription dates, keys and refund requests):\n' + orderLink(o) +
   '\n\nFull refund within ' + REFUND_DAYS + ' days of payment. Keep this email.\n\nTrading involves substantial risk of loss. Educational use only, not financial advice.\n';
 
-// ---- TradeStation indicator licences: preserved ONLY for historical orders that already carry o.ts ----
-const needsTsId = o => Boolean(o && o.ts);
-const tsNames = o => o.items.filter(i => (byId(i.id) || {}).tradestation).map(i => i.name).join(', ');
-const TS_LABEL = { awaiting_id: 'Add your Customer ID', pending: 'Waiting for approval', active: 'Active', rejected: 'Needs a correction', revoked: 'Access removed' };
-const tsPublic = o => !needsTsId(o) ? null : (o.ts ? {
-  status: o.ts.status, id: o.ts.id, delivery_email: o.ts.delivery_email || '', note: o.ts.status === 'rejected' ? o.ts.note : '', products: o.items.filter(i => (byId(i.id) || {}).tradestation).map(i => i.id),
-  placed_at: o.paid_at, id_at: o.ts.submitted_at, verified_at: o.ts.status === 'active' ? o.ts.verified_at || o.ts.decided_at : null, sent_at: o.ts.pack_sent_at || null, pack_error: o.ts.pack_error || '', downloaded_at: o.ts.downloaded_at || null
-} : null);
+// ---- Historical TradeStation Customer ID records are preserved silently in DB only (workflow removed) ----
+const needsTsId = () => false;
+const tsPublic = () => null;
 const MAXMAIL = 20 * 1024 * 1024;
 const defaultPackFile = () => {
   const custom = String(process.env.DEFAULT_PACK_FILE || '').trim();
@@ -285,7 +280,7 @@ async function sendPaymentCards(o, s) {
   const u = orderUser(o, s && s.customer_details && s.customer_details.name);
   const dateStr = shortDate();
   const licenseKeys = (o.licenses || []).map(l => ({ name: l.name, key: l.key }));
-  const ordMeta = { id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: needsTsId(o) ? 'Awaiting Customer ID' : 'Confirmed', paymentStatus: 'Successful', needsCustomerId: needsTsId(o), orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder };
+  const ordMeta = { id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: 'Confirmed', paymentStatus: 'Successful', needsCustomerId: false, orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder };
   await twsEmails.sendOrderPlaced(u, ordMeta).catch(() => { });
 }
 
@@ -326,7 +321,7 @@ async function sendPack(o, resend) {
         id: o.id,
         product: orderProductSummary(o),
         deliveryDate: shortDate(),
-        needsCustomerId: needsTsId(o),
+        needsCustomerId: false,
         orderUrl: link,
         attachments: files,
         salt: resend ? String(Date.now()) : '',
@@ -335,8 +330,8 @@ async function sendPack(o, resend) {
       if (!delivered) errMsg = r && r.reason === 'invalid_email' ? 'Invalid customer email.' : 'The email was not delivered.';
     } catch (e) { errMsg = String((e && e.message) || e || 'The email was not delivered.').slice(0, 200); }
   } else {
-    const intro = o.ts ? 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.' : 'Good news: your payment is confirmed and your pack is ready.';
-    const text = intro + '\n\n' + (files.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
+    const intro = 'Good news: your payment is confirmed and your pack is ready.';
+    const text = intro + '\n\n' + (files.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n';
     const rec = await mail(to, 'Your indicator pack is ready', text, undefined, files);
     delivered = !!rec.sent;
     if (!delivered) errMsg = rec.error || 'The email was not delivered.';
@@ -362,7 +357,10 @@ async function markPaid(o, s, stripeEv) {
   const licenses = [];
   for (const it of o.items) for (let i = 0; i < it.quantity; i++) licenses.push({ id: it.id, name: it.name, key: key16() });
   const tsInit = o.ts || null; // Customer ID verification removed for all new paid orders
-  const subInfo = subscriptionMod.buildOrderSubscriptions(o.items, paidAt, o);
+  const allOrders = pg ? await pg.listOrders() : db.orders;
+  const emailLow = String(email || '').trim().toLowerCase();
+  const existingCustomerOrders = allOrders.filter(x => x.id !== o.id && isPaidLike(x) && ((o.userId && x.userId === o.userId) || (emailLow && x.email && x.email.toLowerCase() === emailLow)));
+  const subInfo = subscriptionMod.buildOrderSubscriptions(o.items, paidAt, o, existingCustomerOrders);
 
   if (pg) {
     const res = await pg.markOrderPaidAtomic(o.id, {
@@ -395,7 +393,7 @@ async function markPaid(o, s, stripeEv) {
     if (tsInit) o.ts = tsInit;
     save();
   }
-  const shouldDeliverPackNow = !tsInit && o.items.some(i => (byId(i.id) || {}).tradestation);
+  const shouldDeliverPackNow = o.items.some(i => (byId(i.id) || {}).tradestation);
   if (twsEmails) {
     enqueueOrderMail(o.id, async () => {
       await sendPaymentCards(o, s).catch(() => { });
@@ -678,11 +676,15 @@ app.get('/download/:token/:id', async (req, res, next) => {
     if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
     const p = byIdOrAlias(req.params.id);
     if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
-    if (needsTsId(o) && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
     const orderItem = o.items.find(i => i.id === p.id);
     const itemSubFrom = (orderItem && orderItem.subscriptionFromDate) || o.subscriptionFromDate || null;
     const itemSubTo = (orderItem && orderItem.subscriptionToDate) || o.subscriptionToDate || null;
-    if (itemSubTo && !subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo)) {
+    const subOk = !itemSubTo || subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo);
+    const isQueuedRenewal = !subOk && isPaidLike(o) && itemSubTo && Date.now() < Date.parse(itemSubTo) &&
+      (pg ? await pg.listOrders() : db.orders).some(prev => prev.id !== o.id && isPaidLike(prev) &&
+        ((o.userId && prev.userId === o.userId) || (o.email && prev.email && prev.email.toLowerCase() === o.email.toLowerCase())) &&
+        Array.isArray(prev.items) && prev.items.some(pi => pi.id === p.id && subscriptionMod.isSubscriptionActive(prev.status, pi.subscriptionFromDate || prev.subscriptionFromDate, pi.subscriptionToDate || prev.subscriptionToDate)));
+    if (itemSubTo && !subOk && !isQueuedRenewal) {
       return res.status(403).send('Your subscription for "' + p.name + '" has expired.');
     }
     const markDownloaded = async () => {
@@ -706,7 +708,7 @@ app.get('/download/:token/:id', async (req, res, next) => {
       res.send(row.data);
       await markDownloaded();
     };
-    if (p.tradestation && o.ts) {
+    if (p.tradestation) {
       if (pg) {
         const mineStored = await pg.getStoredFile('dl:order-' + o.id + '.zip');
         if (mineStored) return await sendStored(mineStored, p.id + '.zip');
@@ -732,54 +734,7 @@ app.get('/download/:token/:id', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
-const validTsId = v => /^\d{4,12}$/.test(v);
-app.post('/api/order/customer-id', async (req, res, next) => {
-  try {
-    const b = req.body || {};
-    const o = pg ? syncOrderCache(await pg.getOrderBySession(b.session_id)) : db.orders.find(x => x.session_id === b.session_id);
-    if (!o || !isPaidLike(o) || !needsTsId(o)) return err(res, 404, 'Order not found.');
-    if (limited('tsid:' + o.id, 10)) return err(res, 429, 'Too many tries. Please wait a little and try again.');
-    if (!o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] };
-    if (o.ts.status === 'active' || o.ts.status === 'revoked') return err(res, 400, 'This licence is already set up. Contact support to change it.');
-    const id = String(b.customer_id || '').replace(/[\s-]/g, '');
-    if (!id) return err(res, 400, 'Please enter your TradeStation Customer ID.');
-    if (!validTsId(id)) return err(res, 400, 'A Customer ID is made of numbers only (4 to 12 digits). Please check it and try again.');
-    if (String(b.confirm_id || '').replace(/[\s-]/g, '') !== id) return err(res, 400, 'The two Customer IDs do not match. Please re-type them.');
-    const tsProductIds = products.filter(p => p.tradestation).map(p => p.id);
-    const dup = pg
-      ? await pg.findActiveDuplicateCustomerId(o.id, id, o.items.map(i => i.id).filter(pid => tsProductIds.includes(pid)))
-      : db.orders.find(x => x !== o && x.ts && x.ts.id === id && x.ts.status === 'active' && x.items.some(i => o.items.some(j => j.id === i.id && (byId(i.id) || {}).tradestation)));
-    if (dup) return err(res, 400, 'That Customer ID already has this indicator on another order. Please contact support.');
-    const de = String(b.delivery_email || '').trim().toLowerCase();
-    if (de && !validEmail(de)) return err(res, 400, 'Please enter a valid email address for delivery.');
-    const cleanDe = de && de !== String(o.email || '').toLowerCase() ? de : '';
-    if (o.ts.status === 'pending' && o.ts.id === id && (o.ts.delivery_email || '') === cleanDe) {
-      return res.json({ ok: true, duplicate: true, ts: tsPublic(o) });
-    }
-    if (pg) {
-      const st = await pg.getAppState('settings', {});
-      if (st && typeof st === 'object') db.settings = Object.assign({}, db.settings, st);
-    }
-    const changed = o.ts.id && o.ts.id !== id;
-    o.ts.delivery_email = cleanDe;
-    o.ts.id = id; o.ts.status = 'pending'; o.ts.submitted_at = now(); o.ts.note = ''; tsHist(o, changed ? 'Customer ID corrected' : 'Customer ID submitted');
-    if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: o.ts })); else save();
-    [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, 'New licence request: order #' + o.id, 'Order #' + o.id + ' (' + o.email + ') submitted TradeStation Customer ID ' + id + ' for ' + tsNames(o) + '.\n' + (db.settings.autoVerify ? 'Auto-verify is ON, so it is being verified automatically.\n' : 'Open the dashboard to verify it.\n')).catch(() => { }));
-    const autoApproved = !!(db.settings.autoVerify && o.ts.status === 'pending');
-    if (autoApproved) {
-      o.ts.status = 'active'; o.ts.note = ''; o.ts.verified_at = now(); o.ts.decided_at = o.ts.verified_at; o.ts.verified_by = 'Auto-verify'; o.ts.decided_by = 'Auto-verify'; tsHist(o, 'Verified automatically (Auto-verify is on)');
-      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: o.ts })); else save();
-    }
-    enqueueOrderMail(o.id, async () => {
-      if (twsEmails && o.email) await twsEmails.sendCustomerIdEntered(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, orderUrl: orderLink(o) }).catch(() => { });
-      if (autoApproved) {
-        if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: id, verificationDate: shortDate(), orderUrl: orderLink(o) }).catch(() => { });
-        await sendPack(o).catch(() => { });
-      }
-    });
-    res.json({ ok: true, ts: tsPublic(o) });
-  } catch (e) { next(e); }
-});
+// Customer ID submission workflow removed: subscriptions activate automatically on Stripe payment confirmation.
 
 // ---- reviews: only paying customers can write one, one per order; the owner can hide any review ----
 app.get('/api/reviews', (req, res) => {
@@ -814,7 +769,6 @@ app.post('/api/refund', express.json({ limit: '8mb' }), async (req, res, next) =
     const payDate = String(b.payment_date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate) || isNaN(Date.parse(payDate)) || payDate > new Date().toISOString().slice(0, 10)) return err(res, 400, 'Please enter the date you paid for this order (not in the future).');
     const cid = String(b.customer_id || '').replace(/[\s-]/g, '');
-    if (needsTsId(o) && !validTsId(cid)) return err(res, 400, 'Please enter your TradeStation Customer ID (4 to 12 digits).');
     const delivery = String(b.delivery_email || '').trim().toLowerCase();
     if (delivery && !validEmail(delivery)) return err(res, 400, 'Please enter a valid email address for the refund zip file.');
     let proof = null;
@@ -920,7 +874,7 @@ app.get('/api/my-orders', async (req, res, next) => {
         status: o.status,
         amount: o.amount,
         items: o.items,
-        ts: needsTsId(o) && o.ts ? o.ts.status : null,
+        ts: null,
         subscriptionFromDate: o.subscriptionFromDate || null,
         subscriptionToDate: o.subscriptionToDate || null,
         subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
@@ -1072,7 +1026,7 @@ app.get('/api/auth/orders', async (req, res, next) => {
       status: o.status,
       amount: o.amount,
       items: o.items,
-      ts: needsTsId(o) && o.ts ? o.ts.status : null,
+      ts: null,
       subscriptionFromDate: o.subscriptionFromDate || null,
       subscriptionToDate: o.subscriptionToDate || null,
       subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
@@ -1115,18 +1069,12 @@ const nathan = (req, res, next) => {
   if (limited('ntfail:' + req.ip, 20)) return err(res, 429, 'Too many wrong tries. Please wait an hour.');
   err(res, 401, 'Unauthorized');
 };
-const stageOf = o => {
-  if (o.status === 'refunded') return 'refunded';
-  if (!needsTsId(o)) return 'standard';
-  const L = o.ts || { status: 'awaiting_id' };
-  if (L.status === 'active') return L.downloaded_at ? 'downloaded' : L.pack_sent_at ? 'sent' : 'verified';
-  return L.status;
-};
 const nOrder = o => {
-  const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase()), L = needsTsId(o) ? (o.ts || { status: 'awaiting_id', id: '', history: [] }) : null;
+  const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
   return {
-    id: o.id, placed_at: o.paid_at || o.created_at, email: o.email || '', name: o.customer_name || (u ? u.name || '' : ''), items: o.items.map(i => ({ id: i.id, name: i.name, quantity: i.quantity })), amount: o.amount, order_status: o.status, stage: stageOf(o), indicator: !!L,
-    ts: L ? { status: L.status, id: L.id || '', delivery_email: L.delivery_email || '', submitted_at: L.submitted_at || null, verified_at: L.status === 'active' ? L.verified_at || L.decided_at || null : null, verified_by: L.status === 'active' ? L.verified_by || '' : '', decided_at: L.decided_at || null, decided_by: L.decided_by || '', pack_sent_at: L.pack_sent_at || null, pack_error: L.pack_error || '', downloaded_at: L.downloaded_at || null, note: L.note || '', edits: (L.history || []).filter(h => /corrected/.test(h.what)).length, history: L.history || [] } : null,
+    id: o.id, placed_at: o.paid_at || o.created_at, email: o.email || '', name: o.customer_name || (u ? u.name || '' : ''), items: o.items.map(i => ({ id: i.id, name: i.name, quantity: i.quantity })), amount: o.amount, order_status: o.status,
+    pack_sent_at: (o.ts && o.ts.pack_sent_at) || o.pack_sent_at || null,
+    downloaded_at: (o.ts && o.ts.downloaded_at) || o.downloaded_at || null,
     reviewed: db.reviews.some(r => r.order_id === o.id)
   };
 };
@@ -1134,27 +1082,18 @@ app.get('/api/nathan/data', nathan, async (req, res, next) => {
   try {
     if (pg) await pg.hydrateDb(db);
     const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
-    const count = st => orders.filter(o => o.stage === st && isPaidLike({ status: o.order_status })).length;
-    const customers = new Map();
-    orders.forEach(o => {
-      const k = o.email.toLowerCase(); if (!k) return; const c = customers.get(k) || { email: k, name: '', orders: 0, spent: 0, products: [], last_at: null, customer_ids: [] };
-      c.name = c.name || o.name; c.orders++; if (o.order_status !== 'refunded') c.spent += o.amount; o.items.forEach(i => { if (c.products.indexOf(i.name) < 0) c.products.push(i.name); });
-      if (!c.last_at || o.placed_at > c.last_at) c.last_at = o.placed_at; if (o.ts && o.ts.id && c.customer_ids.indexOf(o.ts.id) < 0) c.customer_ids.push(o.ts.id); customers.set(k, c);
-    });
-    const prods = products.map(p => {
-      const lines = paid.flatMap(o => o.items.filter(i => i.id === p.id).map(i => ({ o, q: i.quantity || 1 })));
-      return { id: p.id, name: p.name, indicator: !!p.tradestation, price: p.price, sold: lines.reduce((n, x) => n + x.q, 0), value: lines.reduce((n, x) => n + x.q * p.price, 0), buyers: new Set(lines.map(x => (x.o.email || '').toLowerCase())).size, last_sold: lines.reduce((m, x) => { const d = x.o.paid_at || x.o.created_at; return !m || d > m ? d : m; }, null) };
-    });
-    const activity = []; list.forEach(o => (o.ts && o.ts.history || []).forEach(h => activity.push({ at: h.at, what: h.what, order: o.id, email: o.email })));
     const rv = db.reviews.filter(r => !r.hidden);
     res.json({
-      settings: { autoVerify: !!db.settings.autoVerify }, actor: req.actor,
+      actor: req.actor,
       summary: {
         orders: paid.length,
-        awaiting_id: count('awaiting_id') + count('rejected'), to_verify: count('pending'), verified: count('verified'), sent: count('sent'), downloaded: count('downloaded'), reviews: rv.length, rating: rv.length ? Math.round(rv.reduce((n, r) => n + r.rating, 0) / rv.length * 10) / 10 : 0
+        sent: orders.filter(o => o.pack_sent_at && isPaidLike({ status: o.order_status })).length,
+        downloaded: orders.filter(o => o.downloaded_at && isPaidLike({ status: o.order_status })).length,
+        reviews: rv.length,
+        rating: rv.length ? Math.round(rv.reduce((n, r) => n + r.rating, 0) / rv.length * 10) / 10 : 0
       },
-      orders, customers: Array.from(customers.values()).sort((a, b) => (b.last_at || '').localeCompare(a.last_at || '')), products: prods, notes: db.notes.slice().reverse(),
-      activity: activity.sort((a, b) => b.at.localeCompare(a.at)).slice(0, 15), reviews: db.reviews.slice().reverse().map(r => ({ id: r.id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: r.created_at }))
+      orders, notes: db.notes.slice().reverse(),
+      reviews: db.reviews.slice().reverse().map(r => ({ id: r.id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: r.created_at }))
     });
   } catch (e) { next(e); }
 });
@@ -1175,13 +1114,7 @@ app.post('/api/nathan/notes', nathan, async (req, res, next) => {
     db.notes.push(noteRec); save(); res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.post('/api/nathan/settings', nathan, async (req, res, next) => {
-  try {
-    db.settings.autoVerify = !!(req.body || {}).autoVerify;
-    if (pg) await pg.putAppState('settings', db.settings); else save();
-    res.json({ ok: true, autoVerify: db.settings.autoVerify });
-  } catch (e) { next(e); }
-});
+
 app.post('/api/nathan/reviews', nathan, async (req, res, next) => {
   try {
     const { id, action } = req.body || {}, r = db.reviews.find(x => x.id === id);
@@ -1191,14 +1124,7 @@ app.post('/api/nathan/reviews', nathan, async (req, res, next) => {
     res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/nathan/verified-ids.csv', nathan, async (req, res, next) => {
-  try {
-    const ordersList = pg ? await pg.listOrders() : db.orders;
-    const q = v => { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
-    const rows = [['customer_id', 'product', 'order', 'email', 'verified_at', 'verified_by']].concat(ordersList.filter(o => o.ts && o.ts.status === 'active' && isPaidLike(o)).map(o => [o.ts.id, tsNames(o), o.id, o.email, o.ts.verified_at || o.ts.decided_at || '', o.ts.verified_by || '']));
-    res.set('Content-Type', 'text/csv; charset=utf-8'); res.set('Content-Disposition', 'attachment; filename="verified-customer-ids.csv"'); res.send(rows.map(r => r.map(q).join(',')).join('\n'));
-  } catch (e) { next(e); }
-});
+// Verified Customer ID CSV export removed alongside Customer ID verification workflow.
 
 // ---- live stream (YouTube / Mux): see live-stream.js ----
 const liveMod = require('./live-stream')(app, {
@@ -1213,7 +1139,7 @@ app.get('/api/admin/orders', admin, async (req, res, next) => {
     const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
     res.json({
       totals: { orders: counted.length, cents: counted.reduce((n, o) => n + o.amount, 0), todayCents: counted.filter(o => (o.paid_at || '').startsWith(today)).reduce((n, o) => n + o.amount, 0) },
-      pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, pendingLicenses: db.orders.filter(o => o.ts && o.ts.status === 'pending' && isPaidLike(o)).length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
+      pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
       orders: db.orders.slice(-300).reverse().map(o => Object.assign({}, o, { items: JSON.stringify(o.items) }))
     });
   } catch (e) { next(e); }
@@ -1337,11 +1263,6 @@ const INV_META = {
   orderPlaced: { title: 'Order Confirmation', when: 'Sent when a checkout order is confirmed', kind: 'Notification' },
   paymentReceived: { title: 'Payment Receipt', when: 'Sent after Stripe confirms payment', kind: 'Notification' },
   paymentFailed: { title: 'Payment Failed Notice', when: 'Sent when a payment attempt fails', kind: 'Reminder' },
-  customerIdEntered: { title: 'Customer ID Submitted', when: 'Sent when TradeStation Customer ID is submitted', kind: 'Notification' },
-  customerIdVerified: { title: 'Customer ID Verified', when: 'Sent when TradeStation Customer ID is approved', kind: 'Notification' },
-  customerIdUnsuccessful: { title: 'Customer ID Action Needed', when: 'Sent when a Customer ID check needs correction', kind: 'Reminder' },
-  customerIdRevoked: { title: 'Customer ID Revoked', when: 'Sent when Admin or Nathan revokes an active Customer ID', kind: 'Notification' },
-  customerIdReactivated: { title: 'Customer ID Reactivated', when: 'Sent when Admin or Nathan reactivates a revoked Customer ID', kind: 'Notification' },
   packSent: { title: 'Product Pack Delivered', when: 'Sent when the indicator ZIP pack is emailed', kind: 'Notification' },
   orderCompleted: { title: 'Download & Review Invitation', when: 'Sent after real product files are downloaded', kind: 'Invitation' },
   refundVerified: { title: 'Refund Request Under Review', when: 'Sent when a refund application is received', kind: 'Notification' },
@@ -1471,122 +1392,7 @@ app.get('/api/admin/refund-proof/:id', admin, async (req, res, next) => {
     res.set('Cache-Control', 'no-store'); res.type('application/pdf'); res.sendFile(full);
   } catch (e) { next(e); }
 });
-const licenseRow = o => {
-  const u = db.users.find(x => (o.userId && x.id === o.userId) || (x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase()));
-  return {
-    id: o.id,
-    customer_name: o.customer_name || (u && u.name) || '',
-    email: o.email,
-    product: tsNames(o),
-    items: o.items,
-    amount: o.amount,
-    payment_intent: o.payment_intent || '',
-    licenses: o.licenses || [],
-    paid_at: o.paid_at,
-    created_at: o.created_at,
-    order_status: o.status,
-    customer_id: o.ts.id,
-    delivery_email: o.ts.delivery_email || o.email,
-    placed_at: o.paid_at,
-    pack_sent_at: o.ts.pack_sent_at || null,
-    pack_error: o.ts.pack_error || '',
-    downloaded_at: o.ts.downloaded_at || null,
-    reviewed: db.reviews.some(r => r.order_id === o.id),
-    status: o.ts.status,
-    submitted_at: o.ts.submitted_at,
-    verified_at: o.ts.status === 'active' ? (o.ts.verified_at || o.ts.decided_at || null) : null,
-    verified_by: o.ts.status === 'active' ? (o.ts.verified_by || '') : '',
-    decided_at: o.ts.decided_at,
-    decided_by: o.ts.decided_by || '',
-    note: o.ts.note,
-    history: o.ts.history || []
-  };
-};
-const listLicenses = async (req, res, next) => {
-  try {
-    if (pg) await pg.hydrateDb(db);
-    res.json(db.orders.filter(o => (o.ts && isPaidLike(o)) || (o.ts && o.status === 'refunded')).reverse().map(licenseRow));
-  } catch (e) { next(e); }
-};
-app.get('/api/admin/licenses', admin, listLicenses);
-app.get('/api/nathan/licenses', (req, res, next) => nathan(req, res, next), listLicenses);
-const licenseHandler = async (req, res, next) => {
-  try {
-    const { id, action, note } = req.body || {};
-    const o = pg ? syncOrderCache(await pg.getOrderById(id)) : db.orders.find(x => x.id === id);
-    if (!o || !o.ts) return err(res, 404, 'Licence not found.');
-    const L = Object.assign({}, o.ts, { history: Array.isArray(o.ts.history) ? o.ts.history.slice() : [] });
-    const n = String(note || '').slice(0, 300), actor = req.actor || 'Admin', by = ' by ' + actor;
-    const appendHist = what => { L.history = L.history.concat({ at: now(), what }).slice(-30); };
-    let allowedFrom = [];
-    if (action === 'approve') {
-      if (L.status === 'active') return err(res, 400, 'This Customer ID is already verified' + (L.verified_by ? ' by ' + L.verified_by : '') + '. Refreshing.');
-      if (L.status !== 'pending' || !isPaidLike(o)) return err(res, 400, 'Only paid orders waiting for approval can be verified.');
-      allowedFrom = ['pending'];
-      L.status = 'active'; L.note = ''; L.verified_at = now(); L.verified_by = actor; L.decided_by = actor; appendHist('Verified' + by);
-    }
-    else if (action === 'reject') {
-      if (L.status !== 'pending') return err(res, 400, 'This request is no longer pending (current status: ' + L.status + '). Refreshing.');
-      allowedFrom = ['pending'];
-      L.status = 'rejected'; L.note = n; L.decided_by = actor; appendHist('Rejected: ' + (n || 'no reason') + by);
-    }
-    else if (action === 'revoke') {
-      if (L.status !== 'active') return err(res, 400, 'Only active licences can be revoked.');
-      allowedFrom = ['active'];
-      L.status = 'revoked'; L.note = n; L.decided_by = actor; appendHist('Revoked' + by);
-    }
-    else if (action === 'reactivate') {
-      if (L.status !== 'revoked') return err(res, 400, 'Only revoked licences can be re-activated.');
-      allowedFrom = ['revoked'];
-      L.status = 'active'; L.note = ''; L.verified_at = L.verified_at || now(); L.verified_by = L.verified_by || actor; L.decided_by = actor; appendHist('Re-activated' + by);
-    }
-    else if (action === 'resend') {
-      if (L.status !== 'active') return err(res, 400, 'Verify the Customer ID first.');
-      L.decided_at = L.decided_at || now();
-      o.ts = L;
-      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { ts: L })); else save();
-      enqueueOrderMail(o.id, () => sendPack(o, true).catch(() => { }));
-      return res.json({ ok: true });
-    }
-    else return err(res, 400, 'Bad action');
-    L.decided_at = now();
-    if (pg) {
-      const tr = await pg.transitionTsStatusAtomic(o.id, allowedFrom, L);
-      if (tr.order) Object.assign(o, syncOrderCache(tr.order));
-      if (!tr.updated) return err(res, 400, 'This licence was updated concurrently. Refreshing.');
-    } else {
-      o.ts = L; save();
-    }
-    const link = orderLink(o);
-    if (action === 'approve') {
-      enqueueOrderMail(o.id, async () => {
-        if (twsEmails && o.email) await twsEmails.sendCustomerIdVerified(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, verificationDate: shortDate(), orderUrl: link }).catch(() => { });
-        await sendPack(o).catch(() => { });
-      });
-    }
-    if (o.email && action === 'reject') {
-      enqueueOrderMail(o.id, () => {
-        if (twsEmails) return twsEmails.sendCustomerIdUnsuccessful(orderUser(o), { id: o.id, product: orderProductSummary(o), note: n, orderUrl: link, decidedAt: L.decided_at }).catch(() => { });
-        return mail(o.email, 'Please check your Customer ID', 'We could not confirm the TradeStation Customer ID on your order.' + (n ? '\n\nNote from us: ' + n : '') + '\n\nPlease open your order page and enter it again: ' + link + '\n').catch(() => { });
-      });
-    }
-    if (o.email && action === 'revoke') {
-      enqueueOrderMail(o.id, () => {
-        if (twsEmails) return twsEmails.sendCustomerIdRevoked(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, revokedDate: shortDate() }).catch(() => { });
-        return mail(o.email, 'Customer ID Access Revoked', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been revoked.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nReason: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
-      });
-    }
-    if (o.email && action === 'reactivate') {
-      enqueueOrderMail(o.id, () => {
-        if (twsEmails) return twsEmails.sendCustomerIdReactivated(orderUser(o), { id: o.id, product: orderProductSummary(o), customerId: L.id, note: n, orderUrl: link, decidedAt: L.decided_at, reactivatedDate: shortDate() }).catch(() => { });
-        return mail(o.email, 'Your TWS Customer ID Access Has Been Reactivated', 'Your TradeStation Customer ID access for Order #' + o.id + ' (' + orderProductSummary(o) + ') has been reactivated and restored.' + (L.id ? '\nCustomer ID: ' + L.id : '') + (n ? '\n\nNote: ' + n : '') + '\n\nView your order: ' + link + '\n').catch(() => { });
-      });
-    }
-    res.json({ ok: true, status: L.status, verified_at: L.verified_at || null, verified_by: L.verified_by || '', decided_at: L.decided_at || null, decided_by: L.decided_by || '' });
-  } catch (e) { next(e); }
-};
-app.post('/api/admin/licenses', admin, licenseHandler);
-app.post('/api/nathan/licenses', (req, res, next) => nathan(req, res, next), licenseHandler);
+// Customer ID verification dashboard API routes removed alongside the Customer ID verification workflow.
 app.get('/api/admin/reviews', admin, (req, res) => res.json(db.reviews.slice().reverse()));
 app.post('/api/admin/reviews', admin, async (req, res, next) => {
   try {
@@ -1863,6 +1669,7 @@ function sendPage(res, file, meta) {
 }
 const page = f => (req, res) => sendPage(res, f);
 for (const r of ['/products', '/shop', '/shop.html']) app.get(r, page('products.html'));
+app.get('/subscriptions', page('subscriptions.html'));
 app.get('/blog', page('blog.html'));
 app.get('/strategies', page('strategies.html'));
 app.get('/strategies/:slug', (req, res) => {
@@ -1887,7 +1694,7 @@ app.get('/blog/:slug', (req, res) => {
 app.get('/robots.txt', (req, res) => res.type('text').send('User-agent: *\nDisallow: /admin.html\nDisallow: /api/\nSitemap: ' + baseUrl(req) + '/sitemap.xml\n'));
 app.get('/sitemap.xml', (req, res) => {
   const b = baseUrl(req);
-  const urls = ['/', '/products', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
+  const urls = ['/', '/products', '/subscriptions.html', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
 require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg });

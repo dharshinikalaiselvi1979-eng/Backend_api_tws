@@ -203,7 +203,7 @@ async function run() {
     const putAttempt = await req(prodSrv.base, '/api/partner/customers/42', { method: 'PUT', headers: { Authorization: 'Bearer ' + prodKey }, body: { status: 'revoked' } });
     const delAttempt = await req(prodSrv.base, '/api/partner/customers/42', { method: 'DELETE', headers: { Authorization: 'Bearer ' + prodKey } });
     const adminAttempt = await req(prodSrv.base, '/api/admin/orders', { headers: { Authorization: 'Bearer ' + prodKey } });
-    const nathanAttempt = await req(prodSrv.base, '/api/nathan/licenses', { headers: { Authorization: 'Bearer ' + prodKey } });
+    const nathanAttempt = await req(prodSrv.base, '/api/nathan/data', { headers: { Authorization: 'Bearer ' + prodKey } });
     ok(postAttempt.s === 405 && putAttempt.s === 405 && delAttempt.s === 405 && adminAttempt.s === 401 && nathanAttempt.s === 401,
       'Write methods blocked (405) and partner key rejected on Admin/Nathan routes (401)');
 

@@ -244,11 +244,25 @@ module.exports = function registerCustomerApi(app, ctx) {
         if (!prev) {
           byKey.set(key, candidate);
         } else {
-          // Prefer active over inactive; otherwise latest expiry or latest orderId
-          const replace =
-            (candidate.isActive && !prev.isActive) ||
-            (candidate.isActive === prev.isActive && (candidate.ActiveTill || 0) >= (prev.ActiveTill || 0));
-          if (replace) byKey.set(key, candidate);
+          const prevToMs = prev.subscription_to_date ? Date.parse(prev.subscription_to_date) : 0;
+          const candFromMs = candidate.subscription_from_date ? Date.parse(candidate.subscription_from_date) : 0;
+          const candToMs = candidate.subscription_to_date ? Date.parse(candidate.subscription_to_date) : 0;
+          const isContiguousRenewal = prev.isActive &&
+            (o.status === 'paid' || o.status === 'refund_requested') &&
+            !Number.isNaN(prevToMs) && !Number.isNaN(candFromMs) && !Number.isNaN(candToMs) &&
+            candFromMs <= prevToMs && candToMs > prevToMs;
+          if (isContiguousRenewal) {
+            prev.subscription_to_date = candidate.subscription_to_date;
+            prev.ActiveTill = candidate.ActiveTill;
+            prev.quantity += candidate.quantity;
+            prev.orderId = candidate.orderId;
+          } else {
+            // Prefer active over inactive; otherwise latest expiry or latest orderId
+            const replace =
+              (candidate.isActive && !prev.isActive) ||
+              (candidate.isActive === prev.isActive && (candidate.ActiveTill || 0) >= (prev.ActiveTill || 0));
+            if (replace) byKey.set(key, candidate);
+          }
         }
       }
     }

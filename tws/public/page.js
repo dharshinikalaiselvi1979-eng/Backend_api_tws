@@ -1,6 +1,5 @@
 (function () {
   var T = window.TWS, h = T.h, $ = function (s) { return document.querySelector(s); };
-  var TSL = { awaiting_id: 'Action needed: add your Customer ID', pending: 'Waiting for approval', active: 'Indicator active', rejected: 'Action needed: check your Customer ID', revoked: 'Access removed' };
   var path = location.pathname, qs = new URLSearchParams(location.search);
   function fill(sel, list, fn) { var g = $(sel); if (!g) return; g.textContent = ''; list.forEach(function (p) { g.appendChild(fn(p)); }); }
   function setDays() { fetch('/api/config').then(function (r) { return r.json(); }).then(function (c) { document.querySelectorAll('.refund-days').forEach(function (e) { e.textContent = c.refundDays; }); }).catch(function () {}); }
@@ -44,7 +43,7 @@
     var items = Array.isArray(o.items) ? o.items : [];
     var rows = items.map(function (it) {
       var iSub = subStatusOf(o, it);
-      var canDl = o.token && iSub.active && !(o.ts && o.ts.status !== 'active');
+      var canDl = o.token && iSub.active;
       var qty = Number(it.quantity || 1);
       var dateNote = (iSub.from && iSub.to)
         ? ('Qty ' + qty + ' (' + qty + (qty === 1 ? ' month' : ' months') + ') · ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
@@ -172,6 +171,115 @@
   }
   if (path === '/' || path === '/index.html') { shopGrid('#productGrid', '#filters', false); fetch('/api/posts').then(function (r) { return r.json(); }).then(function (a) { fill('#posts', a.slice(0, 3), T.postcard); }); }
   if (path === '/products' || path === '/shop' || path === '/shop.html') shopGrid('#grid', '#filters', true);
+
+  // Subscription Plans page (/subscriptions.html)
+  var plansGrid = $('#plansGrid');
+  if (plansGrid) {
+    T.products().then(function (all) {
+      var focusId = qs.get('product') || '';
+      var cat = 'all', q = '', box = $('#plansFilters');
+      var cats = ['all'].concat(all.map(function (p) { return p.category; }).filter(function (c, i, a) { return a.indexOf(c) === i; }));
+      var PRESETS = [1, 2, 3, 6];
+      var selectedQty = {};
+      all.forEach(function (p) { selectedQty[p.id] = 1; });
+
+      function planCard(p) {
+        var qty = selectedQty[p.id] || 1;
+        var unitPrice = Number(p.price || 0);
+        var msg = h('p', { class: 'msg', role: 'alert', style: 'margin:4px 0 0' });
+        var durSummary = h('strong', { text: qty + (qty === 1 ? ' calendar month' : ' calendar months') });
+        var totalEl = h('strong', { text: T.money(unitPrice * qty) });
+        var btnsBox = h('div', { class: 'plan-dur-group', role: 'group', 'aria-label': 'Subscription duration presets' });
+        var customSel = h('select', { class: 'plan-custom-sel', 'aria-label': 'Custom months quantity for ' + p.name }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
+          return h('option', { value: String(n), selected: n === qty ? 'selected' : null, text: n + (n === 1 ? ' month (Qty 1)' : ' months (Qty ' + n + ')') });
+        }));
+
+        function syncQty(nextQ) {
+          qty = Math.min(10, Math.max(1, Number(nextQ) || 1));
+          selectedQty[p.id] = qty;
+          durSummary.textContent = qty + (qty === 1 ? ' calendar month' : ' calendar months');
+          totalEl.textContent = T.money(unitPrice * qty);
+          customSel.value = String(qty);
+          btnsBox.querySelectorAll('.plan-dur-btn').forEach(function (b) {
+            b.classList.toggle('active', Number(b.getAttribute('data-q')) === qty);
+          });
+        }
+
+        PRESETS.forEach(function (n) {
+          btnsBox.appendChild(h('button', {
+            type: 'button',
+            class: 'plan-dur-btn' + (n === qty ? ' active' : ''),
+            'data-q': String(n),
+            text: n + (n === 1 ? ' mo' : ' mos'),
+            onclick: function () { syncQty(n); }
+          }));
+        });
+        customSel.addEventListener('change', function () { syncQty(customSel.value); });
+
+        var subBtn = h('button', {
+          type: 'button',
+          class: 'btn-primary',
+          text: 'Subscribe with Stripe',
+          onclick: function () { T.checkout([{ id: p.id, quantity: qty }], subBtn, msg); }
+        });
+        var cartBtn = h('button', {
+          type: 'button',
+          class: 'btn-glass',
+          onclick: function () { T.add(p.id, qty); }
+        }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add to Cart' }));
+
+        return h('article', { class: 'plan-card' + (focusId && (focusId === p.id || focusId === p.alias) ? ' plan-highlight' : '') },
+          h('div', { class: 'plan-media' },
+            h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, loading: 'lazy' })),
+            p.badge ? h('div', { class: 'card-badges' }, h('span', { class: 'badge-bestseller', text: p.badge })) : null,
+            h('span', { class: 'badge-format', text: p.format })),
+          h('div', { class: 'plan-body' },
+            h('div', { class: 'plan-top' },
+              h('span', { class: 'category-pill ' + p.category, text: p.category }),
+              h('div', { class: 'plan-price-unit' }, T.money(unitPrice), h('span', { text: ' / month' }))),
+            h('h2', { class: 'plan-title' }, h('a', { href: '/p/' + p.id, style: 'color:inherit;text-decoration:none', text: p.name })),
+            h('p', { class: 'plan-desc', text: p.tagline || p.description }),
+            h('div', { class: 'plan-dur-label', text: 'Choose duration (1 qty = 1 month)' }),
+            btnsBox,
+            h('div', { class: 'plan-custom-row' }, h('span', { text: 'Exact duration (1–10 months):' }), customSel),
+            h('div', { class: 'plan-summary' },
+              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Selected duration' }), durSummary),
+              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Total billed once' }), totalEl)),
+            h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg)));
+      }
+
+      function renderPlans() {
+        var filtered = all.filter(function (p) {
+          return (cat === 'all' || p.category.toLowerCase() === cat.toLowerCase()) &&
+            (p.name + ' ' + p.tagline + ' ' + p.category).toLowerCase().indexOf(q) > -1;
+        });
+        plansGrid.textContent = '';
+        filtered.forEach(function (p) { plansGrid.appendChild(planCard(p)); });
+        var emptyEl = $('#plansEmpty'); if (emptyEl) emptyEl.hidden = filtered.length > 0;
+      }
+
+      if (box) {
+        cats.forEach(function (c) {
+          box.appendChild(h('button', {
+            type: 'button',
+            class: 'filter-btn' + (c === cat ? ' active' : ''),
+            text: c === 'all' ? 'All Plans' : c,
+            onclick: function (e) {
+              cat = c;
+              box.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.toggle('active', b === e.currentTarget); });
+              renderPlans();
+            }
+          }));
+        });
+      }
+      var sInp = $('#plansSearch');
+      if (sInp) sInp.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); renderPlans(); });
+      renderPlans();
+    }).catch(function () {
+      plansGrid.textContent = '';
+      plansGrid.appendChild(h('p', { class: 'msg bad', text: 'Could not load subscription plans right now. Please refresh.' }));
+    });
+  }
 
   // product page
   if (path.indexOf('/p/') === 0) T.products().then(function (all) {
@@ -332,142 +440,7 @@
     box.appendChild(h('p', { class: 'note', text: 'Educational use only. Not financial advice. Trading involves substantial risk of loss.' }));
   });
 
-  // TradeStation Customer ID step (only for indicator products)
-  var tsT = null, tsN = 0;
-  function fdate(d) { return d ? new Date(d).toLocaleString(undefined, { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' }) : ''; }
-  var tsPanel = function (o, sid, refresh) {
-    var L = o.ts, st = L.status, editing = false, wrap = h('div', { class: 'tsbox' }), uid = 'ts' + (++tsN);
-    // progress tracker: Order placed > Customer ID entered > Verified > Pack sent > Downloaded > Review
-    var tracker = function () {
-      var rows = [
-        ['Order placed', L.placed_at || o.paid_at || true],
-        ['Customer ID entered', (st === 'pending' || st === 'active') ? (L.id_at || true) : (L.id_at && st !== 'awaiting_id' && st !== 'rejected' ? L.id_at : null)],
-        ['Verified', (st === 'active') ? (L.verified_at || true) : (L.verified_at || null)],
-        ['Pack sent to your email', L.sent_at],
-        ['Downloaded', L.downloaded_at],
-        ['Review (optional)', o.reviewed ? 'done' : null]
-      ];
-      var first = -1;
-      rows.forEach(function (r, i) { if (!r[1] && first < 0) first = i; });
-      return h('ol', { class: 'steps', 'aria-label': 'Order progress' }, rows.map(function (r, i) {
-        var done = !!r[1], now = (i === first && !o.reviewed), extra = null;
-        if (i === 5) extra = o.reviewed ? h('span', { class: 'when', text: 'Thank you!' }) : h('a', { class: 'link', href: '/reviews.html?session_id=' + encodeURIComponent(sid), text: 'Write a review' });
-        else if (done && typeof r[1] !== 'boolean') extra = h('span', { class: 'when', text: fdate(r[1]) });
-        else if (i === 3 && L.verified_at && L.pack_error) extra = h('span', { class: 'when warn', text: 'We will send it shortly' });
-        return h('li', { class: done ? 'done' : now ? 'now' : '', 'aria-current': now ? 'step' : null },
-          h('span', { class: 'dot', text: done ? '✓' : String(i + 1) }),
-          h('span', { class: 'lbl', text: r[0] }), extra);
-      }));
-    };
-
-    // Plain-language status messages under tracker (Task 3b) and ONE primary button (Task 3a)
-    var statusBox = function () {
-      var title = '', desc = '', btnText = '', btnAction = null, btnHref = null;
-      if (st === 'awaiting_id' || st === 'rejected') {
-        title = st === 'rejected' ? 'Customer ID needs correction' : 'Waiting for Customer ID';
-        desc = st === 'rejected' ? (L.note || 'We could not confirm that number. Please check it and send it again.') : 'Enter your TradeStation Customer ID so we can verify and lock the indicator to your account.';
-        btnText = 'Enter your Customer ID';
-        btnAction = function () {
-          var inp = document.getElementById(uid + 'a');
-          if (inp) { inp.scrollIntoView({ behavior: 'smooth', block: 'center' }); inp.focus(); }
-        };
-      } else if (st === 'pending') {
-        title = 'Waiting for verification (usually within one business day)';
-        desc = 'Customer ID ' + (L.id || '') + ' submitted. We verify your account number and prepare your custom indicator pack.';
-        btnText = 'Check status';
-        btnAction = function () { refresh(); };
-      } else if (st === 'active') {
-        if (!L.downloaded_at) {
-          title = 'Verified and pack sent';
-          desc = L.sent_at ? 'Your indicator pack was emailed to ' + (L.delivery_email || o.email) + '. You can also download it right now.' : 'Licensed to TradeStation Customer ID ' + L.id + '. Download your files below.';
-          btnText = 'Download indicator pack';
-          var dlItem = o.items && o.items[0];
-          btnHref = dlItem ? '/download/' + o.token + '/' + dlItem.id : '#';
-        } else {
-          title = 'Done';
-          desc = 'Your indicator is verified, downloaded, and ready on TradeStation (Customer ID ' + L.id + ').';
-          btnText = o.reviewed ? 'Browse products' : 'Write a review';
-          btnHref = o.reviewed ? '/products' : '/reviews.html?session_id=' + encodeURIComponent(sid);
-        }
-      } else if (st === 'revoked') {
-        title = 'Access removed';
-        desc = 'Your access to this indicator was removed. Contact support if you think this is a mistake.';
-        btnText = 'Contact support';
-        btnHref = '/contact.html';
-      }
-
-      var b = btnHref ? h('a', { class: 'btn-primary btn-sm tracker-action-btn', href: btnHref, text: btnText })
-                      : h('button', { class: 'btn-primary btn-sm tracker-action-btn', type: 'button', text: btnText, onclick: btnAction });
-
-      return h('div', { class: 'tracker-status-box' },
-        h('div', { class: 'tracker-status-title' }, h('span', { class: 'dot' }), h('span', { text: title })),
-        h('p', { class: 'tracker-status-desc', text: desc }),
-        b
-      );
-    };
-
-    var draw2 = function () {
-      wrap.textContent = ''; clearTimeout(tsT);
-      if (st === 'revoked') {
-        wrap.appendChild(h('h3', { text: 'Access removed' }));
-        wrap.appendChild(tracker());
-        wrap.appendChild(statusBox());
-        return;
-      }
-      if (st === 'active') {
-        wrap.appendChild(h('h3', { text: 'Verified. Your indicator is ready' }));
-        wrap.appendChild(tracker());
-        wrap.appendChild(statusBox());
-        if (!L.sent_at || !L.downloaded_at) tsT = setTimeout(refresh, 20000);
-        return;
-      }
-      if (st === 'pending' && !editing) {
-        wrap.appendChild(h('h3', { text: 'Thanks! We are checking your Customer ID' }));
-        wrap.appendChild(tracker());
-        wrap.appendChild(statusBox());
-        wrap.appendChild(h('button', { class: 'btn-sm ghost', style: 'cursor:pointer;margin-top:10px', text: 'Wrong number? Edit it', onclick: function () { editing = true; draw2(); } }));
-        tsT = setTimeout(refresh, 15000); return;
-      }
-      wrap.appendChild(h('h3', { text: st === 'rejected' ? 'Please check your Customer ID' : 'Last step: add your TradeStation Customer ID' }));
-      wrap.appendChild(tracker());
-      wrap.appendChild(statusBox());
-      var a = h('input', { id: uid + 'a', class: 'form-input', inputmode: 'numeric', autocomplete: 'off', maxlength: 14, value: L.id || '', 'aria-describedby': uid + 'h' });
-      var b = h('input', { id: uid + 'b', class: 'form-input', inputmode: 'numeric', autocomplete: 'off', maxlength: 14, value: L.id || '' });
-      var em = h('input', { id: uid + 'e', class: 'form-input', type: 'email', autocomplete: 'email', maxlength: 200, value: L.delivery_email || o.email || '' });
-      var m = h('p', { class: 'msg', role: 'alert' }), go = h('button', { class: 'btn-primary', type: 'submit', style: 'border:0;cursor:pointer', text: st === 'pending' ? 'Save the new ID' : 'Send my Customer ID' });
-      var f = h('form', { class: 'idform', novalidate: 'novalidate', onsubmit: function (e) {
-        e.preventDefault(); var v = a.value.replace(/[\s-]/g, ''), v2 = b.value.replace(/[\s-]/g, ''), mail = em.value.trim();
-        if (!v) return status(m, 'Please enter your TradeStation Customer ID.', false);
-        if (!/^\d{4,12}$/.test(v)) return status(m, 'A Customer ID is made of numbers only (4 to 12 digits).', false);
-        if (v !== v2) return status(m, 'The two numbers do not match. Please re-type them.', false);
-        if (mail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(mail)) return status(m, 'Please check the email address for your files.', false);
-
-        // Disabled button and inputs while submitting (Task 3d)
-        go.disabled = true; go.textContent = 'Submitting Customer ID…';
-        a.disabled = true; b.disabled = true; em.disabled = true;
-        m.textContent = ''; m.className = 'msg';
-
-        T.post('/api/order/customer-id', { session_id: sid, customer_id: v, confirm_id: v2, delivery_email: mail }).then(function () { refresh(); })
-          .catch(function (er) {
-            status(m, er.message || 'We could not submit your Customer ID. Please check the details and try again.', false);
-            go.disabled = false; go.textContent = st === 'pending' ? 'Save the new ID' : 'Send my Customer ID';
-            a.disabled = false; b.disabled = false; em.disabled = false;
-          });
-      } },
-        h('label', { for: uid + 'a', text: 'TradeStation Customer ID' }), a,
-        h('p', { id: uid + 'h', class: 'note', style: 'margin:6px 0 14px', text: 'Numbers only, for example 123456.' }),
-        h('label', { for: uid + 'b', text: 'Type it again to confirm' }), b,
-        h('label', { for: uid + 'e', style: 'margin-top:14px', text: 'Send my files to this email' }), em,
-        h('p', { class: 'note', style: 'margin:6px 0 0', text: 'We email your indicator pack (zip file) here once it is verified.' }),
-        h('p', { class: 'safe', text: '🔒 Never enter your TradeStation password. We only need the Customer ID number.' }),
-        h('details', { class: 'tsfaq' }, h('summary', { text: 'Where do I find my Customer ID?' }), h('p', { class: 'note', text: 'It is shown in your TradeStation account details and on your account statements. Not sure? Contact TradeStation support, or reply to your receipt email and we will help.' })),
-        h('div', { style: 'margin-top:16px;display:flex;gap:10px;align-items:center;flex-wrap:wrap' }, go, editing ? h('button', { type: 'button', class: 'btn-sm ghost', style: 'cursor:pointer', text: 'Cancel', onclick: function () { editing = false; draw2(); } }) : null), m);
-      wrap.appendChild(f);
-    };
-    draw2(); return wrap;
-  };
-
-  // activate page: subscription details for new orders + historical Customer ID support when present
+  // Subscriptions & activation page: lists paid orders with subscription dates and instant downloads
   var act = $('#activate');
   if (act) {
     var sids = [], add = function (s) { if (s && sids.indexOf(s) < 0) sids.push(s); };
@@ -475,28 +448,27 @@
     var load = function () {
       Promise.all(sids.map(function (s) {
         return fetch('/api/order?session_id=' + encodeURIComponent(s)).then(function (r) { return r.ok ? r.json() : null; }).then(function (o) {
-          return o && (o.ts || o.status === 'paid' || o.status === 'refund_requested' || o.status === 'refunded') ? { o: o, s: s } : null;
+          return o && (o.status === 'paid' || o.status === 'refund_requested' || o.status === 'refunded') ? { o: o, s: s } : null;
         }).catch(function () { return null; });
       })).then(function (list) {
         list = list.filter(Boolean); act.textContent = '';
         list.sort(function (a, b) {
-          var na = a.o.ts && (a.o.ts.status === 'awaiting_id' || a.o.ts.status === 'rejected') ? 0 : 1;
-          var nb = b.o.ts && (b.o.ts.status === 'awaiting_id' || b.o.ts.status === 'rejected') ? 0 : 1;
-          return na - nb || String(b.o.placed_at || '').localeCompare(String(a.o.placed_at || ''));
+          return String(b.o.placed_at || '').localeCompare(String(a.o.placed_at || ''));
         });
         if (!list.length) {
           act.appendChild(h('div', { class: 'panel empty-state' },
-            h('h3', { text: 'No subscription or indicator orders found' }),
-            h('p', { class: 'empty-desc', text: 'We could not find any paid orders on this device. Open the link from your receipt email, sign in on your dashboard, or use Find my orders.' }),
-            h('a', { class: 'btn-primary btn-sm', href: '/find-orders.html', text: 'Find my orders' })));
+            h('h3', { text: 'No subscription orders found' }),
+            h('p', { class: 'empty-desc', text: 'We could not find any paid orders on this device. Choose a subscription plan, sign in on your dashboard, or use Find my orders.' }),
+            h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' },
+              h('a', { class: 'btn-primary btn-sm', href: '/subscriptions.html', text: 'Browse Subscription Plans' }),
+              h('a', { class: 'btn-sm ghost', href: '/find-orders.html', text: 'Find my orders' }))));
           return;
         }
         list.forEach(function (x) {
           var card = h('div', { class: 'panel', style: 'margin-bottom:18px' },
             h('strong', { text: x.o.items.map(function (i) { return i.name + (i.quantity > 1 ? ' × ' + i.quantity : ''); }).join(', ') }),
             h('div', { class: 'note', text: 'Order paid with ' + (x.o.email || 'your account') + (x.o.placed_at ? ' · ' + fmtSubDate(x.o.placed_at) : '') }));
-          if (x.o.ts) card.appendChild(tsPanel(x.o, x.s, load));
-          else card.appendChild(subPanel(x.o, x.s, { showOrderLink: true }));
+          card.appendChild(subPanel(x.o, x.s, { showOrderLink: true }));
           act.appendChild(card);
         });
       });
@@ -533,19 +505,16 @@
       dash.appendChild(tabBar); dash.appendChild(ordersPane); dash.appendChild(subPane); dash.appendChild(refundsPane);
       var first = user ? String(user.name || user.email).split(' ')[0] : '';
       var t = document.getElementById('dashTitle'); if (t) t.textContent = user ? 'Welcome back, ' + first : 'Your dashboard';
-      list.sort(function (a, b) { var n = function (x) { return x.o.ts && (x.o.ts.status === 'awaiting_id' || x.o.ts.status === 'rejected') ? 0 : 1; }; return n(a) - n(b) || String(b.o.placed_at).localeCompare(String(a.o.placed_at)); });
+      list.sort(function (a, b) { return String(b.o.placed_at).localeCompare(String(a.o.placed_at)); });
       showSubscriptions(list); showRefunds(list); setTab();
       var active = list.filter(function (x) { return x.o.status !== 'refunded'; });
-      var need = active.filter(function (x) { return x.o.ts && (x.o.ts.status === 'awaiting_id' || x.o.ts.status === 'rejected'); }).length;
-      var wait = active.filter(function (x) { return x.o.ts && x.o.ts.status === 'pending'; }).length;
-      var subActive = active.filter(function (x) { var s = subStatusOf(x.o); return s.active && (!x.o.ts || x.o.ts.status === 'active'); }).length;
+      var subActive = active.filter(function (x) { return subStatusOf(x.o).active; }).length;
       var subExpired = active.filter(function (x) { return subStatusOf(x.o).status === 'expired'; }).length;
       if (!user && gEnabled) ordersPane.appendChild(h('div', { class: 'panel dash-guest' }, h('div', {}, h('h3', { text: 'You are browsing as a guest' }), h('p', { class: 'note', text: 'Sign in with Google to see all your orders on any device. Without signing in, we can only show orders from this browser.' })),
         h('button', { class: 'btn-primary', type: 'button', style: 'border:0;cursor:pointer', text: 'Continue with Google', onclick: function () { if (window.twsOpenLogin) window.twsOpenLogin(); } })));
-      var statItems = [['Orders', String(active.length), ''], ['Active subscriptions', String(subActive), subActive ? '' : ''], ['Expired', String(subExpired), subExpired ? 'hot' : '']];
-      if (need > 0 || wait > 0) statItems.push(['Legacy Customer ID needed', String(need + wait), need ? 'hot' : '']);
+      var statItems = [['Orders', String(active.length), ''], ['Active subscriptions', String(subActive), ''], ['Expired', String(subExpired), subExpired ? 'hot' : '']];
       ordersPane.appendChild(h('div', { class: 'dash-stats' }, statItems.map(function (s) { return h('div', { class: 'dash-stat ' + s[2] }, h('div', { class: 'k', text: s[0] }), h('div', { class: 'v', text: s[1] })); })));
-      ordersPane.appendChild(h('div', { class: 'dash-actions' }, [['/products', 'Browse products', 'Find your next indicator or guide'], ['/activate.html', 'Subscriptions & access', 'View subscription dates and downloads'], ['/reviews.html', 'Reviews', 'Rate your purchase or read others'], ['/contact.html', 'Get help', 'Questions about an order']].map(function (a) { return h('a', { class: 'dash-act', href: a[0] }, h('strong', { text: a[1] }), h('span', { text: a[2] })); })));
+      ordersPane.appendChild(h('div', { class: 'dash-actions' }, [['/subscriptions.html', 'Subscription Plans', 'Choose 1 to 10+ calendar months'], ['/products', 'Browse products', 'Explore all indicators and guides'], ['/reviews.html', 'Reviews', 'Rate your purchase or read others'], ['/contact.html', 'Get help', 'Questions about an order']].map(function (a) { return h('a', { class: 'dash-act', href: a[0] }, h('strong', { text: a[1] }), h('span', { text: a[2] })); })));
       if (user) ordersPane.appendChild(passwordCard(user));
       ordersPane.appendChild(h('h2', { class: 'dash-h', text: 'Your orders' }));
       if (!list.length) {
@@ -556,13 +525,12 @@
         return;
       }
       list.forEach(function (x) {
-        var o = x.o, ind = !!o.ts, sInfo = subStatusOf(o);
-        var st = o.status === 'refunded' ? 'Refunded' : o.status === 'refund_requested' ? 'Refund requested' : ind ? ({ awaiting_id: 'Add your Customer ID', pending: 'Waiting for approval', active: 'Active', rejected: 'Needs a correction', revoked: 'Access removed' }[o.ts.status] || 'Paid') : sInfo.label;
-        var chipCls = 'dash-chip' + (o.status === 'refunded' ? ' bad' : ind ? ((o.ts.status === 'awaiting_id' || o.ts.status === 'rejected') ? ' hot' : o.ts.status === 'active' ? ' ok' : '') : (sInfo.chipClass ? ' ' + sInfo.chipClass : ''));
+        var o = x.o, sInfo = subStatusOf(o);
+        var st = o.status === 'refunded' ? 'Refunded' : o.status === 'refund_requested' ? 'Refund requested' : sInfo.label;
+        var chipCls = 'dash-chip' + (o.status === 'refunded' ? ' bad' : (sInfo.chipClass ? ' ' + sInfo.chipClass : ''));
         var card = h('div', { class: 'panel dash-order' }, h('div', { class: 'dash-oh' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + (i.quantity > 1 ? ' ×' + i.quantity : ''); }).join(', ') }), h('div', { class: 'note', text: (o.placed_at ? new Date(o.placed_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' : '') + T.cents(o.amount) })),
           h('div', { class: 'dash-or' }, h('span', { class: chipCls, text: st }), h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(x.s), text: 'Open order' }))));
-        if (ind && o.status !== 'refunded') card.appendChild(tsPanel(o, x.s, loadDash));
-        else card.appendChild(subPanel(o, x.s, { showOrderLink: false }));
+        card.appendChild(subPanel(o, x.s, { showOrderLink: false }));
         ordersPane.appendChild(card);
       });
     };
@@ -630,11 +598,10 @@
       entries.forEach(function (e) {
         var o = e.o, it = e.it, qty = Number(it.quantity || 1);
         var iSub = subStatusOf(o, it);
-        var legacyLocked = !!(o.ts && o.ts.products && o.ts.products.indexOf(it.id) > -1 && o.ts.status !== 'active');
-        var statusLabel = legacyLocked ? ({ awaiting_id: 'Legacy Customer ID needed', pending: 'Pending verification', rejected: 'Customer ID needs correction', revoked: 'Access removed' }[o.ts.status] || iSub.label) : iSub.label;
-        var chipCls = 'dash-chip ' + (legacyLocked ? 'hot' : iSub.chipClass);
-        var canDl = o.token && iSub.active && !legacyLocked;
-        var durText = (iSub.from && iSub.to) ? ('Qty ' + qty + ' · ' + qty + (qty === 1 ? ' calendar month' : ' calendar months')) : ('Qty ' + qty + ' (Legacy order)');
+        var statusLabel = iSub.label;
+        var chipCls = 'dash-chip ' + iSub.chipClass;
+        var canDl = o.token && iSub.active;
+        var durText = (iSub.from && iSub.to) ? ('Qty ' + qty + ' · ' + qty + (qty === 1 ? ' calendar month' : ' calendar months')) : ('Qty ' + qty + ' (Order #' + o.id + ')');
         var card = h('div', { class: 'panel dash-order', style: 'margin-top:14px' },
           h('div', { class: 'dash-oh' },
             h('div', {},
@@ -643,6 +610,7 @@
             h('div', { class: 'dash-or' },
               h('span', { class: chipCls, text: statusLabel }),
               canDl ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' }) : null,
+              h('a', { class: 'btn-sm ghost', href: '/subscriptions.html?product=' + encodeURIComponent(it.id), text: iSub.active ? 'Extend' : 'Renew' }),
               h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(e.s), text: 'Open order' }))),
           h('div', { class: 'sub-grid' },
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Duration' }), h('div', { class: 'v', text: durText })),
@@ -652,12 +620,11 @@
         pane.appendChild(card);
       });
     };
-    // ---- Refunds tab: customers apply here (reason, Customer ID only for legacy orders, zip email, date paid, PDF proof) ----
+    // ---- Refunds tab: customers apply here (reason, zip email, date paid, PDF proof) ----
     var showRefunds = function (list) {
       var pane = $('#dashRefunds'); if (!pane) return; pane.textContent = '';
-      var hasLegacyTs = list.some(function (x) { return !!x.o.ts; });
       pane.appendChild(h('h2', { class: 'dash-h', text: 'Refunds' }));
-      pane.appendChild(h('p', { class: 'note', text: hasLegacyTs ? 'Ask for a full refund within the refund window. Tell us why, include your TradeStation Customer ID for legacy indicator orders, and attach proof of payment (PDF) if you have it. We will email you each step.' : 'Ask for a full refund within the refund window. Tell us why and attach proof of payment (PDF) if you have it. We will email you each step.' }));
+      pane.appendChild(h('p', { class: 'note', text: 'Ask for a full refund within the refund window. Tell us why and attach proof of payment (PDF) if you have it. We will email you each step.' }));
       if (!list.length) { pane.appendChild(h('div', { class: 'panel empty-state' }, h('p', { class: 'empty-desc', text: 'You do not have any orders yet, so there is nothing to refund.' }))); return; }
       list.forEach(function (x) { pane.appendChild(refundCard(x)); });
     };
@@ -673,9 +640,8 @@
       return card;
     };
     var refundForm = function (x) {
-      var o = x.o, ind = !!o.ts, msg = h('p', { class: 'msg', role: 'status' });
+      var msg = h('p', { class: 'msg', role: 'status' });
       var reason = h('textarea', { class: 'form-input', rows: 3, maxlength: 500, required: 'true', 'aria-label': 'Reason for refund' });
-      var cid = h('input', { class: 'form-input', inputmode: 'numeric', maxlength: 14, placeholder: 'Your TradeStation Customer ID', 'aria-label': 'TradeStation Customer ID', value: ind && o.ts.id ? o.ts.id : '' });
       var zip = h('input', { class: 'form-input', type: 'email', maxlength: 200, placeholder: 'Leave blank to use your order email', 'aria-label': 'Email to send the refund zip file to' });
       var paid = h('input', { class: 'form-input', type: 'date', max: new Date().toISOString().slice(0, 10), required: 'true', 'aria-label': 'Date you paid' });
       var pdf = h('input', { type: 'file', accept: 'application/pdf,.pdf', 'aria-label': 'PDF proof of payment (optional)' });
@@ -683,19 +649,18 @@
       var field = function (labelText, el, hint) {
         return h('label', { style: 'display:block;margin-top:12px' }, h('span', { style: 'display:block;font-weight:600;margin-bottom:4px', text: labelText }), el, hint ? h('span', { class: 'note', style: 'display:block;margin-top:4px', text: hint }) : null);
       };
-      var fields = [field('Why do you want a refund?', reason), ind ? field('TradeStation Customer ID', cid, 'Required for indicator orders. Numbers only.') : null,
+      var fields = [field('Why do you want a refund?', reason),
         field('Email to send the refund zip file to', zip, 'Optional. We also email your order address.'), field('Date you paid', paid, 'The date on your bank or card statement.'),
         field('Proof of payment (PDF, optional)', pdf, 'Up to 5 MB. A receipt or bank statement helps us verify quickly.')].filter(Boolean);
       btn.addEventListener('click', function () {
         var r = reason.value.trim(), f = pdf.files && pdf.files[0];
         if (!r) return status(msg, 'Please tell us why you want a refund.', false);
         if (!paid.value) return status(msg, 'Please enter the date you paid.', false);
-        if (ind && !cid.value.trim()) return status(msg, 'Please enter your TradeStation Customer ID.', false);
         if (f && f.size > 5 * 1024 * 1024) return status(msg, 'The PDF is larger than 5 MB. Please choose a smaller file.', false);
         if (f && !(f.type === 'application/pdf' || /\.pdf$/i.test(f.name))) return status(msg, 'Please upload a PDF file.', false);
         btn.disabled = true; status(msg, 'Sending your request…', true);
         var send = function (proof) {
-          T.post('/api/refund', { session_id: x.s, reason: r, customer_id: cid.value, delivery_email: zip.value.trim(), payment_date: paid.value, proof_pdf: proof || '', proof_name: f ? f.name : '' })
+          T.post('/api/refund', { session_id: x.s, reason: r, delivery_email: zip.value.trim(), payment_date: paid.value, proof_pdf: proof || '', proof_name: f ? f.name : '' })
             .then(function () { status(msg, 'Your refund request was received. We have emailed you a confirmation.', true); return loadDash(); })
             .catch(function (er) { status(msg, er.message, false); btn.disabled = false; });
         };
@@ -789,25 +754,6 @@
     };
     var draw = function (o) {
       box.textContent = '';
-      if (o.ts && (o.ts.status === 'awaiting_id' || o.ts.status === 'rejected')) {
-        box.appendChild(h('div', { class: 'panel' },
-          h('h3', { text: 'One more step' }),
-          h('p', { text: 'Enter your TradeStation Customer ID to get your indicator.' }),
-          h('button', {
-            type: 'button',
-            class: 'btn-primary',
-            text: 'Enter my Customer ID',
-            onclick: function () {
-              var form = document.querySelector('.idform');
-              if (form) {
-                form.scrollIntoView({ behavior: 'smooth' });
-                var inp = form.querySelector('input');
-                if (inp) inp.focus();
-              }
-            }
-          })
-        ));
-      }
       box.appendChild(h('p', {}, 'Status: ', h('span', { class: 'status ' + o.status, text: o.status.replace('_', ' ') })));
       if (o.status === 'pending') return box.appendChild(h('p', { text: 'Payment is still being confirmed. Reload this page in a minute.' }));
       if (o.status === 'expired') return box.appendChild(h('p', { text: 'This checkout expired and no payment was taken.' }));
@@ -832,13 +778,10 @@
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription start' }), h('div', { class: 'v', text: fmtSubDate(o.subscriptionFromDate) })),
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription end' }), h('div', { class: 'v', text: fmtSubDate(o.subscriptionToDate) })))));
       }
-      if (o.ts) box.appendChild(tsPanel(o, sid, poll));
       o.items.forEach(function (it) {
         var iSub = subStatusOf(o, it);
-        var locked = (o.ts && o.ts.products.indexOf(it.id) > -1 && o.ts.status !== 'active') || !iSub.active;
-        var lockText = (o.ts && o.ts.products.indexOf(it.id) > -1 && o.ts.status !== 'active')
-          ? (o.ts.status === 'pending' ? 'Ready after approval' : 'Ready after Customer ID')
-          : (iSub.status === 'expired' ? 'Subscription expired' : iSub.status === 'refunded' ? 'Refunded' : 'Unavailable');
+        var locked = !iSub.active;
+        var lockText = iSub.status === 'expired' ? 'Subscription expired' : iSub.status === 'refunded' ? 'Refunded' : 'Unavailable';
         box.appendChild(h('div', { class: 'citem' }, h('div', {}, h('strong', { text: it.name + ' × ' + it.quantity }),
           (iSub.from && iSub.to) ? h('div', { class: 'note', style: 'margin-top:4px', text: 'Subscription: ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' (' + iSub.label + ')' }) : null,
           o.licenses.filter(function (l) { return l.id === it.id; }).map(function (l) { return h('div', { style: 'margin-top:6px' }, 'Licence key: ', h('span', { class: 'key', text: l.key })); })),
@@ -847,7 +790,7 @@
       if (o.status === 'refund_requested') box.appendChild(h('p', { style: 'margin-top:16px', text: 'Your refund request was received. We will review it soon.' }));
       else if (o.refundable) {
         box.appendChild(h('h3', { style: 'margin-top:22px', text: 'Request a refund' }));
-        box.appendChild(h('p', { class: 'note', style: 'margin-bottom:8px', text: o.ts ? ('Full refund until ' + new Date(o.refundUntil).toLocaleDateString() + '. Apply in your dashboard with your reason, Customer ID and proof of payment.') : ('Full refund until ' + new Date(o.refundUntil).toLocaleDateString() + '. Apply in your dashboard with your reason and proof of payment.') }));
+        box.appendChild(h('p', { class: 'note', style: 'margin-bottom:8px', text: 'Full refund until ' + new Date(o.refundUntil).toLocaleDateString() + '. Apply in your dashboard with your reason and proof of payment.' }));
         box.appendChild(h('p', { style: 'margin-top:10px' }, h('a', { class: 'btn-sm ghost', href: '/dashboard.html#refunds', text: 'Apply for a refund' })));
       } else box.appendChild(h('p', { class: 'note', style: 'margin-top:16px', text: 'The refund window for this order has ended.' }));
       T.products().then(function (all) {
@@ -876,7 +819,7 @@
         fetch('/api/auth/orders').then(function (r) { return r.json(); }).then(function (os) {
           list.textContent = ''; if (!os.length) list.appendChild(h('p', { class: 'note', text: 'No orders yet. Orders you pay for with this Google email appear here.' }));
           os.forEach(function (o) {
-            var tail = o.ts ? (' · ' + TSL[o.ts]) : (o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '');
+            var tail = o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '';
             list.appendChild(h('div', { class: 'citem' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }), h('div', { class: 'note', text: new Date(o.created_at).toLocaleDateString() + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') + tail })), h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' })));
           });
         });
@@ -897,7 +840,7 @@
     ));
     try { localStorage.setItem('tws_orders', JSON.stringify(x.d.filter(function (o) { return o.status !== 'refunded'; }).map(function (o) { return o.session_id; }).slice(0, 5))); } catch (e) {}
     x.d.forEach(function (o) {
-      var tail = o.ts ? (' · ' + TSL[o.ts]) : (o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '');
+      var tail = o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '';
       mo.appendChild(h('div', { class: 'citem' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }),
       h('div', { class: 'note', text: new Date(o.created_at).toLocaleDateString() + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') + tail })), h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' })));
     });

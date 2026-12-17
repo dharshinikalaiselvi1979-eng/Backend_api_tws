@@ -237,7 +237,7 @@
   var store = [], applied = null, productsP = null;
   function products() { return productsP || (productsP = fetch('/api/products').then(function (r) { return r.json(); }).then(function (a) { store = a; return a; })); }
   function saveCart() { setLS('tws_cart', JSON.stringify(cart)); applied = null; render(); }
-  function add(id) { cart[id] = Math.min(10, (cart[id] || 0) + 1); saveCart(); openCart(); }
+  function add(id, qty) { var n = Number(qty); var step = (Number.isInteger(n) && n >= 1) ? Math.min(10, n) : 1; cart[id] = Math.min(10, (cart[id] || 0) + step); saveCart(); openCart(); }
   function setQty(id, q) { if (q < 1) delete cart[id]; else cart[id] = Math.min(10, q); saveCart(); }
   function items() { return Object.keys(cart).map(function (id) { return { id: id, quantity: cart[id] }; }); }
   function post(url, body, token) {
@@ -280,7 +280,7 @@
 
   function build() {
     var path = location.pathname;
-    var nav = [['/', 'Home'], ['/dashboard.html', 'Dashboard'], ['/products', 'Products'], ['/live.html', 'Live'], ['/blog', 'Blog'], ['/activate.html', 'Subscriptions'], ['/reviews.html', 'Reviews'], ['/contact.html', 'Contact']];
+    var nav = [['/', 'Home'], ['/dashboard.html', 'Dashboard'], ['/subscriptions.html', 'Plans'], ['/products', 'Products'], ['/live.html', 'Live'], ['/blog', 'Blog'], ['/activate.html', 'Subscriptions'], ['/reviews.html', 'Reviews'], ['/contact.html', 'Contact']];
     var sw = h('div', { class: 'theme-switcher', role: 'group', 'aria-label': 'Day or night theme' }, [['simple', 'Day', ICON.sun], ['fancy', 'Night', ICON.moon]].map(function (t) {
       return h('button', { class: 'theme-btn ico' + (t[0] === root.dataset.theme ? ' active' : ''), 'data-theme': t[0], 'aria-label': t[1] + ' theme', 'aria-pressed': String(t[0] === root.dataset.theme), onclick: function () {
         root.dataset.theme = t[0]; setLS('tws_theme', t[0]); sw.querySelectorAll('.theme-btn').forEach(function (b) { var on = b.dataset.theme === t[0]; b.classList.toggle('active', on); b.setAttribute('aria-pressed', String(on)); }); } }, svg(t[2]), h('span', { class: 'tl', text: t[1] }));
@@ -336,7 +336,7 @@
       h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(36), h('span', { text: 'TraderWorkStation' })),
         h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.'),
         h('div', { class: 'social-row', style: 'display:flex;gap:10px;align-items:center' }, socialLink(), youtubeLink())),
-      col('Platform', [['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'Subscriptions & access'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
+      col('Platform', [['/subscriptions.html', 'Subscription Plans'], ['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'My Subscriptions'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
       col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['/faq.html', 'FAQ']]),
       col('Legal', [['/privacy.html', 'Privacy Policy'], ['/terms.html', 'Terms of Service'], ['/refund-policy.html', 'Refund Policy'], ['/risk-disclosure.html', 'Risk Disclosure']])),
       h('div', { class: 'footer-bottom' }, h('div', { text: '© 2026 Trader WorkStation. All rights reserved.' }), h('div', {}, h('div', { text: 'Trading involves substantial risk of loss. Educational use only, not financial advice.' }))))));

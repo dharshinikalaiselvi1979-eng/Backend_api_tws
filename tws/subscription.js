@@ -46,10 +46,39 @@ function addCalendarMonthsUtc(isoOrDate, months) {
 }
 
 /**
- * Compute per-product and order-level subscription dates from a verified `paidAt` timestamp.
- * Preserves existing item/order dates if already set (idempotent across Stripe webhook retries).
+ * Find the latest active subscription end date (strictly after `startDate`) held by
+ * the same customer for a given product across their prior paid orders.
  */
-function buildOrderSubscriptions(items, paidAt, existingOrder = null) {
+function findRenewalStartIso(productId, startDate, existingCustomerOrders, excludeOrderId) {
+  if (!productId || !startDate || !Array.isArray(existingCustomerOrders) || !existingCustomerOrders.length) {
+    return null;
+  }
+  const baseMs = startDate.getTime();
+  let bestIso = null;
+  let bestMs = baseMs;
+  for (const prev of existingCustomerOrders) {
+    if (!prev || (excludeOrderId != null && prev.id === excludeOrderId)) continue;
+    if (prev.status !== 'paid' && prev.status !== 'refund_requested') continue;
+    const prevItems = Array.isArray(prev.items) ? prev.items : [];
+    for (const pit of prevItems) {
+      if (!pit || pit.id !== productId) continue;
+      const candidateTo = pit.subscriptionToDate || prev.subscriptionToDate || null;
+      const parsed = parseValidDate(candidateTo);
+      if (parsed && parsed.getTime() > bestMs) {
+        bestMs = parsed.getTime();
+        bestIso = parsed.toISOString();
+      }
+    }
+  }
+  return bestIso;
+}
+
+/**
+ * Compute per-product and order-level subscription dates from a verified `paidAt` timestamp.
+ * Preserves existing item/order dates if already set (idempotent across Stripe webhook retries),
+ * and extends safely from any existing active subscription end date on renewal purchases.
+ */
+function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCustomerOrders = []) {
   const list = Array.isArray(items) ? items : [];
   const startDate = parseValidDate(paidAt);
   if (!startDate) {
@@ -61,10 +90,12 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null) {
   }
 
   const startIso = startDate.toISOString();
+  const excludeId = existingOrder && existingOrder.id != null ? existingOrder.id : null;
   const nextItems = list.map(it => {
     const qty = Number.isInteger(it && it.quantity) && it.quantity >= 1 ? it.quantity : 1;
     const hasExisting = Boolean(it && it.subscriptionFromDate && it.subscriptionToDate);
-    const fromIso = hasExisting ? it.subscriptionFromDate : ((it && it.subscriptionFromDate) || startIso);
+    const renewalFrom = hasExisting ? null : findRenewalStartIso(it && it.id, startDate, existingCustomerOrders, excludeId);
+    const fromIso = hasExisting ? it.subscriptionFromDate : (renewalFrom || (it && it.subscriptionFromDate) || startIso);
     const toIso = hasExisting ? it.subscriptionToDate : (addCalendarMonthsUtc(fromIso, qty) || null);
     return Object.assign({}, it, {
       quantity: qty,

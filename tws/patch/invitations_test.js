@@ -96,8 +96,8 @@ async function run() {
     // Accessible by both Admin token and Nathan token
     const dAdm = await fetch(B2 + '/api/admin/invitations', { headers: admAuth }).then((r) => r.json());
     const dNath = await fetch(B2 + '/api/admin/invitations', { headers: nathAuth }).then((r) => r.json());
-    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 17, 'All 17 template cards registered in admin');
-    ok(Array.isArray(dNath.templates) && dNath.templates.length === 17, 'All 17 template cards accessible to Nathan role');
+    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 12, 'All 12 active template cards registered in admin');
+    ok(Array.isArray(dNath.templates) && dNath.templates.length === 12, 'All 12 active template cards accessible to Nathan role');
     ok(dAdm.publicSiteUrl === 'https://store.traderworkstation.example', 'Uses PUBLIC_SITE_URL and ignores tunnel/localhost');
 
     // Preview every template: zero localhost, zero trycloudflare, zero personal gmail
@@ -114,7 +114,7 @@ async function run() {
         console.error('Missing PUBLIC_SITE_URL in welcome preview');
       }
     }
-    ok(cleanPreviews, 'All 15 previews use PUBLIC_SITE_URL with zero localhost/tunnel/personal email leaks');
+    ok(cleanPreviews, 'All 12 previews use PUBLIC_SITE_URL with zero localhost/tunnel/personal email leaks');
 
     // Single send + duplicate block + explicit resend
     const send1 = await fetch(B2 + '/api/admin/invitations/send', {

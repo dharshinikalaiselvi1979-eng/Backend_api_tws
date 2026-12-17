@@ -2,8 +2,8 @@
 // One function per step. Call each one from your website code at the moment it happens.
 //
 //   user  = { name, email }
-//   order = { id, product, amount: '$99.00', cardBrand, cardLast4, date, customerId,
-//             receiptUrl, refundDate, isFirstOrder, needsCustomerId, orderUrl,
+//   order = { id, product, amount: '$99.00', cardBrand, cardLast4, date,
+//             receiptUrl, refundDate, isFirstOrder, orderUrl,
 //             requestId, salt, attachments }
 //
 // Every email is sent once per key. The key is the order plus the step, plus requestId/salt when given,
@@ -76,15 +76,13 @@ function publicOrderSample(siteUrl) {
     cardLast4: '4242',
     date: 'Dec 1, 2026',
     transactionId: 'pi_sample_1042',
-    customerId: '123456',
-    verificationDate: 'Dec 1, 2026',
     deliveryDate: 'Dec 1, 2026',
     downloadDate: 'Dec 1, 2026',
     requestDate: 'Dec 2, 2026',
     refundStatus: 'Under review',
     refundDate: 'Dec 3, 2026',
     refundReference: 're_sample_1042',
-    reason: 'TradeStation account verification needed correction',
+    reason: 'Duplicate subscription order requested within refund window',
     orderUrl: site + '/find-orders.html',
     isFirstOrder: true,
   };
@@ -180,22 +178,7 @@ module.exports = {
   // 5. payment attempt failed (Stripe). Once per failed attempt.
   sendPaymentFailed: (user, order) => send('paymentFailed', { user, order }, hasId(order) ? keyOf(`payment-failed:${order.id}:${order.attempt || ''}`, order) : null),
 
-  // 6. customer ID entered
-  sendCustomerIdEntered: (user, order) => send('customerIdEntered', { user, order }, hasId(order) ? keyOf(`id-entered:${order.id}:${order.customerId}`, order) : null),
-
-  // 7. customer ID verified
-  sendCustomerIdVerified: (user, order) => send('customerIdVerified', { user, order }, hasId(order) ? keyOf(`id-verified:${order.id}`, order) : null),
-
-  // 8. customer ID could not be verified (once per decision)
-  sendCustomerIdUnsuccessful: (user, order) => send('customerIdUnsuccessful', { user, order }, hasId(order) ? keyOf(`id-unsuccessful:${order.id}:${order.decidedAt || ''}`, order) : null),
-
-  // 8b. customer ID access revoked (once per decision)
-  sendCustomerIdRevoked: (user, order) => send('customerIdRevoked', { user, order }, hasId(order) ? keyOf(`id-revoked:${order.id}:${order.decidedAt || ''}`, order) : null),
-
-  // 8c. customer ID access reactivated (once per decision)
-  sendCustomerIdReactivated: (user, order) => send('customerIdReactivated', { user, order }, hasId(order) ? keyOf(`id-reactivated:${order.id}:${order.decidedAt || ''}`, order) : null),
-
-  // 9. pack sent to the customer's email (salt is set when the owner presses "Resend pack")
+  // 6. pack sent to the customer's email (salt is set when the owner presses "Resend pack")
   sendPackSent: (user, order) => send('packSent', { user, order }, hasId(order) ? keyOf(`pack-sent:${order.id}`, order) : null),
 
   // 10. customer downloaded the pack

@@ -6,14 +6,12 @@ module.exports = function buildOrderPlaced(d) {
   const ordNo = S.formatOrderNo(o.id);
   const prod = o.product || 'Trader WorkStation Product';
   const ordDate = S.formatDate(o.date);
-  const ordStatus = o.orderStatus || (o.needsCustomerId ? 'Awaiting Customer ID' : 'Confirmed');
+  const ordStatus = o.orderStatus || 'Confirmed';
   const payStatus = o.paymentStatus || 'Successful';
   const cardLine = (o.cardBrand && o.cardLast4) ? `${o.cardBrand} ending in ${o.cardLast4}` : (o.cardBrand || '');
   const txRef = o.transactionId || o.paymentIntent || '';
   const keys = Array.isArray(o.licenseKeys) ? o.licenseKeys.filter(Boolean) : [];
-  const nextInfo = o.needsCustomerId
-    ? 'To activate your TradeStation indicator, submit your TradeStation Customer ID from your order page so we can verify and prepare your pack.'
-    : "We'll keep you informed as your order progresses and your digital access is ready on your order page.";
+  const nextInfo = "We'll keep you informed as your order progresses and your digital access is ready on your order page.";
   const subject = `Your Trader WorkStation Order Has Been Received – ${ordNo}`;
   const preheader = 'Your order and payment are confirmed.';
 
@@ -40,7 +38,7 @@ module.exports = function buildOrderPlaced(d) {
 <div style="font-size:17px;font-weight:800;color:${S.COLORS.text};margin-top:4px;font-family:${S.FONT};">${S.esc(prod)}</div>
 </td>
 <td align="right" valign="middle" style="padding-left:12px;">
-${S.pill(ordStatus, o.needsCustomerId ? 'amber' : 'green')}
+${S.pill(ordStatus, 'green')}
 </td>
 </tr></table>
 </td></tr>
@@ -52,7 +50,7 @@ ${S.detailsTable('ORDER SUMMARY', [
   ['Order number', ordNo, null, 'mono'],
   ['Product', prod],
   ['Order date', ordDate],
-  ['Order status', ordStatus, o.needsCustomerId ? 'amber' : 'green'],
+  ['Order status', ordStatus, 'green'],
   ['Payment status', payStatus, 'green'],
   cardLine ? ['Payment method', cardLine] : null,
   txRef ? ['Transaction reference', txRef, null, 'mono'] : null,

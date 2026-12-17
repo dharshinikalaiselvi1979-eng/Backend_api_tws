@@ -470,10 +470,17 @@ async function run() {
     ok(afterRefInd.s === 200 && afterRefInd.d.isActive === false && afterRefInd.d.paymentStatus === 'refunded' && afterRefDl.status === 403,
       'Refund immediately sets isActive: false on /api/indicator & /api/indicators and blocks downloads (403)');
 
-    // 10. Historical Admin/Nathan Customer ID dashboard still retains legacy order #100
+    // 10. Historical order #100 remains safely in storage while Customer ID verification routes & UI are removed
     const nathData = await J('/api/nathan/data', { headers: { Authorization: 'Bearer nath_cust_test_tok' } });
-    ok(nathData.s === 200 && nathData.d.orders.some(x => x.id === 100 && x.ts && x.ts.id === '55566677'),
-      'Historical Customer ID order #100 remains preserved on Admin/Nathan dashboards');
+    const removedAdmLic = await J('/api/admin/licenses', { headers: { Authorization: 'Bearer adm_cust_test_tok' } });
+    const removedNathLic = await J('/api/nathan/licenses', { headers: { Authorization: 'Bearer nath_cust_test_tok' } });
+    const removedSubCid = await J('/api/order/customer-id', { body: { session_id: sid } });
+    const storedAfter = JSON.parse(fs.readFileSync(path.join(dataDir, 'store.json'), 'utf8'));
+    const histStored = storedAfter.orders.find(x => x.id === 100);
+    ok(nathData.s === 200 && nathData.d.orders.some(x => x.id === 100)
+      && histStored && histStored.ts && histStored.ts.id === '55566677'
+      && removedAdmLic.s === 404 && removedNathLic.s === 404 && removedSubCid.s === 404,
+      'Historical order #100 preserved in storage while Customer ID verification APIs return 404');
 
     // 11. Activation, Subscriptions tab, Assistant KB, & Pack email template checks
     const dashJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
