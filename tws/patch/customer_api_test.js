@@ -475,7 +475,7 @@ async function run() {
         customerSessions: [],
       }));
 
-      const spawnSubServer = () => new Promise((resolve, reject) => {
+      const spawnSubServer = (ttlSec = 2) => new Promise((resolve, reject) => {
         const child = spawn(process.execPath, ['-e', `
           const app = require('./server.js');
           const s = app.listen(0, '127.0.0.1', () => console.log('PORT:' + s.address().port));
@@ -491,7 +491,7 @@ async function run() {
             ADMIN_TOKEN: 'adm_exp_tok',
             NATHAN_TOKEN: 'nat_exp_tok',
             CUSTOMER_AUTH_SECRET: 'test_fixed_restart_secret_value_12345',
-            CUSTOMER_ACCESS_TTL_SEC: '2',
+            CUSTOMER_ACCESS_TTL_SEC: String(ttlSec),
           },
           stdio: ['ignore', 'pipe', 'pipe'],
         });
@@ -548,18 +548,25 @@ async function run() {
       sub1.child.kill();
       await new Promise(r => sub1.child.once('exit', r));
 
-      // Start fresh instance #2 with same DATA_DIR and same CUSTOMER_AUTH_SECRET -> existing token stays verifiable
-      const sub2 = await spawnSubServer();
-      const restartTokenOk = await sReq(sub2.url + '/api/user-information', {
-        headers: { Authorization: 'Bearer ' + refreshedExp.d.accessToken },
-      });
-      await waitPastExp(refreshedExp.d.accessToken);
-      const restartRefreshOk = await sReq(sub2.url + '/api/auth/refresh', {
+      // Issue a 60s test access token on a fresh instance, restart again, and verify both
+      // pre-restart accessToken & refreshToken stay valid with the same CUSTOMER_AUTH_SECRET.
+      const sub2 = await spawnSubServer(60);
+      const beforeRestartRot = await sReq(sub2.url + '/api/auth/refresh', {
         body: { refreshToken: refreshedExp.d.refreshToken },
       });
       sub2.child.kill();
       await new Promise(r => sub2.child.once('exit', r));
-      ok(restartTokenOk.s === 200 && restartRefreshOk.s === 200,
+
+      const sub3 = await spawnSubServer(60);
+      const restartTokenOk = await sReq(sub3.url + '/api/user-information', {
+        headers: { Authorization: 'Bearer ' + (beforeRestartRot.d && beforeRestartRot.d.accessToken) },
+      });
+      const restartRefreshOk = await sReq(sub3.url + '/api/auth/refresh', {
+        body: { refreshToken: beforeRestartRot.d && beforeRestartRot.d.refreshToken },
+      });
+      sub3.child.kill();
+      await new Promise(r => sub3.child.once('exit', r));
+      ok(beforeRestartRot.s === 200 && restartTokenOk.s === 200 && restartRefreshOk.s === 200,
         'Same CUSTOMER_AUTH_SECRET verifies tokens and refresh sessions across server restart');
     } finally {
       fs.rmSync(expTmp, { recursive: true, force: true });
