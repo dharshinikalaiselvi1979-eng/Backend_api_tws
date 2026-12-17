@@ -160,6 +160,49 @@ async function run() {
     const afterReuse = await pgStore.countActiveCustomerSessions(10);
     ok(rotOk.ok && !reuseBlocked.ok && reuseBlocked.reason === 'reuse_detected' && afterReuse === 0,
       'pgStore rotates refresh token and revokes session immediately upon refresh-token reuse');
+
+    // Verify Express routes with pg adapter directly (covers pg-mode refresh rotation & invalid token 401)
+    const express = require(path.join(twsDir, 'node_modules', 'express'));
+    const registerCustomerApi = require(path.join(twsDir, 'customer-api'));
+    const prevSecret = process.env.CUSTOMER_AUTH_SECRET;
+    process.env.CUSTOMER_AUTH_SECRET = 'pg_part_a_test_secret_12345';
+    const pgApp = express();
+    pgApp.use(express.json());
+    registerCustomerApi(pgApp, {
+      DATA: os.tmpdir(),
+      err: (res, c, m) => res.status(c).json({ error: m }),
+      db: { users: [], customerSessions: [] },
+      save: () => {},
+      byId: id => ({ id, name: 'Test Ind', alias: 'vwap-pro', allowedActiveSessions: 1 }),
+      limited: () => false,
+      sha: x => crypto.createHash('sha256').update(x).digest('hex'),
+      now: () => new Date().toISOString(),
+      pg: pgStore,
+      resolveCurrentUser: async () => ({ id: 10, email: 'pguser@example.com', name: 'PG User' }),
+    });
+    const pgSrv = pgApp.listen(0, '127.0.0.1');
+    await new Promise(r => pgSrv.once('listening', r));
+    try {
+      const pb = 'http://127.0.0.1:' + pgSrv.address().port;
+      const pReq = (u, o = {}) => fetch(pb + u, {
+        method: o.method || (o.body ? 'POST' : 'GET'),
+        headers: { 'Content-Type': 'application/json', ...(o.headers || {}) },
+        body: o.body ? JSON.stringify(o.body) : undefined,
+      }).then(async r => ({ s: r.status, d: await r.json().catch(() => null) }));
+      users.get(10).password_hash = null;
+      const pSet = await pReq('/api/auth/set-password', { body: { password: 'PgModeStrong99!' } });
+      const pLog = await pReq('/api/auth/login', { body: { login: 'pguser@example.com', password: 'PgModeStrong99!' } });
+      const pBadRef = await pReq('/api/auth/refresh', { body: { refreshToken: 'tws_cr_bad.token' } });
+      const pGoodRef = await pReq('/api/auth/refresh', { body: { refreshToken: pLog.d && pLog.d.refreshToken } });
+      const pInfo = await pReq('/api/user-information', { headers: { Authorization: 'Bearer ' + (pGoodRef.d && pGoodRef.d.accessToken) } });
+      const pOut = await pReq('/api/auth/token-logout', { method: 'POST', headers: { Authorization: 'Bearer ' + (pGoodRef.d && pGoodRef.d.accessToken) } });
+      ok(pSet.s === 200 && pLog.s === 200 && pBadRef.s === 401 && pGoodRef.s === 200 && pInfo.s === 200 && pOut.s === 200,
+        'Customer API Express routes work cleanly in PostgreSQL pg-store mode including refresh rotation & 401 rejection');
+    } finally {
+      pgSrv.close();
+      if (prevSecret === undefined) delete process.env.CUSTOMER_AUTH_SECRET;
+      else process.env.CUSTOMER_AUTH_SECRET = prevSecret;
+    }
   }
 
   // ---- PART B: Full HTTP Integration (Auth, Customer APIs, Expiry, Refunds, Customer ID Removal, Partner API) ----

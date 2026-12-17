@@ -490,7 +490,7 @@ module.exports = function registerCustomerApi(app, ctx) {
       if (pg) {
         const rot = await pg.rotateCustomerSession({
           sessionId: parsed.sessionId,
-          prevRefreshHash,
+          prevRefreshHash: prevHash,
           nextRefreshHash,
           nextAccessJti: nextJti,
           nextAccessExpiresAt,
