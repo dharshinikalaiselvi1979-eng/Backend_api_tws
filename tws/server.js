@@ -12,6 +12,7 @@ const HOST = process.env.HOST || '0.0.0.0';
 const REFUND_DAYS = +process.env.REFUND_DAYS || 14; // one source; pages read it from /api/config
 const PUB = path.join(__dirname, 'public'), DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data')), DL = path.resolve(process.env.DL_DIR || path.join(__dirname, 'downloads'));
 const catalog = require('./catalog');
+const subscriptionMod = require('./subscription');
 const baseProducts = JSON.parse(fs.readFileSync(path.join(__dirname, 'products.json'), 'utf8')); // starting list and safety net
 const priceOverride = () => { const v = Number(process.env.OVERRIDE_PRICE_USD); return Number.isFinite(v) && v >= 0.5 ? v : null; };
 const applyPriceOverride = list => { const p = priceOverride(); if (p != null) list.forEach(x => { if (x && typeof x === 'object') x.price = p; }); return list; };
@@ -24,7 +25,7 @@ const dbMod = require('./db');
 const pg = dbMod.isPostgresMode() ? require('./pg-store').createPgStore() : null;
 if (!pg) { fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive: true }); }
 const FILE = path.join(DATA, 'store.json');
-let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {} };
+let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], customerSessions: [], reviews: [], notes: [], settings: {} };
 if (!pg) {
   try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch { }
 }
@@ -78,10 +79,10 @@ try {
         return rec;
       };
       if (pg) {
-        pg.nextSeq().then(id => pg.insertOutbox(addOutbox(id))).catch(() => {});
+        pg.nextSeq().then(id => pg.insertOutbox(addOutbox(id))).catch(() => { });
       } else {
         addOutbox(++db.seq);
-        try { save(); } catch {}
+        try { save(); } catch { }
       }
     });
   }
@@ -149,8 +150,8 @@ const receipt = o => 'Thank you for your order at Trader WorkStation.\n\n' +
   (needsTsId(o) ? '\n\nNext step: open your order page and enter your TradeStation Customer ID to activate your indicator. Never share your TradeStation password.' : '') + '\n\nYour order page (downloads, keys and refund requests):\n' + orderLink(o) +
   '\n\nFull refund within ' + REFUND_DAYS + ' days of payment. Keep this email.\n\nTrading involves substantial risk of loss. Educational use only, not financial advice.\n';
 
-// ---- TradeStation indicator licences: products flagged "tradestation": true in products.json ----
-const needsTsId = o => o.items.some(i => (byId(i.id) || {}).tradestation);
+// ---- TradeStation indicator licences: preserved ONLY for historical orders that already carry o.ts ----
+const needsTsId = o => Boolean(o && o.ts);
 const tsNames = o => o.items.filter(i => (byId(i.id) || {}).tradestation).map(i => i.name).join(', ');
 const TS_LABEL = { awaiting_id: 'Add your Customer ID', pending: 'Waiting for approval', active: 'Active', rejected: 'Needs a correction', revoked: 'Access removed' };
 const tsPublic = o => !needsTsId(o) ? null : (o.ts ? {
@@ -288,22 +289,36 @@ async function sendPaymentCards(o, s) {
   await twsEmails.sendOrderPlaced(u, ordMeta).catch(() => { });
 }
 
+const tsHist = (o, what) => { if (o && o.ts) o.ts.history = (o.ts.history || []).concat({ at: now(), what }).slice(-30); };
+const recordPackHist = (o, what) => {
+  if (o && o.ts) tsHist(o, what);
+  else if (o) o.pack_history = (o.pack_history || []).concat({ at: now(), what }).slice(-30);
+};
+async function persistPackState(o, fields) {
+  if (o && o.ts) {
+    if (pg) await pg.updateOrderFields(o.id, { ts: o.ts });
+    else save();
+    return;
+  }
+  if (pg) await pg.updateOrderFields(o.id, { extra_patch: fields });
+  else save();
+}
 async function sendPack(o, resend) {
-  const L = o.ts, to = L.delivery_email || o.email;
+  const L = o.ts || o, to = L.delivery_email || o.email;
   if (!resend && L.pack_sent_at) return;
-  if (!to) { L.pack_error = 'No email address on this order.'; if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save(); return; }
+  if (!to) { L.pack_error = 'No email address on this order.'; await persistPackState(o, { pack_error: L.pack_error }); return; }
   const found = await packFilesAsync(o), size = found.reduce((n, f) => n + f.size, 0), link = orderLink(o);
   if (!found.length) {
     const why = 'No zip found. Put the pack in the downloads folder as <product-id>.zip (or order-' + o.id + '.zip for this customer only), then press Resend pack.';
     L.pack_error = why;
-    tsHist(o, 'Pack not emailed: ' + why);
-    if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save();
+    recordPackHist(o, 'Pack not emailed: ' + why);
+    await persistPackState(o, { pack_error: L.pack_error, pack_history: o.pack_history });
     alertAdmin('Pack missing: order #' + o.id, why + '\n\nCustomer: ' + o.email + '\nOrder page: ' + link + '\n');
     return;
   }
   // A zip over 20 MB cannot be attached, so the customer still gets the email with the download link.
   const files = size > MAXMAIL ? [] : found;
-  if (!files.length) tsHist(o, 'Pack is over 20 MB, so the email carries a download link instead of an attachment');
+  if (!files.length) recordPackHist(o, 'Pack is over 20 MB, so the email carries a download link instead of an attachment');
   let delivered = false, errMsg = '';
   if (twsEmails) {
     try {
@@ -319,35 +334,34 @@ async function sendPack(o, resend) {
       if (!delivered) errMsg = r && r.reason === 'invalid_email' ? 'Invalid customer email.' : 'The email was not delivered.';
     } catch (e) { errMsg = String((e && e.message) || e || 'The email was not delivered.').slice(0, 200); }
   } else {
-    const text = 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.\n\n' + (files.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
+    const intro = o.ts ? 'Good news: your TradeStation Customer ID (' + L.id + ') was verified and your indicator is ready.' : 'Good news: your payment is confirmed and your pack is ready.';
+    const text = intro + '\n\n' + (files.length ? 'Your pack is attached to this email as a zip file.\n\n' : '') + 'You can also download it any time from your order page:\n' + link + '\n\nNever share your TradeStation password with anyone.\n';
     const rec = await mail(to, 'Your indicator pack is ready', text, undefined, files);
     delivered = !!rec.sent;
     if (!delivered) errMsg = rec.error || 'The email was not delivered.';
   }
   if (delivered) {
-    L.pack_sent_at = now(); L.pack_error = ''; tsHist(o, 'Pack emailed with ZIP to ' + to);
+    L.pack_sent_at = now(); L.pack_error = ''; recordPackHist(o, 'Pack emailed with ZIP to ' + to);
   } else {
     L.pack_error = errMsg || 'The email was not delivered.';
-    tsHist(o, 'Pack not emailed: ' + L.pack_error);
+    recordPackHist(o, 'Pack not emailed: ' + L.pack_error);
   }
-  if (pg) await pg.updateOrderFields(o.id, { ts: L }); else save();
+  await persistPackState(o, { pack_sent_at: L.pack_sent_at || null, pack_error: L.pack_error || '', pack_history: o.pack_history });
 }
-const tsHist = (o, what) => { o.ts.history = (o.ts.history || []).concat({ at: now(), what }).slice(-30); };
 // a refunded order must not leave an active indicator licence behind
 const revokeOnRefund = o => { if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); } };
-// orders paid before a product was flagged "tradestation": true still get the Customer ID step
-if (!pg) db.orders.forEach(o => { if (isPaidLike(o) && needsTsId(o) && !o.ts) o.ts = { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: o.paid_at || now(), what: 'Payment received' }] }; });
 async function markPaid(o, s, stripeEv) {
   if (!o) return;
   if (!pg && o.status !== 'pending' && o.status !== 'expired') return;
-  const paidAt = now();
+  const paidAt = o.paid_at || now();
   const paymentIntent = typeof s.payment_intent === 'string' ? s.payment_intent : (s.payment_intent && s.payment_intent.id) || o.payment_intent || null;
   const linkedUser = o.userId ? db.users.find(u => u.id === o.userId) : null;
   const email = (s.customer_details && s.customer_details.email) || s.customer_email || o.email || (linkedUser && linkedUser.email) || '';
   const customerName = s.customer_details && s.customer_details.name && !o.customer_name ? String(s.customer_details.name).slice(0, 100) : (o.customer_name || '');
   const licenses = [];
   for (const it of o.items) for (let i = 0; i < it.quantity; i++) licenses.push({ id: it.id, name: it.name, key: key16() });
-  const tsInit = needsTsId(o) ? { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [{ at: paidAt, what: 'Payment received' }] } : null;
+  const tsInit = o.ts || null; // Customer ID verification removed for all new paid orders
+  const subInfo = subscriptionMod.buildOrderSubscriptions(o.items, paidAt, o);
 
   if (pg) {
     const res = await pg.markOrderPaidAtomic(o.id, {
@@ -357,6 +371,9 @@ async function markPaid(o, s, stripeEv) {
       customerName,
       licenses,
       ts: tsInit,
+      items: subInfo.items,
+      subscriptionFromDate: subInfo.subscriptionFromDate,
+      subscriptionToDate: subInfo.subscriptionToDate,
       code: o.code || '',
       stripeEventId: stripeEv && stripeEv.id ? String(stripeEv.id) : '',
       stripeEventType: stripeEv && stripeEv.type ? String(stripeEv.type) : '',
@@ -369,15 +386,25 @@ async function markPaid(o, s, stripeEv) {
     o.payment_intent = paymentIntent;
     o.email = email;
     o.customer_name = customerName;
+    o.items = subInfo.items;
+    if (subInfo.subscriptionFromDate && !o.subscriptionFromDate) o.subscriptionFromDate = subInfo.subscriptionFromDate;
+    if (subInfo.subscriptionToDate && !o.subscriptionToDate) o.subscriptionToDate = subInfo.subscriptionToDate;
     o.licenses = licenses;
     const c = o.code && db.codes.find(x => x.code === o.code); if (c) c.used = (c.used || 0) + 1;
     if (tsInit) o.ts = tsInit;
     save();
   }
+  const shouldDeliverPackNow = !tsInit && o.items.some(i => (byId(i.id) || {}).tradestation);
   if (twsEmails) {
-    enqueueOrderMail(o.id, () => sendPaymentCards(o, s).catch(() => { }));
+    enqueueOrderMail(o.id, async () => {
+      await sendPaymentCards(o, s).catch(() => { });
+      if (shouldDeliverPackNow) await sendPack(o).catch(() => { });
+    });
   } else if (o.email) {
-    enqueueOrderMail(o.id, () => mail(o.email, 'Your Trader WorkStation order', receipt(o)).catch(() => { }));
+    enqueueOrderMail(o.id, async () => {
+      await mail(o.email, 'Your Trader WorkStation order', receipt(o)).catch(() => { });
+      if (shouldDeliverPackNow) await sendPack(o).catch(() => { });
+    });
   }
 }
 async function reconcile(o, stripeEv) {
@@ -645,7 +672,13 @@ app.get('/download/:token/:id', async (req, res, next) => {
     if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
     const p = byIdOrAlias(req.params.id);
     if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
-    if (p.tradestation && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
+    if (needsTsId(o) && !(o.ts && o.ts.status === 'active')) return res.status(403).send('This indicator is released after your TradeStation Customer ID is approved. Open your order page to check the status.');
+    const orderItem = o.items.find(i => i.id === p.id);
+    const itemSubFrom = (orderItem && orderItem.subscriptionFromDate) || o.subscriptionFromDate || null;
+    const itemSubTo = (orderItem && orderItem.subscriptionToDate) || o.subscriptionToDate || null;
+    if (itemSubTo && !subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo)) {
+      return res.status(403).send('Your subscription for "' + p.name + '" has expired.');
+    }
     const markDownloaded = async () => {
       let changed = false;
       if (p.tradestation && o.ts && !o.ts.downloaded_at) { o.ts.downloaded_at = now(); tsHist(o, 'Customer downloaded'); changed = true; }
@@ -911,7 +944,7 @@ const resolveCurrentUser = async req => {
   const u = await pg.getUserBySessionHash(sha(t));
   return u ? syncUserCache(u) : null;
 };
-const pubUser = u => ({ name: u.name, email: u.email, picture: u.picture || '' });
+const pubUser = u => ({ name: u.name, email: u.email, picture: u.picture || '', hasPassword: Boolean(u.hasPassword || u.passwordHash) });
 const userOrders = u => db.orders.filter(o => (o.userId === u.id || (o.email && o.email.toLowerCase() === u.email)) && (isPaidLike(o) || o.status === 'refunded'));
 const resolveUserOrders = async u => {
   if (!pg) return userOrders(u);
@@ -1828,6 +1861,7 @@ app.get('/sitemap.xml', (req, res) => {
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
 require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg });
+require('./customer-api')(app, { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser });
 app.use(express.static(PUB, { extensions: ['html'] }));
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) return err(res, 404, 'Not found');

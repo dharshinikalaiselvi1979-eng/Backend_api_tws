@@ -171,37 +171,13 @@
       '-day refund · One licence per user'
     );
 
-    // TradeStation note if tradestation: true (Task 2d)
-    var tsNote = p.tradestation ? h('p', { class: 'note ts-note' },
-      'Needs your ',
-      h('a', { class: 'link', href: '/activate.html', text: 'TradeStation Customer ID' }),
-      ' after payment.'
-    ) : null;
-
     var aside = h('aside', { class: 'panel order-box', 'aria-label': 'Order' }, h('p', { class: 'big', text: T.money(p.price) }),
       h('p', { class: 'note', style: 'margin:4px 0 16px', text: p.format + ' · instant download and licence key after payment' }), buy,
       h('p', { style: 'margin-top:10px' }, h('button', { class: 'btn-glass', style: 'width:100%;justify-content:center;cursor:pointer', onclick: function () { T.add(p.id); } }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add to Cart' }))),
-      trustLine, tsNote, msg);
-    if (p.tradestation) {
-      aside.appendChild(h('ol', {},
-        h('li', { text: 'Buy.' }),
-        h('li', { text: 'Enter your TradeStation Customer ID.' }),
-        h('li', { text: 'Get your pack by email.' })
-      ));
-      aside.appendChild(h('p', { class: 'note', text: 'We verify your Customer ID, usually within one business day.' }));
-      aside.appendChild(h('h4', { text: 'What you need' }));
-      aside.appendChild(h('ul', {},
-        h('li', { text: 'Your own TradeStation account' }),
-        h('li', { text: 'Your TradeStation Customer ID (a number)' }),
-        h('li', { text: 'An email address you can read' })
-      ));
-      aside.appendChild(h('h4', { text: "What's included" }));
-      aside.appendChild(h('ul', {}, (p.features || [p.description]).map(function (f) { return h('li', { text: f }); })));
-      aside.appendChild(h('p', { class: 'note' }, 'Full refund within ', h('span', { class: 'refund-days', text: '14' }), ' days.'));
-      aside.appendChild(h('p', { class: 'note', text: 'Not affiliated with TradeStation.' }));
-    } else {
-      aside.appendChild(h('p', { class: 'note' }, 'Full refund within ', h('span', { class: 'refund-days', text: '14' }), ' days. Secure checkout by Stripe.'));
-    }
+      trustLine, msg);
+    aside.appendChild(h('h4', { text: "What's included" }));
+    aside.appendChild(h('ul', {}, (p.features || [p.description]).map(function (f) { return h('li', { text: f }); })));
+    aside.appendChild(h('p', { class: 'note' }, 'Full refund within ', h('span', { class: 'refund-days', text: '14' }), ' days. Secure checkout by Stripe.'));
     w.appendChild(aside);
     document.title = p.name + ' | Trader WorkStation'; setDays();
 
@@ -486,6 +462,7 @@
         h('button', { class: 'btn-primary', type: 'button', style: 'border:0;cursor:pointer', text: 'Continue with Google', onclick: function () { if (window.twsOpenLogin) window.twsOpenLogin(); } })));
       ordersPane.appendChild(h('div', { class: 'dash-stats' }, [['Orders', String(active.length), ''], ['Need your Customer ID', String(need), need ? 'hot' : ''], ['Waiting for approval', String(wait), ''], ['Indicators ready', String(ready), '']].map(function (s) { return h('div', { class: 'dash-stat ' + s[2] }, h('div', { class: 'k', text: s[0] }), h('div', { class: 'v', text: s[1] })); })));
       ordersPane.appendChild(h('div', { class: 'dash-actions' }, [['/products', 'Browse products', 'Find your next indicator or guide'], ['/activate.html', 'Activate an indicator', 'Add your TradeStation Customer ID'], ['/reviews.html', 'Reviews', 'Rate your purchase or read others'], ['/contact.html', 'Get help', 'Questions about an order']].map(function (a) { return h('a', { class: 'dash-act', href: a[0] }, h('strong', { text: a[1] }), h('span', { text: a[2] })); })));
+      if (user) ordersPane.appendChild(passwordCard(user));
       ordersPane.appendChild(h('h2', { class: 'dash-h', text: 'Your orders' }));
       if (!list.length) {
         ordersPane.appendChild(h('div', { class: 'panel empty-state' },
@@ -502,6 +479,50 @@
         else if (o.status !== 'refunded') card.appendChild(h('p', { class: 'note', style: 'margin-top:10px', text: 'Your downloads are on the order page.' }));
         ordersPane.appendChild(card);
       });
+    };
+    var passwordCard = function (user) {
+      var hasPw = !!(user && user.hasPassword);
+      var title = h('strong', { text: hasPw ? 'Update account password' : 'Set an account password' });
+      var chip = h('span', { class: 'dash-chip' + (hasPw ? ' ok' : ''), text: hasPw ? 'Password set' : 'Google sign-in only' });
+      var msg = h('p', { class: 'msg', role: 'status', style: 'margin-top:10px' });
+      var curInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'current-password', minlength: '8', maxlength: '128', placeholder: 'Current password', 'aria-label': 'Current password' });
+      var curWrap = h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'Current password' }), curInp);
+      curWrap.hidden = !hasPw; curInp.required = hasPw;
+      var newInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'new-password', minlength: '8', maxlength: '128', required: 'true', placeholder: 'At least 8 characters', 'aria-label': 'New password' });
+      var confInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'new-password', minlength: '8', maxlength: '128', required: 'true', placeholder: 'Re-enter new password', 'aria-label': 'Confirm new password' });
+      var btn = h('button', { class: 'btn-primary btn-sm', type: 'submit', style: 'border:0;cursor:pointer', text: hasPw ? 'Update password' : 'Set password' });
+      var form = h('form', { autocomplete: 'off', style: 'margin-top:14px' },
+        h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px' },
+          curWrap,
+          h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'New password' }), newInp),
+          h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'Confirm password' }), confInp)),
+        h('p', { style: 'margin-top:14px' }, btn), msg);
+      form.addEventListener('submit', function (e) {
+        e.preventDefault();
+        var pw = newInp.value, cpw = confInp.value, cur = curInp.value;
+        if (hasPw && !cur) return status(msg, 'Please enter your current password.', false);
+        if (pw.length < 8 || pw.length > 128) return status(msg, 'Password must be between 8 and 128 characters.', false);
+        if (pw !== cpw) return status(msg, 'Password and confirmation do not match.', false);
+        btn.disabled = true; status(msg, 'Saving password…', true);
+        var body = { password: pw, confirmPassword: cpw };
+        if (hasPw) body.currentPassword = cur;
+        T.post('/api/auth/set-password', body).then(function () {
+          curInp.value = ''; newInp.value = ''; confInp.value = '';
+          hasPw = true; user.hasPassword = true;
+          curWrap.hidden = false; curInp.required = true;
+          title.textContent = 'Update account password';
+          chip.className = 'dash-chip ok'; chip.textContent = 'Password set';
+          btn.textContent = 'Update password';
+          status(msg, 'Your password is saved. You can now sign in with ' + user.email + ' and your password.', true);
+        }).catch(function (er) {
+          status(msg, er.message || 'Could not save password.', false);
+        }).then(function () { btn.disabled = false; });
+      });
+      return h('section', { id: 'dashPasswordSection', class: 'panel', style: 'margin-top:18px', 'aria-label': 'Account password setup' },
+        h('div', { class: 'dash-oh' },
+          h('div', {}, title, h('div', { class: 'note', text: 'Set a password for ' + user.email + ' to sign in to TWS apps and APIs without removing Google Sign-In.' })),
+          chip),
+        form);
     };
     // ---- Refunds tab: customers apply here (reason, Customer ID, zip email, date paid, PDF proof) ----
     var showRefunds = function (list) {

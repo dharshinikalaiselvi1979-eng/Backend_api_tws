@@ -113,7 +113,7 @@ function analyzeSource(opts = {}) {
   // Excluded fallback secret token files
   const excludedSecretFiles = [];
   for (const dir of new Set([sourceDir, liveDataDir])) {
-    for (const fname of ['admin-token.txt', 'nathan-token.txt']) {
+    for (const fname of ['admin-token.txt', 'nathan-token.txt', 'customer-auth-secret.txt']) {
       const f = path.join(dir, fname);
       if (fs.existsSync(f)) excludedSecretFiles.push(path.relative(REPO_DIR, f).replace(/\\/g, '/'));
     }

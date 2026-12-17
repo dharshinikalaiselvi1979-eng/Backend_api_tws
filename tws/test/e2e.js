@@ -57,7 +57,7 @@ smtp.listen(0, '127.0.0.1', () => certsSrv.listen(0, '127.0.0.1', () => mock.lis
     o = (await J('/api/order?session_id=cs_test_1')).d;
     ok(o.status === 'paid' && o.licenses.length === 3 && /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/.test(o.licenses[0].key), 'paid: 3 licence keys, correct format');
     ok(o.refundable === true, 'refundable inside window');
-    ok((await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 403, 'tradestation indicator waits for Customer ID verification');
+    ok(o.ts === null && (await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 200, 'new order-flow-mastery purchase activates immediately without Customer ID verification');
     const d1 = await fetch(B + '/download/' + o.token + '/technical-analysis-blueprint');
     ok(d1.status === 200 && /not been uploaded/.test(await d1.text()), 'placeholder download works');
     fs.mkdirSync(path.join(tmp, 'dl'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'dl', 'technical-analysis-blueprint.pdf'), '%PDF-1.4 test');

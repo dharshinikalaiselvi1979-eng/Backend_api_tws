@@ -25,8 +25,26 @@ function rowToUser(r) {
     last_login: toIso(r.last_login),
     welcomed_at: toIso(r.welcomed_at),
     welcome_ok: !!r.welcome_ok,
+    hasPassword: Boolean(r.password_hash),
+    password_set_at: toIso(r.password_set_at),
   };
   return Object.assign({}, r.extra || {}, u);
+}
+
+function rowToCustomerSession(r) {
+  return {
+    id: r.id,
+    userId: r.user_id,
+    refreshTokenHash: r.refresh_token_hash,
+    accessJti: r.access_jti || '',
+    accessExpiresAt: toIso(r.access_expires_at),
+    refreshExpiresAt: toIso(r.refresh_expires_at),
+    revokedAt: toIso(r.revoked_at),
+    userAgent: r.user_agent || '',
+    ip: r.ip || '',
+    createdAt: toIso(r.created_at),
+    lastSeenAt: toIso(r.last_seen_at),
+  };
 }
 
 function rowToOrder(r) {
@@ -264,7 +282,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
    * Atomically claim and mark a pending/expired order paid inside one transaction.
    * Ensures concurrent Stripe webhooks and /api/order reconciliations never double-process.
    */
-  async function markOrderPaidAtomic(orderId, { paidAt, paymentIntent, email, customerName, licenses, ts, code, stripeEventId, stripeEventType }) {
+  async function markOrderPaidAtomic(orderId, { paidAt, paymentIntent, email, customerName, licenses, ts, items, subscriptionFromDate, subscriptionToDate, code, stripeEventId, stripeEventType }) {
     return tx(async (c) => {
       if (stripeEventId) {
         const claim = await c.query(
@@ -276,17 +294,22 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
       const res = await c.query(
         `UPDATE orders SET
            status = 'paid',
-           paid_at = $2,
+           paid_at = COALESCE(orders.paid_at, $2),
            payment_intent = COALESCE($3, payment_intent),
            email = $4,
            customer_name = $5,
            licenses = $6::jsonb,
-           ts = COALESCE($7::jsonb, ts)
+           ts = COALESCE($7::jsonb, ts),
+           items = COALESCE($8::jsonb, items),
+           subscription_from_date = COALESCE(orders.subscription_from_date, $9),
+           subscription_to_date = COALESCE(orders.subscription_to_date, $10)
          WHERE id = $1 AND status IN ('pending', 'expired')
          RETURNING *`,
         [
           orderId, paidAt, paymentIntent || null, email || '', customerName || '',
           JSON.stringify(licenses || []), ts ? JSON.stringify(ts) : null,
+          Array.isArray(items) ? JSON.stringify(items) : null,
+          subscriptionFromDate || null, subscriptionToDate || null,
         ]
       );
       if (res.rowCount === 0) {
@@ -327,8 +350,14 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
       refund_reason: ['refund_reason', v => v || ''],
       admin_note: ['admin_note', v => v || ''],
       last_payment_error: ['last_payment_error', v => v || ''],
+      pack_sent_at: ['extra', null],
       paid_at: ['paid_at', v => v],
       downloaded_at: ['downloaded_at', v => v],
+      subscriptionFromDate: ['subscription_from_date', v => v || null],
+      subscriptionToDate: ['subscription_to_date', v => v || null],
+      subscription_from_date: ['subscription_from_date', v => v || null],
+      subscription_to_date: ['subscription_to_date', v => v || null],
+      items: ['items', v => JSON.stringify(v || []), '::jsonb'],
       ts: ['ts', v => (v ? JSON.stringify(v) : null), '::jsonb'],
       refund_request: ['refund_request', v => (v ? JSON.stringify(v) : null), '::jsonb'],
       licenses: ['licenses', v => JSON.stringify(v || []), '::jsonb'],
@@ -336,8 +365,13 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     const sets = [];
     const vals = [orderId];
     for (const [k, raw] of Object.entries(fields || {})) {
+      if (k === 'extra_patch' && raw && typeof raw === 'object') {
+        vals.push(JSON.stringify(raw));
+        sets.push(`extra = COALESCE(extra, '{}'::jsonb) || $${vals.length}::jsonb`);
+        continue;
+      }
       const m = colMap[k];
-      if (!m) continue;
+      if (!m || m[0] === 'extra') continue;
       vals.push(m[1](raw));
       sets.push(`${m[0]} = $${vals.length}${m[2] || ''}`);
     }
@@ -413,6 +447,121 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
   async function listUsers() {
     const res = await getRuntime().query('SELECT * FROM users ORDER BY id ASC');
     return res.rows.map(rowToUser);
+  }
+
+  async function getUserById(userId) {
+    const res = await getRuntime().query('SELECT * FROM users WHERE id = $1 LIMIT 1', [userId]);
+    return res.rows[0] ? rowToUser(res.rows[0]) : null;
+  }
+
+  async function getUserAuthByEmail(email) {
+    const clean = String(email || '').trim().toLowerCase();
+    if (!clean) return null;
+    const res = await getRuntime().query('SELECT * FROM users WHERE LOWER(email) = $1 ORDER BY id ASC LIMIT 1', [clean]);
+    if (!res.rows[0]) return null;
+    const r = res.rows[0];
+    return {
+      user: rowToUser(r),
+      passwordHash: r.password_hash || null,
+      passwordSetAt: toIso(r.password_set_at),
+    };
+  }
+
+  async function getUserAuthById(userId) {
+    const res = await getRuntime().query('SELECT * FROM users WHERE id = $1 LIMIT 1', [userId]);
+    if (!res.rows[0]) return null;
+    const r = res.rows[0];
+    return {
+      user: rowToUser(r),
+      passwordHash: r.password_hash || null,
+      passwordSetAt: toIso(r.password_set_at),
+    };
+  }
+
+  async function setUserPassword(userId, passwordHash, setAt) {
+    const res = await getRuntime().query(
+      'UPDATE users SET password_hash = $2, password_set_at = $3 WHERE id = $1 RETURNING *',
+      [userId, passwordHash, setAt || new Date().toISOString()]
+    );
+    return res.rows[0] ? rowToUser(res.rows[0]) : null;
+  }
+
+  async function countActiveCustomerSessions(userId) {
+    const res = await getRuntime().query(
+      'SELECT COUNT(*)::INTEGER AS n FROM customer_sessions WHERE user_id = $1 AND revoked_at IS NULL AND refresh_expires_at > NOW()',
+      [userId]
+    );
+    return res.rows[0] ? Number(res.rows[0].n || 0) : 0;
+  }
+
+  async function createCustomerSessionAtomic({ id, userId, refreshTokenHash, accessJti, accessExpiresAt, refreshExpiresAt, userAgent, ip, createdAt, maxAllowed }) {
+    return tx(async (c) => {
+      await c.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      const countRes = await c.query(
+        'SELECT COUNT(*)::INTEGER AS n FROM customer_sessions WHERE user_id = $1 AND revoked_at IS NULL AND refresh_expires_at > NOW()',
+        [userId]
+      );
+      const activeCount = countRes.rows[0] ? Number(countRes.rows[0].n || 0) : 0;
+      const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
+      if (activeCount >= limit) {
+        return { limitExceeded: true, activeSessions: activeCount, allowedActiveSessions: limit, session: null };
+      }
+      const ins = await c.query(
+        `INSERT INTO customer_sessions (id, user_id, refresh_token_hash, access_jti, access_expires_at, refresh_expires_at, user_agent, ip, created_at, last_seen_at)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING *`,
+        [id, userId, refreshTokenHash, accessJti, accessExpiresAt, refreshExpiresAt, String(userAgent || '').slice(0, 200), String(ip || '').slice(0, 64), createdAt]
+      );
+      return { limitExceeded: false, activeSessions: activeCount + 1, allowedActiveSessions: limit, session: rowToCustomerSession(ins.rows[0]) };
+    });
+  }
+
+  async function getCustomerSessionById(sessionId) {
+    const res = await getRuntime().query('SELECT * FROM customer_sessions WHERE id = $1 LIMIT 1', [sessionId]);
+    return res.rows[0] ? rowToCustomerSession(res.rows[0]) : null;
+  }
+
+  async function getCustomerSessionByRefreshHash(refreshHash) {
+    const res = await getRuntime().query('SELECT * FROM customer_sessions WHERE refresh_token_hash = $1 LIMIT 1', [refreshHash]);
+    return res.rows[0] ? rowToCustomerSession(res.rows[0]) : null;
+  }
+
+  async function rotateCustomerSession({ sessionId, prevRefreshHash, nextRefreshHash, nextAccessJti, nextAccessExpiresAt, nextRefreshExpiresAt, usedAt }) {
+    return tx(async (c) => {
+      const cur = await c.query('SELECT * FROM customer_sessions WHERE id = $1 FOR UPDATE', [sessionId]);
+      if (!cur.rows[0]) return { ok: false, reason: 'not_found' };
+      const row = cur.rows[0];
+      if (row.revoked_at || new Date(row.refresh_expires_at) <= new Date()) {
+        return { ok: false, reason: 'revoked_or_expired' };
+      }
+      if (row.refresh_token_hash !== prevRefreshHash) {
+        await c.query('UPDATE customer_sessions SET revoked_at = COALESCE(revoked_at, NOW()) WHERE id = $1', [sessionId]);
+        return { ok: false, reason: 'reuse_detected' };
+      }
+      const upd = await c.query(
+        `UPDATE customer_sessions SET
+           refresh_token_hash = $2,
+           access_jti = $3,
+           access_expires_at = $4,
+           refresh_expires_at = $5,
+           last_seen_at = $6
+         WHERE id = $1 RETURNING *`,
+        [sessionId, nextRefreshHash, nextAccessJti, nextAccessExpiresAt, nextRefreshExpiresAt, usedAt || new Date().toISOString()]
+      );
+      return { ok: true, session: rowToCustomerSession(upd.rows[0]) };
+    });
+  }
+
+  async function revokeCustomerSession({ sessionId = null, refreshHash = null, revokedAt = null }) {
+    const when = revokedAt || new Date().toISOString();
+    if (sessionId) {
+      const res = await getRuntime().query('UPDATE customer_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE id = $1 RETURNING *', [sessionId, when]);
+      return res.rowCount > 0;
+    }
+    if (refreshHash) {
+      const res = await getRuntime().query('UPDATE customer_sessions SET revoked_at = COALESCE(revoked_at, $2) WHERE refresh_token_hash = $1 RETURNING *', [refreshHash, when]);
+      return res.rowCount > 0;
+    }
+    return false;
   }
 
   // ---- Lookups, Codes, Sessions, Inbox, Reviews, Notes, Posts, Strategies, Uploads, Outbox ----
@@ -718,6 +867,16 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     deleteLoginByHash,
     deleteUserAndLogins,
     listUsers,
+    getUserById,
+    getUserAuthByEmail,
+    getUserAuthById,
+    setUserPassword,
+    countActiveCustomerSessions,
+    createCustomerSessionAtomic,
+    getCustomerSessionById,
+    getCustomerSessionByRefreshHash,
+    rotateCustomerSession,
+    revokeCustomerSession,
     createLookup,
     getValidLookup,
     upsertCode,

@@ -1,0 +1,375 @@
+'use strict';
+// End-to-end verification of per-product quantity-based subscription dates,
+// webhook retry idempotency, refund deactivation, historical null handling,
+// Partner API exposure, and Neon pg-store persistence.
+const assert = require('assert');
+const http = require('http');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const crypto = require('crypto');
+
+const twsDir = path.resolve(__dirname, '..');
+const subMod = require(path.join(twsDir, 'subscription'));
+const { createPgStore } = require(path.join(twsDir, 'pg-store'));
+
+let pass = 0, fail = 0;
+function ok(cond, msg) {
+  if (cond) { pass++; console.log('PASS:', msg); }
+  else { fail++; console.error('FAIL:', msg); }
+}
+
+function makeFakeStripeServer() {
+  let seq = 1;
+  const sessions = new Map();
+  const srv = http.createServer((req, res) => {
+    let body = '';
+    req.on('data', c => { body += c; });
+    req.on('end', () => {
+      res.setHeader('Content-Type', 'application/json');
+      const u = req.url.split('?')[0];
+      if (req.method === 'POST' && u === '/v1/checkout/sessions') {
+        const params = new URLSearchParams(body);
+        const sid = 'cs_test_sub_' + (seq++);
+        const s = {
+          id: sid,
+          object: 'checkout.session',
+          url: 'https://checkout.stripe.test/pay/' + sid,
+          payment_status: 'unpaid',
+          status: 'open',
+          payment_intent: 'pi_test_sub_' + seq,
+          client_reference_id: params.get('client_reference_id') || '',
+          metadata: { tws_order_id: params.get('metadata[tws_order_id]') || '' },
+        };
+        sessions.set(sid, s);
+        return res.end(JSON.stringify(s));
+      }
+      if (req.method === 'GET' && u.startsWith('/v1/checkout/sessions/')) {
+        const sid = u.split('/').pop();
+        return res.end(JSON.stringify(sessions.get(sid) || { id: sid, payment_status: 'unpaid', status: 'open' }));
+      }
+      res.end(JSON.stringify({ id: 'mock_' + seq++, object: 'list', data: [], has_more: false }));
+    });
+  });
+  return new Promise(resolve => srv.listen(0, '127.0.0.1', () => resolve({
+    srv,
+    port: srv.address().port,
+    getSession: id => sessions.get(id),
+  })));
+}
+
+function stripeSig(payload, secret) {
+  const ts = Math.floor(Date.now() / 1000);
+  const sig = crypto.createHmac('sha256', secret).update(ts + '.' + payload).digest('hex');
+  return `t=${ts},v1=${sig}`;
+}
+
+function makePgMockPool() {
+  const orders = new Map([[104, {
+    id: 104, session_id: 'cs_pg_104', token: 'tok_pg_104', payment_intent: null,
+    user_id: null, email: '', customer_name: '', amount: 8800, status: 'pending',
+    code: '', discount: 0, base_url: '', card_brand: '', card_last4: '', receipt_url: '',
+    refund_id: '', refund_reason: '', admin_note: '', last_payment_error: '',
+    items: [
+      { id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 },
+      { id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 3 },
+    ],
+    licenses: [], ts: null, refund_request: null,
+    subscription_from_date: null, subscription_to_date: null,
+    created_at: new Date().toISOString(), paid_at: null, downloaded_at: null, extra: {},
+  }]]);
+  const stripeEvents = new Set();
+  const client = {
+    async query(sql, params = []) {
+      const s = String(sql).replace(/\s+/g, ' ').trim();
+      if (/^(BEGIN|COMMIT|ROLLBACK)$/.test(s)) return { rows: [], rowCount: 0 };
+      if (/^INSERT INTO stripe_events/.test(s)) {
+        if (stripeEvents.has(params[0])) return { rows: [], rowCount: 0 };
+        stripeEvents.add(params[0]);
+        return { rows: [{ event_id: params[0] }], rowCount: 1 };
+      }
+      if (/^UPDATE orders SET status = 'paid'/.test(s)) {
+        const [orderId, paidAt, paymentIntent, email, customerName, licensesJson, tsJson, itemsJson, subFrom, subTo] = params;
+        const r = orders.get(orderId);
+        if (!r || !['pending', 'expired'].includes(r.status)) return { rows: [], rowCount: 0 };
+        const updated = Object.assign({}, r, {
+          status: 'paid',
+          paid_at: r.paid_at || paidAt,
+          payment_intent: paymentIntent || r.payment_intent,
+          email,
+          customer_name: customerName,
+          licenses: JSON.parse(licensesJson),
+          ts: tsJson ? JSON.parse(tsJson) : r.ts,
+          items: itemsJson ? JSON.parse(itemsJson) : r.items,
+          subscription_from_date: r.subscription_from_date || subFrom || null,
+          subscription_to_date: r.subscription_to_date || subTo || null,
+        });
+        orders.set(orderId, updated);
+        return { rows: [updated], rowCount: 1 };
+      }
+      if (/^SELECT \* FROM orders WHERE id = \$1$/.test(s)) {
+        const r = orders.get(params[0]);
+        return { rows: r ? [r] : [], rowCount: r ? 1 : 0 };
+      }
+      return { rows: [], rowCount: 0 };
+    },
+    release() {},
+  };
+  return {
+    orders,
+    pool: { async connect() { return client; }, query: (sql, p) => client.query(sql, p) },
+  };
+}
+
+async function run() {
+  // 1. Calendar month math unit checks
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 1) === '2026-04-10T12:30:00.000Z', '1 qty adds 1 calendar month');
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 2) === '2026-05-10T12:30:00.000Z', '2 qty adds 2 calendar months');
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 3) === '2026-06-10T12:30:00.000Z', '3 qty adds 3 calendar months');
+  ok(subMod.addCalendarMonthsUtc('2026-01-31T10:00:00.000Z', 1) === '2026-02-28T10:00:00.000Z', 'Clamps Jan 31 + 1 month cleanly to Feb 28 (non-leap)');
+  ok(subMod.addCalendarMonthsUtc('2024-01-31T10:00:00.000Z', 1) === '2024-02-29T10:00:00.000Z', 'Clamps Jan 31 + 1 month cleanly to Feb 29 (leap year)');
+  ok(subMod.buildOrderSubscriptions([{ id: 'x', quantity: 2 }], null).subscriptionToDate === null, 'Missing paid_at never invents subscription dates');
+  ok(subMod.isSubscriptionActive('refunded', '2026-12-01T00:00:00.000Z', '2027-02-01T00:00:00.000Z', '2026-12-17T00:00:00.000Z') === false, 'Refunded orders are never treated as active subscriptions');
+
+  // 2. PostgreSQL adapter persistence & retry idempotency checks
+  const pgMock = makePgMockPool();
+  const pgStore = createPgStore({ pool: pgMock.pool, directPool: pgMock.pool });
+  const pgPaidAt = new Date().toISOString();
+  const pgSub = subMod.buildOrderSubscriptions(pgMock.orders.get(104).items, pgPaidAt);
+  const res1 = await pgStore.markOrderPaidAtomic(104, {
+    paidAt: pgPaidAt,
+    paymentIntent: 'pi_pg_104',
+    email: 'pg@example.com',
+    customerName: 'PG Customer',
+    licenses: [],
+    ts: null,
+    items: pgSub.items,
+    subscriptionFromDate: pgSub.subscriptionFromDate,
+    subscriptionToDate: pgSub.subscriptionToDate,
+    stripeEventId: 'evt_pg_1',
+    stripeEventType: 'checkout.session.completed',
+  });
+  ok(res1.updated
+    && res1.order.subscriptionFromDate === pgPaidAt
+    && res1.order.subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 3)
+    && res1.order.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 1)
+    && res1.order.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 3),
+    'pgStore.markOrderPaidAtomic persists per-product and order subscription dates in PostgreSQL');
+
+  const resRetry = await pgStore.markOrderPaidAtomic(104, {
+    paidAt: '2099-01-01T00:00:00.000Z',
+    paymentIntent: 'pi_pg_104',
+    email: 'pg@example.com',
+    customerName: 'PG Customer',
+    licenses: [],
+    ts: null,
+    items: [{ id: 'order-flow-mastery', quantity: 9, subscriptionFromDate: '2099-01-01T00:00:00.000Z', subscriptionToDate: '2099-10-01T00:00:00.000Z' }],
+    subscriptionFromDate: '2099-01-01T00:00:00.000Z',
+    subscriptionToDate: '2099-10-01T00:00:00.000Z',
+    stripeEventId: 'evt_pg_2',
+    stripeEventType: 'payment_intent.succeeded',
+  });
+  ok(!resRetry.updated && resRetry.order.subscriptionFromDate === pgPaidAt && resRetry.order.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 3),
+    'pgStore ignores retry webhook with new event ID without overwriting original dates');
+
+  // 3. Full HTTP Checkout -> Webhook -> Retry -> Partner API -> Customer ID independence -> Refund flow
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-sub-e2e-'));
+  const dataDir = path.join(tmp, 'data');
+  const dlDir = path.join(tmp, 'dl');
+  fs.mkdirSync(dataDir, { recursive: true });
+  fs.mkdirSync(dlDir, { recursive: true });
+
+  // Seed 2 historical orders without paid_at (expired & pending) -> must remain null
+  fs.writeFileSync(path.join(dataDir, 'store.json'), JSON.stringify({
+    seq: 10,
+    orders: [
+      { id: 1, session_id: 'cs_hist_exp', token: 'tok_1', email: 'hist@example.com', amount: 4900, status: 'expired', items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 2 }], created_at: '2026-10-01T00:00:00.000Z', paid_at: null },
+      { id: 2, session_id: 'cs_hist_pend', token: 'tok_2', email: 'pend@example.com', amount: 3500, status: 'pending', items: [{ id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 1 }], created_at: '2026-10-02T00:00:00.000Z', paid_at: null },
+    ],
+    inbox: [], codes: [], posts: [], outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {},
+  }));
+
+  const envMock = path.join(tmp, '.env.prod.mock');
+  fs.writeFileSync(envMock, '');
+  const mockStripe = await makeFakeStripeServer();
+
+  for (const k of Object.keys(require.cache)) {
+    if (k.startsWith(twsDir) && !k.includes('node_modules')) delete require.cache[k];
+  }
+  const whSecret = 'whsec_sub_test_secret';
+  Object.assign(process.env, {
+    ENV_FILE: envMock,
+    STRIPE_SECRET_KEY: 'sk_test_sub_mock',
+    STRIPE_WEBHOOK_SECRET: whSecret,
+    STRIPE_MOCK_PORT: String(mockStripe.port),
+    STRIPE_CATALOG: 'off',
+    DATA_DIR: dataDir,
+    DL_DIR: dlDir,
+    DRY_RUN: 'true',
+    SMTP_HOST: '',
+    RESEND_API_KEY: '',
+    ADMIN_TOKEN: 'adm_sub_tok',
+    NATHAN_TOKEN: 'nath_sub_tok',
+    YOUTUBE_AUTO_POLL: 'off',
+  });
+
+  const app = require(path.join(twsDir, 'server.js'));
+  const srv = app.listen(0, '127.0.0.1');
+  await new Promise(r => srv.once('listening', r));
+  const base = 'http://127.0.0.1:' + srv.address().port;
+
+  try {
+    const keyRes = await fetch(base + '/api/admin/partner-keys', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer adm_sub_tok' },
+      body: JSON.stringify({ label: 'Sub Audit Key' }),
+    }).then(r => r.json());
+    const apiKey = keyRes.apiKey;
+
+    // Checkout multi-item cart: qty 1 + qty 2 + qty 3
+    const chk = await fetch(base + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          { id: 'order-flow-mastery', quantity: 1 },
+          { id: 'technical-analysis-blueprint', quantity: 2 },
+          { id: 'trader-psychology-discipline', quantity: 3 },
+        ],
+      }),
+    }).then(r => r.json());
+    const sid = chk.url.split('/').pop();
+    const sObj = mockStripe.getSession(sid);
+    const oid = Number(sObj.client_reference_id);
+
+    // Trigger webhook checkout.session.completed
+    const evt1 = JSON.stringify({
+      id: 'evt_sub_paid_1',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: sid,
+          client_reference_id: String(oid),
+          payment_status: 'paid',
+          payment_intent: sObj.payment_intent,
+          customer_details: { email: 'multi.sub@example.com', name: 'Multi Buyer' },
+        },
+      },
+    });
+    const wh1 = await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evt1, whSecret) },
+      body: evt1,
+    });
+    ok(wh1.status === 200, 'Stripe checkout.session.completed webhook accepted (200)');
+
+    // Read from Partner API (Customer ID removed for all new orders -> not_required!)
+    const partnerSingle = await fetch(base + '/api/partner/customers/' + oid, {
+      headers: { Authorization: 'Bearer ' + apiKey },
+    }).then(r => r.json());
+    const rec = partnerSingle.record;
+    const paidAt = rec.payment.paidAt;
+    const exp1 = subMod.addCalendarMonthsUtc(paidAt, 1);
+    const exp2 = subMod.addCalendarMonthsUtc(paidAt, 2);
+    const exp3 = subMod.addCalendarMonthsUtc(paidAt, 3);
+
+    ok(rec.customerIdVerification.status === 'not_required'
+      && rec.subscription.subscriptionFromDate === paidAt
+      && rec.subscription.subscriptionToDate === exp3
+      && rec.subscription.active === true
+      && rec.subscription.status === 'active',
+      'Order-level subscription dates computed from paid_at without Customer ID requirement');
+
+    ok(rec.products.length === 3
+      && rec.products[0].id === 'order-flow-mastery' && rec.products[0].quantity === 1
+      && rec.products[0].subscriptionFromDate === paidAt && rec.products[0].subscriptionToDate === exp1 && rec.products[0].subscriptionActive === true
+      && rec.products[1].id === 'technical-analysis-blueprint' && rec.products[1].quantity === 2
+      && rec.products[1].subscriptionFromDate === paidAt && rec.products[1].subscriptionToDate === exp2 && rec.products[1].subscriptionActive === true
+      && rec.products[2].id === 'trader-psychology-discipline' && rec.products[2].quantity === 3
+      && rec.products[2].subscriptionFromDate === paidAt && rec.products[2].subscriptionToDate === exp3 && rec.products[2].subscriptionActive === true,
+      'Each purchased product computes independent subscriptionFromDate/subscriptionToDate from its quantity');
+
+    // Replay same event AND send payment_intent.succeeded later -> dates must stay identical
+    await new Promise(r => setTimeout(r, 1100));
+    await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evt1, whSecret) },
+      body: evt1,
+    });
+    const evt2 = JSON.stringify({
+      id: 'evt_sub_pi_retry',
+      type: 'payment_intent.succeeded',
+      data: { object: { id: sObj.payment_intent, metadata: { tws_order_id: String(oid) } } },
+    });
+    await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evt2, whSecret) },
+      body: evt2,
+    });
+    const afterRetry = await fetch(base + '/api/partner/customers/' + oid, {
+      headers: { Authorization: 'Bearer ' + apiKey },
+    }).then(r => r.json());
+    ok(afterRetry.record.payment.paidAt === paidAt
+      && afterRetry.record.subscription.subscriptionFromDate === paidAt
+      && afterRetry.record.subscription.subscriptionToDate === exp3
+      && afterRetry.record.products[0].subscriptionToDate === exp1
+      && afterRetry.record.products[1].subscriptionToDate === exp2,
+      'Stripe webhook retries never overwrite original subscription dates');
+
+    // Verify historical unpaid/expired orders keep null dates
+    const listAll = await fetch(base + '/api/partner/customers', {
+      headers: { Authorization: 'Bearer ' + apiKey },
+    }).then(r => r.json());
+    const histExp = listAll.records.find(r => r.orderId === 1);
+    const histPend = listAll.records.find(r => r.orderId === 2);
+    ok(histExp && histExp.subscription.subscriptionFromDate === null && histExp.subscription.subscriptionToDate === null && !histExp.subscription.active
+      && histExp.products[0].subscriptionFromDate === null && histExp.products[0].subscriptionToDate === null
+      && histPend && histPend.subscription.subscriptionFromDate === null && !histPend.subscription.active,
+      'Historical expired and pending orders without paid_at receive no invented dates');
+
+    // New paid order activates product download immediately without Customer ID verification
+    const ordPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(sid)).then(r => r.json());
+    const dlInstant = await fetch(base + '/download/' + ordPub.token + '/order-flow-mastery');
+    ok(ordPub.ts === null && dlInstant.status === 200, 'New subscription order activates & unlocks download immediately without Customer ID');
+
+    console.log('\nSAMPLE_PARTNER_API_ACTIVE_RESPONSE:\n' + JSON.stringify(partnerSingle, null, 2));
+
+    // Refund webhook -> order & all products must NOT be treated as active subscriptions
+    const evtRef = JSON.stringify({
+      id: 'evt_sub_refund_1',
+      type: 'charge.refunded',
+      data: {
+        object: {
+          id: 'ch_sub_1',
+          payment_intent: sObj.payment_intent,
+          refunded: true,
+          amount_refunded: 1000,
+          metadata: { tws_order_id: String(oid) },
+        },
+      },
+    });
+    const whRef = await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evtRef, whSecret) },
+      body: evtRef,
+    });
+    const afterRef = await fetch(base + '/api/partner/customers/' + oid, {
+      headers: { Authorization: 'Bearer ' + apiKey },
+    }).then(r => r.json());
+    ok(whRef.status === 200
+      && afterRef.record.payment.status === 'refunded'
+      && afterRef.record.subscription.active === false
+      && afterRef.record.subscription.status === 'refunded'
+      && afterRef.record.products.every(p => p.subscriptionActive === false),
+      'Refunded order and all its products are marked inactive (subscriptionActive: false, status: refunded)');
+  } finally {
+    srv.close();
+    mockStripe.srv.close();
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  console.log(`\nSubscription Dates tests: ${pass} passed, ${fail} failed`);
+  process.exit(fail > 0 ? 1 : 0);
+}
+
+run().catch(e => { console.error(e); process.exit(1); });

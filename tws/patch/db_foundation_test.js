@@ -77,6 +77,8 @@ async function run() {
     'CREATE TABLE IF NOT EXISTS app_state',
     'CREATE TABLE IF NOT EXISTS stored_files',
     'data BYTEA NOT NULL',
+    'password_hash TEXT',
+    'CREATE TABLE IF NOT EXISTS customer_sessions',
   ];
   const missing = requiredTokens.filter((t) => !ddl.includes(t));
   ok(missing.length === 0, 'Complete SQL DDL includes all safety-review tables and columns' + (missing.length ? ' missing=' + missing.join(',') : ''));

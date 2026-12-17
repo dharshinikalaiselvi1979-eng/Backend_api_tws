@@ -78,6 +78,10 @@ function build(base, list, slugMap) {
       stripe_id: sp.id,
       price_id: !prob && sp.price && sp.price.id ? sp.price.id : ((loc && loc.price_id) || '')
     });
+    const indRaw = md.indicator != null ? String(md.indicator).trim() : ((loc && loc.indicator) || '');
+    if (indRaw) p.indicator = indRaw;
+    const sessRaw = Number(md.allowed_active_sessions != null ? md.allowed_active_sessions : (md.allowedActiveSessions != null ? md.allowedActiveSessions : (loc && loc.allowedActiveSessions)));
+    if (Number.isInteger(sessRaw) && sessRaw >= 1) p.allowedActiveSessions = sessRaw;
     if (md.tradestation != null && md.tradestation !== '') { if (truthy(md.tradestation)) p.tradestation = true; else delete p.tradestation; }
     if (!desc) issues.push({ level: 'info', product: p.name, text: 'No description yet. Add one in Stripe (Product > Description).' });
     if (!sp.image && !(loc && loc.image)) issues.push({ level: 'info', product: p.name, text: 'No image yet. Add one in Stripe (Product > Images); a placeholder is shown meanwhile.' });

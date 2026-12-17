@@ -41,7 +41,7 @@ function makeMockMigrationRunner() {
 
   async function query(sql, params = []) {
     const s = String(sql).replace(/\s+/g, ' ').trim();
-    if (/^(BEGIN|COMMIT|ROLLBACK|CREATE SEQUENCE|CREATE TABLE|CREATE INDEX)/.test(s)) return { rows: [], rowCount: 0 };
+    if (/^(BEGIN|COMMIT|ROLLBACK|CREATE SEQUENCE|CREATE TABLE|ALTER TABLE|CREATE INDEX)/.test(s)) return { rows: [], rowCount: 0 };
     if (/SELECT setval\(\s*'tws_global_seq'/.test(s)) {
       const floor = Number(params[0]);
       store.seq = Math.max(store.seq, floor);

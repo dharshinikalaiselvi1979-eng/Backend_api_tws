@@ -61,13 +61,20 @@ function makeFakePgPool() {
       return { rows: r ? [r] : [], rowCount: r ? 1 : 0 };
     }
     if (/^UPDATE orders SET status = 'paid'/.test(s)) {
-      const [orderId, paidAt, paymentIntent, email, customerName, licensesJson, tsJson] = params;
+      const [orderId, paidAt, paymentIntent, email, customerName, licensesJson, tsJson, itemsJson, subFrom, subTo] = params;
       const r = tables.orders.get(orderId);
       if (!r || !['pending', 'expired'].includes(r.status)) return { rows: [], rowCount: 0 };
       const updated = Object.assign({}, r, {
-        status: 'paid', paid_at: paidAt, payment_intent: paymentIntent || r.payment_intent,
-        email, customer_name: customerName, licenses: JSON.parse(licensesJson),
+        status: 'paid',
+        paid_at: r.paid_at || paidAt,
+        payment_intent: paymentIntent || r.payment_intent,
+        email,
+        customer_name: customerName,
+        licenses: JSON.parse(licensesJson),
         ts: tsJson ? JSON.parse(tsJson) : r.ts,
+        items: itemsJson ? JSON.parse(itemsJson) : r.items,
+        subscription_from_date: r.subscription_from_date || subFrom || null,
+        subscription_to_date: r.subscription_to_date || subTo || null,
       });
       tables.orders.set(orderId, updated);
       return { rows: [updated], rowCount: 1 };

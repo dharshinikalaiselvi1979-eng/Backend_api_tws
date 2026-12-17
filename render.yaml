@@ -42,6 +42,8 @@ services:
         sync: false
       - key: NATHAN_TOKEN
         sync: false
+      - key: CUSTOMER_AUTH_SECRET
+        sync: false # Required secret for customer Bearer access/refresh token signing in production
       - key: GOOGLE_CLIENT_ID
         sync: false
       - key: RESEND_API_KEY

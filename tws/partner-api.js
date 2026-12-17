@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const subscriptionMod = require('./subscription');
 
 const MAX_AUDIT_ENTRIES = 500;
 
@@ -198,23 +199,41 @@ module.exports = function registerPartnerApi(app, ctx) {
     const ts = o.ts || null;
     const verificationStatus = ts ? (ts.status || 'awaiting_id') : (tsReq ? 'awaiting_id' : 'not_required');
     const verifiedAt = ts && ts.status === 'active' ? (ts.verified_at || ts.decided_at || null) : null;
+    const nowRef = new Date();
+    const hasVerifiedPayment = o.status === 'paid' || o.status === 'refund_requested' || (o.status === 'refunded' && Boolean(o.paid_at));
+
+    const projectedProducts = items.map(it => {
+      const p = byId(it.id);
+      const itemSubFrom = hasVerifiedPayment && it.subscriptionFromDate ? it.subscriptionFromDate : null;
+      const itemSubTo = hasVerifiedPayment && it.subscriptionToDate ? it.subscriptionToDate : null;
+      return {
+        id: it.id,
+        name: it.name,
+        quantity: it.quantity,
+        tradestationRequired: !!(p && p.tradestation),
+        category: (p && p.category) || null,
+        format: (p && p.format) || null,
+        subscriptionFromDate: itemSubFrom,
+        subscriptionToDate: itemSubTo,
+        subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo, nowRef),
+      };
+    });
+
+    const itemFroms = projectedProducts.map(x => x.subscriptionFromDate).filter(Boolean).sort();
+    const itemTos = projectedProducts.map(x => x.subscriptionToDate).filter(Boolean).sort();
+    const subFrom = hasVerifiedPayment
+      ? (o.subscriptionFromDate || (ts && ts.subscriptionFromDate) || itemFroms[0] || null)
+      : null;
+    const subTo = hasVerifiedPayment
+      ? (o.subscriptionToDate || (ts && ts.subscriptionToDate) || (itemTos.length ? itemTos[itemTos.length - 1] : null) || null)
+      : null;
 
     return {
       orderId: o.id,
       customerName: o.customer_name || '',
       customerEmail: o.email || '',
       deliveryEmail: (ts && ts.delivery_email) || null,
-      products: items.map(it => {
-        const p = byId(it.id);
-        return {
-          id: it.id,
-          name: it.name,
-          quantity: it.quantity,
-          tradestationRequired: !!(p && p.tradestation),
-          category: (p && p.category) || null,
-          format: (p && p.format) || null,
-        };
-      }),
+      products: projectedProducts,
       payment: {
         status: o.status || 'pending',
         amountCents: Number.isFinite(o.amount) ? o.amount : null,
@@ -232,8 +251,10 @@ module.exports = function registerPartnerApi(app, ctx) {
         downloadedAt: (ts && ts.downloaded_at) || null,
       },
       subscription: {
-        subscriptionFromDate: o.subscriptionFromDate || (ts && ts.subscriptionFromDate) || null,
-        subscriptionToDate: o.subscriptionToDate || (ts && ts.subscriptionToDate) || null,
+        subscriptionFromDate: subFrom,
+        subscriptionToDate: subTo,
+        active: subscriptionMod.isSubscriptionActive(o.status, subFrom, subTo, nowRef),
+        status: subscriptionMod.getSubscriptionStatus(o.status, subFrom, subTo, nowRef),
         timestamps: {
           paidAt: o.paid_at || null,
           customerIdSubmittedAt: (ts && ts.submitted_at) || null,

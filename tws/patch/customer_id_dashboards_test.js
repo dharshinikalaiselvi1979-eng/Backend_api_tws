@@ -101,6 +101,23 @@ async function run() {
 
   const mockEnv = path.join(tmp, '.env.mock');
   fs.writeFileSync(mockEnv, '');
+
+  // Pre-seed 3 historical Customer ID orders so Admin/Nathan Customer ID dashboard workflows are verified cleanly
+  const seededOrders = [];
+  for (let i = 1; i <= 3; i++) {
+    const sid = 'cs_test_' + i;
+    sessions[sid] = { id: sid, object: 'checkout.session', url: 'https://checkout.stripe.test/' + sid, payment_status: 'unpaid', status: 'open' };
+    seededOrders.push({
+      id: i, session_id: sid, token: 'tok_hist_dash_' + i, payment_intent: null, email: '', customer_name: '',
+      amount: 4900, status: 'pending', items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 }],
+      licenses: [], code: '', discount: 0, base: '', userId: null, refund_reason: '', admin_note: '',
+      ts: { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] },
+      created_at: new Date().toISOString(), paid_at: null,
+    });
+  }
+  fs.writeFileSync(path.join(DATA, 'store.json'), JSON.stringify({
+    seq: 20, orders: seededOrders, inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {}
+  }));
   process.env.ENV_FILE = mockEnv;
   Object.assign(process.env, {
     STRIPE_SECRET_KEY: 'sk_test_dash_audit',
@@ -175,8 +192,7 @@ async function run() {
     ok(adminFullCheck.every(x => x.s === 200), 'Admin token retains full access (200) to all admin endpoints');
     ok(fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8').includes('NATHAN_TABS') && !fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8').match(/NATHAN_TABS\s*=.*(orders|users|refunds|stripe|codes|emails|assistant|blog|strategies|messages)/), 'Nathan UI tabs exclude admin-only financial, customer, CMS & outbox sections');
 
-    // --- 2. Order 1: Customer checkout -> submits ID -> Duplicate submission guarded -> Admin verifies ---
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
+    // --- 2. Order 1: Historical Customer ID order -> submits ID -> Duplicate submission guarded -> Admin verifies ---
     await fetch(M + '/__pay/cs_test_1?cust1@example.com');
     await J('/api/order?session_id=cs_test_1');
     await waitFor(async () => (await parsedMail(m => m.to.includes('cust1@example.com') && /Order Has Been Received/i.test(m.subject))).length === 1);
@@ -228,7 +244,6 @@ async function run() {
 
     // --- 3. Order 2: Nathan verifies Customer ID ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_2?cust2@example.com');
     await J('/api/order?session_id=cs_test_2');
     await J('/api/order/customer-id', { session_id: 'cs_test_2', customer_id: '22334455', confirm_id: '22334455' });
@@ -245,7 +260,6 @@ async function run() {
 
     // --- 4. Order 3: Nathan rejects Customer ID -> no Verified or Pack email -> Customer corrects & resubmits ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_3?cust3@example.com');
     await J('/api/order?session_id=cs_test_3');
     await J('/api/order/customer-id', { session_id: 'cs_test_3', customer_id: '33445566', confirm_id: '33445566' });

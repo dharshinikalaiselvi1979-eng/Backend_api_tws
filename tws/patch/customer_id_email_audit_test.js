@@ -88,6 +88,23 @@ async function run() {
 
   const mockEnv = path.join(tmp, '.env.mock');
   fs.writeFileSync(mockEnv, '');
+
+  // Pre-seed 7 historical orders with legacy o.ts so historical Customer ID email & Admin/Nathan workflows are verified cleanly
+  const seededOrders = [];
+  for (let i = 1; i <= 7; i++) {
+    const sid = 'cs_test_' + i;
+    sessions[sid] = { id: sid, object: 'checkout.session', url: 'https://checkout.stripe.test/' + sid, payment_status: 'unpaid', status: 'open' };
+    seededOrders.push({
+      id: i, session_id: sid, token: 'tok_hist_cid_' + i, payment_intent: null, email: '', customer_name: '',
+      amount: 4900, status: 'pending', items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 }],
+      licenses: [], code: '', discount: 0, base: '', userId: null, refund_reason: '', admin_note: '',
+      ts: { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] },
+      created_at: new Date().toISOString(), paid_at: null,
+    });
+  }
+  fs.writeFileSync(path.join(DATA, 'store.json'), JSON.stringify({
+    seq: 20, orders: seededOrders, inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {}
+  }));
   Object.assign(process.env, {
     ENV_FILE: mockEnv,
     STRIPE_SECRET_KEY: 'sk_test_audit_mock',
@@ -139,8 +156,7 @@ async function run() {
   };
 
   try {
-    // --- Case A: Missing ZIP behavior (Point 7) ---
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
+    // --- Case A: Missing ZIP behavior (Point 7) on historical Customer ID order ---
     await fetch(M + '/__pay/cs_test_1?missing@example.com');
     await J('/api/order?session_id=cs_test_1');
     const badCid = await J('/api/order/customer-id', { session_id: 'cs_test_1', customer_id: '123456', confirm_id: '654321' });
@@ -164,7 +180,6 @@ async function run() {
     // --- Case B: Delivery email override + standard product ZIP + resend (Points 2, 3, 4, 5, 6, 8) ---
     fs.copyFileSync(FIXTURE, path.join(DL, 'order-flow-mastery.zip'));
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_2?buyer2@example.com');
     await J('/api/order?session_id=cs_test_2');
     const cidB = await J('/api/order/customer-id', {
@@ -196,7 +211,6 @@ async function run() {
 
     // --- Case C: SMTP delivery failure does NOT mark pack_sent_at (Points 6 & 7) ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_3?smtpfail@example.com');
     await J('/api/order?session_id=cs_test_3');
     await J('/api/order/customer-id', { session_id: 'cs_test_3', customer_id: '33445566', confirm_id: '33445566' });
@@ -220,7 +234,6 @@ async function run() {
 
     // --- Case D: Per-order custom zip priority (downloads/order-<id>.zip -> indicator-pack.zip) ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_4?customzip@example.com');
     await J('/api/order?session_id=cs_test_4');
     await J('/api/order/customer-id', { session_id: 'cs_test_4', customer_id: '44556677', confirm_id: '44556677' });
@@ -235,7 +248,6 @@ async function run() {
 
     // --- Case E: Reject / Unsuccessful verification emails customer without sending pack ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_5?reject@example.com');
     await J('/api/order?session_id=cs_test_5');
     await J('/api/order/customer-id', { session_id: 'cs_test_5', customer_id: '55667788', confirm_id: '55667788' });
@@ -249,7 +261,6 @@ async function run() {
 
     // --- Case F: Strict 4-email sequential delivery order (combined Order + Payment Confirmation, licence keys preserved) ---
     received.length = 0;
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_6?seq1@example.com');
     await J('/api/order?session_id=cs_test_6');
     await J('/api/order/customer-id', { session_id: 'cs_test_6', customer_id: '66778899', confirm_id: '66778899' });
@@ -302,7 +313,6 @@ async function run() {
     // --- Case G: Strict 4-email sequential delivery order when autoVerify is ON ---
     received.length = 0;
     await J('/api/nathan/settings', { autoVerify: true }, 'adm_audit_tok');
-    await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     await fetch(M + '/__pay/cs_test_7?seq2@example.com');
     await J('/api/order?session_id=cs_test_7');
     await J('/api/order/customer-id', { session_id: 'cs_test_7', customer_id: '77889900', confirm_id: '77889900' });

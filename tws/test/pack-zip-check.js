@@ -66,17 +66,16 @@ smtp.listen(0, '127.0.0.1', () => mock.listen(0, async () => {
     ok(c.s === 200, 'checkout started (fake Stripe)');
     await fetch(M + '/__pay/cs_test_1');
     const paid = (await J('/api/order?session_id=cs_test_1')).d;
-    ok(paid && paid.status === 'paid', 'payment marked paid');
-    const cid = await J('/api/order/customer-id', { session_id: 'cs_test_1', customer_id: '12345678', confirm_id: '12345678' });
-    ok(cid.s === 200, 'TradeStation Customer ID submitted');
-    const order = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
-    const ap = await J('/api/admin/licenses', { id: order.id, action: 'approve' }, 'secret');
-    ok(ap.s === 200, 'admin verified the licence');
-    await new Promise(r => setTimeout(r, 1500));
+    ok(paid && paid.status === 'paid' && paid.ts === null, 'payment marked paid without Customer ID step');
+    for (let w = 0; w < 40; w++) {
+      const cur = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
+      if (cur && cur.pack_sent_at) break;
+      await new Promise(r => setTimeout(r, 100));
+    }
 
     const after = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
-    ok(!!after.ts.pack_sent_at, 'pack marked as sent');
-    ok(!after.ts.pack_error, 'no pack error: ' + (after.ts.pack_error || 'none'));
+    ok(!!after.pack_sent_at, 'pack marked as sent');
+    ok(!after.pack_error, 'no pack error: ' + (after.pack_error || 'none'));
 
     // Find the pack email by its subject, then read it properly.
     let packMail = null, parsed = null;
