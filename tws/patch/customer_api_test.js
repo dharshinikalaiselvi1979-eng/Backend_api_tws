@@ -432,9 +432,11 @@ async function run() {
     ok(nathData.s === 200 && nathData.d.orders.some(x => x.id === 100 && x.ts && x.ts.id === '55566677'),
       'Historical Customer ID order #100 remains preserved on Admin/Nathan dashboards');
 
-    // 11. Activation / Dashboard UI & Pack email template checks
+    // 11. Activation, Subscriptions tab, Assistant KB, & Pack email template checks
     const dashJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
+    const rocketJs = fs.readFileSync(path.join(twsDir, 'public', 'rocket.js'), 'utf8');
     const actHtml = fs.readFileSync(path.join(twsDir, 'public', 'activate.html'), 'utf8');
+    const asstJs = fs.readFileSync(path.join(twsDir, 'assistant.js'), 'utf8');
     const packTpl = require(path.join(twsDir, 'tws-emails', 'templates', 'packSent.js'));
     const subPackOut = packTpl({
       customerName: 'Alice Trader',
@@ -444,9 +446,12 @@ async function run() {
     });
     ok(dashJs.includes('dashPasswordSection') && dashJs.includes('/api/auth/set-password') && dashJs.includes('confirmPassword')
       && dashJs.includes('subPanel') && dashJs.includes('fmtSubDate')
+      && dashJs.includes('dashSubscriptions') && dashJs.includes('showSubscriptions') && dashJs.includes('remainingPeriodLabel')
+      && !rocketJs.includes('Activate indicator')
+      && !asstJs.includes('are licensed to one TradeStation Customer ID')
       && !actHtml.includes('Add your TradeStation Customer ID to activate')
       && subPackOut.html.includes('Subscription active') && !subPackOut.html.includes('Customer ID entered'),
-      'Activation page, dashboard password UI, and subscription pack email reflect Customer ID-free flow while preserving legacy support');
+      'Activation page, Subscriptions tab, assistant KB, password UI, and pack email reflect Customer ID-free flow while preserving legacy support');
 
     // 12. Production fail-safe check: NODE_ENV=production without CUSTOMER_AUTH_SECRET fails safely on startup
     const prodFailRun = spawnSync(process.execPath, ['-e', "require('./server.js')"], {

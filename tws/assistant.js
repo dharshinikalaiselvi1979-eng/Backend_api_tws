@@ -187,7 +187,7 @@ module.exports = function mountAssistant(app, c) {
     const guidesOnly = products.filter(p => !p.tradestation), inds = products.filter(p => p.tradestation);
     fact('f-catalog', 'Guides and indicators on the site', `Paid PDF guides are sold in the shop (/products). There are ${guidesOnly.length} guides: ${guidesOnly.map(p => p.name).join('; ')}.${inds.length ? ' Indicators for TradeStation: ' + inds.map(p => `${p.name} (/p/${p.id})`).join('; ') + '.' : ''} The blog (/blog) has free educational articles.`, '/products');
     out[out.length - 1].brief = `We have ${guidesOnly.length} PDF guides${inds.length ? ' and ' + inds.length + ' TradeStation indicator' + (inds.length > 1 ? 's' : '') : ''}, plus free articles you can read online.`;
-    if (inds.length) fact('f-indicator', 'TradeStation indicators, Customer ID and activation', `Our indicators (${inds.map(p => p.name).join('; ')}) run inside TradeStation and are licensed to one TradeStation Customer ID, so they work on your account only. After paying, open the Activate page (/activate.html) or your order page and enter your TradeStation Customer ID (the number on your TradeStation account) and the email where you want the pack sent. We check it, usually within one business day, then email the indicator pack as a zip file. You can also download it from your order page once it is verified. A wrong number can be edited while it is waiting. We never ask for your TradeStation password, and we are not affiliated with TradeStation. You need your own TradeStation account.`, '/activate.html');
+    if (inds.length) fact('f-indicator', 'Subscriptions, indicators and activation', `Our indicators and guides (${inds.map(p => p.name).join('; ')}) activate automatically as calendar-month subscriptions when Stripe confirms payment (quantity 1 = 1 month, quantity 2 = 2 months). New purchases do not require a TradeStation Customer ID: view your subscription start/end dates and download your product pack right away on your Subscriptions page (/activate.html) or Dashboard (/dashboard.html#subscriptions). Legacy orders placed under the earlier Customer ID flow remain supported on their order pages. We never ask for your TradeStation password, and we are not affiliated with TradeStation.`, '/activate.html');
     fact('f-site', 'Using the website', 'The Day and Night buttons at the top right switch the site between a light and a dark look. The cart icon opens your cart. Your dashboard (/dashboard.html) shows your orders and where each one is, and Find my orders (/find-orders.html) emails you a link if you lost yours.', '/');
     const K = knowledge();
     (K.faq || []).forEach((q, i) => out.push({ id: 'q-' + i, type: 'fact', title: q.title, text: fill(q.text), url: q.url || '', brief: gist(fill(q.text)) }));
@@ -392,7 +392,7 @@ RULES
         ? `${hi} I can see you own ${names.join(' and ')}. Ask me anything about ${names.length > 1 ? 'them' : 'it'}, or about orders, downloads and refunds.`
         : hi + ' I am the Trader WorkStation assistant. Ask me about our guides' + (products.some(p => p.tradestation) ? ', indicators' : '') + ', blog articles, live sessions, orders, downloads or refunds. New to trading? Just say so and I will suggest where to start.';
       const chips = names.length ? [`How do I get the most out of ${names[0]}?`, 'What should I read next?', 'How do refunds work?']
-        : ['I am new, where do I start?', 'How do refunds work?', products.some(p => p.tradestation) ? 'How do I activate my indicator?' : 'What is new on the site?', 'How do I join the live session?'];
+        : ['I am new, where do I start?', 'How do refunds work?', products.some(p => p.tradestation) ? 'How do subscriptions work?' : 'What is new on the site?', 'How do I join the live session?'];
       res.json({ enabled: true, ai: !!provider(), greeting, chips, owned: owned.map(byId).filter(Boolean).map(p => ({ id: p.id, name: p.name })), suggestions: recommend(owned, page) });
     } catch (e) { next(e); }
   });
@@ -406,7 +406,7 @@ RULES
     const uOrds = me ? (resolveUserOrders ? await resolveUserOrders(me) : userOrders(me)) : [];
     const owned = ownedFrom([].concat(b.orders || [], uOrds.filter(isPaidLike).map(o => o.session_id))), page = pageItem(b.page), ownedP = owned.map(byId).filter(Boolean);
     const reply = (text, mode, sug, more) => { res.json({ reply: text, mode, suggestions: sug || [], more: more || '' }); log(message, mode, owned.length); };
-    const hasInd = products.some(p => p.tradestation), canDo = 'I can help you choose a guide, explain how orders, downloads and refunds work' + (hasInd ? ', or help you activate an indicator' : '') + '.';
+    const hasInd = products.some(p => p.tradestation), canDo = 'I can help you choose a guide, explain how orders, downloads and refunds work' + (hasInd ? ', or explain how indicator subscriptions work' : '') + '.';
     if (RE_SMALL.test(message)) return reply(/bye|thank|thx/i.test(message) ? 'You are welcome! Ask me anything else about the site whenever you like.' : 'Hi there! ' + canDo + ' What brings you here today?', 'smalltalk');
     if (RE_HOWRU.test(message)) return reply('I am doing well, thank you for asking! ' + canDo + ' What would you like to know?', 'smalltalk');
     if (RE_HELP.test(message)) return reply('Happy to help! ' + canDo + ' What do you need?', 'smalltalk');

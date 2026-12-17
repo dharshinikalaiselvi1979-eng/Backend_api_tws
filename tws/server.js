@@ -425,7 +425,7 @@ async function reconcile(o, stripeEv) {
   } catch (e) { console.error('reconcile failed:', e.message); }
 }
 const publicOrder = o => ({
-  status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
+  id: o.id, status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
   licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
   paid_at: o.paid_at || null,
   subscriptionFromDate: o.subscriptionFromDate || null,
@@ -914,6 +914,7 @@ app.get('/api/my-orders', async (req, res, next) => {
     const ordersList = pg ? await pg.listOrders() : db.orders;
     res.json(ordersList.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
       .map(o => ({
+        id: o.id,
         session_id: o.session_id,
         created_at: o.created_at,
         status: o.status,
@@ -1065,6 +1066,7 @@ app.get('/api/auth/orders', async (req, res, next) => {
     res.set('Cache-Control', 'no-store'); const u = await resolveCurrentUser(req); if (!u) return err(res, 401, 'Please sign in.');
     const list = await resolveUserOrders(u);
     res.json(list.reverse().map(o => ({
+      id: o.id,
       session_id: o.session_id,
       created_at: o.created_at,
       status: o.status,

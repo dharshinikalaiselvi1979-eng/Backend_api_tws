@@ -26,19 +26,35 @@
     }
     return { status: 'none', label: st === 'refund_requested' ? 'Refund requested' : 'Paid', chipClass: 'ok', from: from, to: to, active: true };
   }
+  function remainingPeriodLabel(info) {
+    if (!info) return '—';
+    if (info.status === 'refunded') return 'Access revoked';
+    if (info.status === 'expired') return info.to ? 'Ended ' + fmtSubDate(info.to) : 'Expired';
+    if (info.status === 'active' && info.to) {
+      var ms = Date.parse(info.to) - Date.now();
+      if (!isNaN(ms) && ms > 0) {
+        var days = Math.max(1, Math.ceil(ms / 86400000));
+        return days === 1 ? '1 day remaining' : days + ' days remaining';
+      }
+    }
+    return '—';
+  }
   function subPanel(o, sid, opts) {
     var info = subStatusOf(o);
     var items = Array.isArray(o.items) ? o.items : [];
     var rows = items.map(function (it) {
       var iSub = subStatusOf(o, it);
       var canDl = o.token && iSub.active && !(o.ts && o.ts.status !== 'active');
-      var dateNote = (iSub.from && iSub.to) ? ('Start: ' + fmtSubDate(iSub.from) + ' · End: ' + fmtSubDate(iSub.to)) : 'Payment confirmed';
+      var qty = Number(it.quantity || 1);
+      var dateNote = (iSub.from && iSub.to)
+        ? ('Qty ' + qty + ' (' + qty + (qty === 1 ? ' month' : ' months') + ') · ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
+        : 'Payment confirmed';
       var rightEl = canDl
         ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' })
         : h('span', { class: 'dash-chip ' + iSub.chipClass, text: iSub.status === 'expired' ? 'Expired' : iSub.status === 'refunded' ? 'Refunded' : 'Unavailable' });
       return h('div', { class: 'sub-item-row' },
         h('div', {},
-          h('strong', { text: it.name + (it.quantity > 1 ? ' × ' + it.quantity : '') }),
+          h('strong', { text: it.name + (qty > 1 ? ' × ' + qty : '') }),
           h('div', { class: 'note', text: dateNote })),
         rightEl);
     });
@@ -503,22 +519,22 @@
           .then(function (list) { drawDash(user, list.filter(Boolean), x[2].enabled); });
       });
     };
-    var dashTab = location.hash === '#refunds' ? 'refunds' : 'orders';
+    var dashTab = location.hash === '#refunds' ? 'refunds' : location.hash === '#subscriptions' ? 'subscriptions' : 'orders';
     var drawDash = function (user, list, gEnabled) {
       dash.textContent = '';
-      var tabBar = h('div', { class: 'dash-tabs', role: 'tablist', style: 'display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px' }, [['orders', 'Orders'], ['refunds', 'Refunds']].map(function (tb) {
+      var tabBar = h('div', { class: 'dash-tabs', role: 'tablist', style: 'display:flex;gap:8px;flex-wrap:wrap;margin:0 0 18px' }, [['orders', 'Orders'], ['subscriptions', 'Subscriptions'], ['refunds', 'Refunds']].map(function (tb) {
         return h('button', { type: 'button', role: 'tab', 'data-tab': tb[0], class: 'btn-sm ghost', style: 'cursor:pointer', text: tb[1], onclick: function () { dashTab = tb[0]; setTab(); } });
       }));
-      var ordersPane = h('div', { id: 'dashOrders' }), refundsPane = h('div', { id: 'dashRefunds' });
+      var ordersPane = h('div', { id: 'dashOrders' }), subPane = h('div', { id: 'dashSubscriptions' }), refundsPane = h('div', { id: 'dashRefunds' });
       var setTab = function () {
-        ordersPane.hidden = dashTab !== 'orders'; refundsPane.hidden = dashTab !== 'refunds';
+        ordersPane.hidden = dashTab !== 'orders'; subPane.hidden = dashTab !== 'subscriptions'; refundsPane.hidden = dashTab !== 'refunds';
         tabBar.querySelectorAll('button').forEach(function (b) { var on = b.getAttribute('data-tab') === dashTab; b.setAttribute('aria-selected', String(on)); b.classList.toggle('active', on); });
       };
-      dash.appendChild(tabBar); dash.appendChild(ordersPane); dash.appendChild(refundsPane);
+      dash.appendChild(tabBar); dash.appendChild(ordersPane); dash.appendChild(subPane); dash.appendChild(refundsPane);
       var first = user ? String(user.name || user.email).split(' ')[0] : '';
       var t = document.getElementById('dashTitle'); if (t) t.textContent = user ? 'Welcome back, ' + first : 'Your dashboard';
       list.sort(function (a, b) { var n = function (x) { return x.o.ts && (x.o.ts.status === 'awaiting_id' || x.o.ts.status === 'rejected') ? 0 : 1; }; return n(a) - n(b) || String(b.o.placed_at).localeCompare(String(a.o.placed_at)); });
-      showRefunds(list); setTab();
+      showSubscriptions(list); showRefunds(list); setTab();
       var active = list.filter(function (x) { return x.o.status !== 'refunded'; });
       var need = active.filter(function (x) { return x.o.ts && (x.o.ts.status === 'awaiting_id' || x.o.ts.status === 'rejected'); }).length;
       var wait = active.filter(function (x) { return x.o.ts && x.o.ts.status === 'pending'; }).length;
@@ -594,11 +610,54 @@
           chip),
         form);
     };
-    // ---- Refunds tab: customers apply here (reason, Customer ID, zip email, date paid, PDF proof) ----
+    // ---- Subscriptions tab: one card per purchased product with real dates, duration & remaining period ----
+    var showSubscriptions = function (list) {
+      var pane = $('#dashSubscriptions'); if (!pane) return; pane.textContent = '';
+      pane.appendChild(h('h2', { class: 'dash-h', style: 'margin-top:0', text: 'Subscriptions' }));
+      pane.appendChild(h('p', { class: 'note', text: 'Each purchased product is listed separately with its quantity duration, start date, end date, status, and remaining period.' }));
+      var entries = [];
+      list.forEach(function (x) {
+        var o = x.o;
+        (Array.isArray(o.items) ? o.items : []).forEach(function (it) { entries.push({ o: o, s: x.s, it: it }); });
+      });
+      if (!entries.length) {
+        pane.appendChild(h('div', { class: 'panel empty-state', style: 'margin-top:14px' },
+          h('h3', { text: 'No subscriptions yet' }),
+          h('p', { class: 'empty-desc', text: 'Purchase any indicator or trading guide to activate your subscription immediately after payment.' }),
+          h('a', { class: 'btn-primary btn-sm', href: '/products', text: 'Browse products' })));
+        return;
+      }
+      entries.forEach(function (e) {
+        var o = e.o, it = e.it, qty = Number(it.quantity || 1);
+        var iSub = subStatusOf(o, it);
+        var legacyLocked = !!(o.ts && o.ts.products && o.ts.products.indexOf(it.id) > -1 && o.ts.status !== 'active');
+        var statusLabel = legacyLocked ? ({ awaiting_id: 'Legacy Customer ID needed', pending: 'Pending verification', rejected: 'Customer ID needs correction', revoked: 'Access removed' }[o.ts.status] || iSub.label) : iSub.label;
+        var chipCls = 'dash-chip ' + (legacyLocked ? 'hot' : iSub.chipClass);
+        var canDl = o.token && iSub.active && !legacyLocked;
+        var durText = (iSub.from && iSub.to) ? ('Qty ' + qty + ' · ' + qty + (qty === 1 ? ' calendar month' : ' calendar months')) : ('Qty ' + qty + ' (Legacy order)');
+        var card = h('div', { class: 'panel dash-order', style: 'margin-top:14px' },
+          h('div', { class: 'dash-oh' },
+            h('div', {},
+              h('strong', { text: it.name }),
+              h('div', { class: 'note', text: (o.id ? 'Order #' + o.id + ' · ' : '') + (o.placed_at ? 'Paid ' + fmtSubDate(o.placed_at) : 'Payment date unavailable') })),
+            h('div', { class: 'dash-or' },
+              h('span', { class: chipCls, text: statusLabel }),
+              canDl ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' }) : null,
+              h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(e.s), text: 'Open order' }))),
+          h('div', { class: 'sub-grid' },
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Duration' }), h('div', { class: 'v', text: durText })),
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription from' }), h('div', { class: 'v', text: fmtSubDate(iSub.from) })),
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription to' }), h('div', { class: 'v', text: fmtSubDate(iSub.to) })),
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Remaining period' }), h('div', { class: 'v', text: remainingPeriodLabel(iSub) }))));
+        pane.appendChild(card);
+      });
+    };
+    // ---- Refunds tab: customers apply here (reason, Customer ID only for legacy orders, zip email, date paid, PDF proof) ----
     var showRefunds = function (list) {
       var pane = $('#dashRefunds'); if (!pane) return; pane.textContent = '';
+      var hasLegacyTs = list.some(function (x) { return !!x.o.ts; });
       pane.appendChild(h('h2', { class: 'dash-h', text: 'Refunds' }));
-      pane.appendChild(h('p', { class: 'note', text: 'Ask for a full refund within the refund window. Tell us why, add your TradeStation Customer ID for indicator orders, and attach proof of payment (PDF) if you have it. We will email you each step.' }));
+      pane.appendChild(h('p', { class: 'note', text: hasLegacyTs ? 'Ask for a full refund within the refund window. Tell us why, include your TradeStation Customer ID for legacy indicator orders, and attach proof of payment (PDF) if you have it. We will email you each step.' : 'Ask for a full refund within the refund window. Tell us why and attach proof of payment (PDF) if you have it. We will email you each step.' }));
       if (!list.length) { pane.appendChild(h('div', { class: 'panel empty-state' }, h('p', { class: 'empty-desc', text: 'You do not have any orders yet, so there is nothing to refund.' }))); return; }
       list.forEach(function (x) { pane.appendChild(refundCard(x)); });
     };
