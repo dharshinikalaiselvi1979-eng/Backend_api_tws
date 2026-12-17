@@ -210,6 +210,8 @@ module.exports = function registerPartnerApi(app, ctx) {
         id: it.id,
         name: it.name,
         quantity: it.quantity,
+        durationMonths: subscriptionMod.resolveItemDurationMonths(it),
+        amountCents: Number.isFinite(it.amountCents) ? it.amountCents : null,
         tradestationRequired: !!(p && p.tradestation),
         category: (p && p.category) || null,
         format: (p && p.format) || null,

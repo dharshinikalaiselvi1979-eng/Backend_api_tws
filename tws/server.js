@@ -237,7 +237,7 @@ const orderLink = o => {
   return b + '/success.html?session_id=' + o.session_id;
 };
 const orderProductSummary = o => (o && o.items && o.items.length)
-  ? o.items.map(i => (i.quantity > 1 ? `${i.name} × ${i.quantity}` : i.name)).join(', ')
+  ? o.items.map(i => (i.quantity > 1 ? `${i.name} × ${i.quantity}` : i.name) + (i.durationMonths ? ` (${i.durationMonths} mo${i.durationMonths > 1 ? 's' : ''})` : '')).join(', ')
   : 'Trader WorkStation Pack';
 
 const orderMailChains = new Map();
@@ -438,8 +438,13 @@ function cartItems(items) {
   const saved = [];
   for (const it of items) {
     const p = it && byId(it.id), q = it && it.quantity;
+    const hasDur = it && it.durationMonths !== undefined && it.durationMonths !== null;
+    const d = hasDur ? Number(it.durationMonths) : null;
     if (!p || !Number.isInteger(q) || q < 1 || q > 10 || saved.some(s => s.id === p.id)) return { error: 'Invalid item in cart.' };
-    saved.push({ id: p.id, name: p.name, quantity: q });
+    if (hasDur && (!Number.isInteger(d) || d < 1 || d > 12)) return { error: 'Invalid subscription duration (choose 1 to 12 months).' };
+    saved.push(hasDur
+      ? { id: p.id, name: p.name, quantity: q, durationMonths: d, _explicitDuration: true }
+      : { id: p.id, name: p.name, quantity: q });
   }
   return { saved };
 }
@@ -454,10 +459,20 @@ function findCode(raw) {
 function priceCart(saved, code) {
   let subtotal = 0, total = 0; const lines = [];
   for (const s of saved) {
-    const p = byId(s.id), base = Math.round(p.price * 100), unit = code ? Math.max(50, Math.round(base * (100 - code.percent) / 100)) : base;
-    subtotal += base * s.quantity; total += unit * s.quantity;
-    // Use the synced Stripe Price ID directly when no discount code or price override applies; otherwise use price_data.
-    const usePriceId = !code && p.price_id && priceOverride() == null;
+    const p = byId(s.id), base = Math.round(p.price * 100);
+    const months = s._explicitDuration ? s.durationMonths : 1;
+    const pkgBase = base * months;
+    const unit = code ? Math.max(50, Math.round(pkgBase * (100 - code.percent) / 100)) : pkgBase;
+    const lineSub = pkgBase * s.quantity;
+    const lineTot = unit * s.quantity;
+    subtotal += lineSub; total += lineTot;
+    s.unitMonthlyCents = base;
+    s.unitPackageCents = unit;
+    s.amountCents = lineTot;
+    s.durationMonths = s._explicitDuration ? s.durationMonths : s.quantity;
+    delete s._explicitDuration;
+    // Use the synced Stripe Price ID directly when single-month undiscounted without override; otherwise use calculated package price_data.
+    const usePriceId = !code && p.price_id && priceOverride() == null && months === 1;
     lines.push(usePriceId ? { quantity: s.quantity, price: p.price_id } : { quantity: s.quantity, price_data: Object.assign({ currency: 'usd', unit_amount: unit }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name, description: String(p.stripe_description || p.description || p.tagline || '').slice(0, 500) } }) });
   }
   return { lines, subtotal, total };

@@ -40,6 +40,7 @@ function makeFakeStripeServer() {
           payment_intent: 'pi_test_sub_' + seq,
           client_reference_id: params.get('client_reference_id') || '',
           metadata: { tws_order_id: params.get('metadata[tws_order_id]') || '' },
+          line_items_params: Object.fromEntries(params.entries()),
         };
         sessions.set(sid, s);
         return res.end(JSON.stringify(s));
@@ -414,10 +415,79 @@ async function run() {
     const rocketCss = fs.readFileSync(path.join(twsDir, 'public', 'rocket.css'), 'utf8');
     const pageJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
     const rocketJs = fs.readFileSync(path.join(twsDir, 'public', 'rocket.js'), 'utf8');
-    ok(subPageHtml.s === 200 && subRoute.status === 200 && subHtmlText.includes('id="plansGrid"') && subHtmlText.includes('/api/products') === false
-      && pageJs.includes('var plansGrid') && pageJs.includes('calendar months') && rocketJs.includes("'/subscriptions.html'")
+    ok(subPageHtml.s === 200 && subRoute.status === 200 && subHtmlText.includes('id="plansGrid"')
+      && pageJs.includes('PRESETS = [1, 2, 3, 4, 6, 12]') && pageJs.includes('Amount paid')
+      && rocketJs.includes('durationMonths') && rocketJs.includes("'/subscriptions.html'")
       && rocketCss.includes('.plans-grid') && rocketCss.includes('.plan-dur-group'),
-      'Subscription Plans page (/subscriptions.html), navbar link, calendar-month builder, and mobile CSS present');
+      'Subscription Plans page (/subscriptions.html), 1/2/3/4/6/12-month packages, cart duration separation, and My Subscriptions fields present');
+
+    // Explicit 1, 2, 3, 4, 6, 12-month calculations & multi-product checkout with separated quantity vs durationMonths
+    const durMonthsCheck = [1, 2, 3, 4, 6, 12].every(m =>
+      subMod.addCalendarMonthsUtc('2026-01-15T10:00:00.000Z', m) ===
+      new Date(Date.UTC(2026 + Math.floor(m / 12), m % 12, 15, 10, 0, 0)).toISOString()
+    );
+    const badDur0 = await fetch(base + '/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1, durationMonths: 0 }] }) });
+    const badDur13 = await fetch(base + '/api/checkout', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1, durationMonths: 13 }] }) });
+    ok(durMonthsCheck && badDur0.status === 400 && badDur13.status === 400,
+      '1, 2, 3, 4, 6, and 12-month calendar math accurate and out-of-range durations rejected (400)');
+
+    // Multi-product order separating quantity vs durationMonths:
+    // Item 1: order-flow-mastery ($49), quantity = 2 licenses, durationMonths = 12 => $49 * 12 = $588/seat, total $1,176.00 (117600c), 2 licence keys!
+    // Item 2: technical-analysis-blueprint ($35), quantity = 1 license, durationMonths = 4 => $35 * 4 = $140/seat, total $140.00 (14000c), 1 licence key!
+    // Item 3: risk-management-playbook ($39), quantity = 1 license, durationMonths = 6 => $39 * 6 = $234/seat, total $234.00 (23400c), 1 licence key!
+    const pkgChk = await fetch(base + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          { id: 'order-flow-mastery', quantity: 2, durationMonths: 12 },
+          { id: 'technical-analysis-blueprint', quantity: 1, durationMonths: 4 },
+          { id: 'risk-management-playbook', quantity: 1, durationMonths: 6 },
+        ],
+      }),
+    }).then(r => r.json());
+    const pkgSid = pkgChk.url.split('/').pop();
+    const pkgSess = mockStripe.getSession(pkgSid);
+    const pkgOid = Number(pkgSess.client_reference_id);
+    const stripeLineOk = pkgSess.line_items_params['line_items[0][quantity]'] === '2'
+      && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '58800'
+      && pkgSess.line_items_params['line_items[1][quantity]'] === '1'
+      && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '14000'
+      && pkgSess.line_items_params['line_items[2][quantity]'] === '1'
+      && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '23400';
+
+    const evtPkg = JSON.stringify({
+      id: 'evt_sub_pkg_4_6_12',
+      type: 'checkout.session.completed',
+      data: {
+        object: {
+          id: pkgSid,
+          client_reference_id: String(pkgOid),
+          payment_status: 'paid',
+          payment_intent: pkgSess.payment_intent,
+          customer_details: { email: 'pkgbuyer@example.com', name: 'Package Buyer' },
+        },
+      },
+    });
+    await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evtPkg, whSecret) },
+      body: evtPkg,
+    });
+    const pkgOrderPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(pkgSid)).then(r => r.json());
+    const pkgPaidAt = pkgOrderPub.paid_at;
+    const pkgPartner = await fetch(base + '/api/partner/customers/' + pkgOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+    ok(stripeLineOk
+      && pkgOrderPub.amount === (117600 + 14000 + 23400)
+      && pkgOrderPub.licenses.length === 4
+      && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 117600
+      && pkgOrderPub.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 12)
+      && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 14000
+      && pkgOrderPub.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 4)
+      && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 23400
+      && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 6)
+      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 117600,
+      'Multi-product 4/6/12-month packages charge exact undiscounted Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute independent dates');
 
     // Refund webhook -> order & all products must NOT be treated as active subscriptions
     const evtRef = JSON.stringify({

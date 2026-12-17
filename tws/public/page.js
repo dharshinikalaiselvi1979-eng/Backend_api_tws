@@ -45,8 +45,10 @@
       var iSub = subStatusOf(o, it);
       var canDl = o.token && iSub.active;
       var qty = Number(it.quantity || 1);
+      var dur = Number(it.durationMonths || qty || 1);
+      var amt = (typeof it.amountCents === 'number') ? T.cents(it.amountCents) : (items.length === 1 && typeof o.amount === 'number' ? T.cents(o.amount) : '');
       var dateNote = (iSub.from && iSub.to)
-        ? ('Qty ' + qty + ' (' + qty + (qty === 1 ? ' month' : ' months') + ') · ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
+        ? ('Qty ' + qty + ' · ' + dur + (dur === 1 ? ' month' : ' months') + (amt ? ' (' + amt + ')' : '') + ' · ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
         : 'Payment confirmed';
       var rightEl = canDl
         ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' })
@@ -179,55 +181,57 @@
       var focusId = qs.get('product') || '';
       var cat = 'all', q = '', box = $('#plansFilters');
       var cats = ['all'].concat(all.map(function (p) { return p.category; }).filter(function (c, i, a) { return a.indexOf(c) === i; }));
-      var PRESETS = [1, 2, 3, 6];
-      var selectedQty = {};
-      all.forEach(function (p) { selectedQty[p.id] = 1; });
+      var PRESETS = [1, 2, 3, 4, 6, 12];
 
       function planCard(p) {
-        var qty = selectedQty[p.id] || 1;
+        var months = 1, qty = 1;
         var unitPrice = Number(p.price || 0);
         var msg = h('p', { class: 'msg', role: 'alert', style: 'margin:4px 0 0' });
-        var durSummary = h('strong', { text: qty + (qty === 1 ? ' calendar month' : ' calendar months') });
-        var totalEl = h('strong', { text: T.money(unitPrice * qty) });
-        var btnsBox = h('div', { class: 'plan-dur-group', role: 'group', 'aria-label': 'Subscription duration presets' });
-        var customSel = h('select', { class: 'plan-custom-sel', 'aria-label': 'Custom months quantity for ' + p.name }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
-          return h('option', { value: String(n), selected: n === qty ? 'selected' : null, text: n + (n === 1 ? ' month (Qty 1)' : ' months (Qty ' + n + ')') });
+        var pkgSummary = h('strong', { text: T.money(unitPrice) + ' (1 month × 1 license)' });
+        var totalEl = h('strong', { text: T.money(unitPrice) });
+        var btnsBox = h('div', { class: 'plan-dur-group', role: 'group', 'aria-label': 'Subscription duration packages' });
+        var customSel = h('select', { class: 'plan-custom-sel', 'aria-label': 'License quantity for ' + p.name }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
+          return h('option', { value: String(n), selected: n === qty ? 'selected' : null, text: n + (n === 1 ? ' license (Qty 1)' : ' licenses (Qty ' + n + ')') });
         }));
 
-        function syncQty(nextQ) {
-          qty = Math.min(10, Math.max(1, Number(nextQ) || 1));
-          selectedQty[p.id] = qty;
-          durSummary.textContent = qty + (qty === 1 ? ' calendar month' : ' calendar months');
-          totalEl.textContent = T.money(unitPrice * qty);
+        function sync() {
+          var pkgUnit = unitPrice * months;
+          var tot = pkgUnit * qty;
+          pkgSummary.textContent = months + (months === 1 ? ' month' : ' months') + ' × ' + qty + (qty === 1 ? ' license' : ' licenses');
+          totalEl.textContent = T.money(tot);
           customSel.value = String(qty);
           btnsBox.querySelectorAll('.plan-dur-btn').forEach(function (b) {
-            b.classList.toggle('active', Number(b.getAttribute('data-q')) === qty);
+            b.classList.toggle('active', Number(b.getAttribute('data-m')) === months);
           });
         }
 
-        PRESETS.forEach(function (n) {
+        PRESETS.forEach(function (m) {
           btnsBox.appendChild(h('button', {
             type: 'button',
-            class: 'plan-dur-btn' + (n === qty ? ' active' : ''),
-            'data-q': String(n),
-            text: n + (n === 1 ? ' mo' : ' mos'),
-            onclick: function () { syncQty(n); }
+            class: 'plan-dur-btn' + (m === months ? ' active' : ''),
+            'data-m': String(m),
+            text: m + (m === 1 ? ' mo · ' : ' mos · ') + T.money(unitPrice * m),
+            onclick: function () { months = m; sync(); }
           }));
         });
-        customSel.addEventListener('change', function () { syncQty(customSel.value); });
+        customSel.addEventListener('change', function () {
+          qty = Math.min(10, Math.max(1, Number(customSel.value) || 1));
+          sync();
+        });
 
         var subBtn = h('button', {
           type: 'button',
           class: 'btn-primary',
           text: 'Subscribe with Stripe',
-          onclick: function () { T.checkout([{ id: p.id, quantity: qty }], subBtn, msg); }
+          onclick: function () { T.checkout([{ id: p.id, quantity: qty, durationMonths: months }], subBtn, msg); }
         });
         var cartBtn = h('button', {
           type: 'button',
           class: 'btn-glass',
-          onclick: function () { T.add(p.id, qty); }
-        }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add to Cart' }));
+          onclick: function () { T.add(p.id, qty, months); }
+        }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add Plan to Cart' }));
 
+        sync();
         return h('article', { class: 'plan-card' + (focusId && (focusId === p.id || focusId === p.alias) ? ' plan-highlight' : '') },
           h('div', { class: 'plan-media' },
             h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, loading: 'lazy' })),
@@ -239,12 +243,12 @@
               h('div', { class: 'plan-price-unit' }, T.money(unitPrice), h('span', { text: ' / month' }))),
             h('h2', { class: 'plan-title' }, h('a', { href: '/p/' + p.id, style: 'color:inherit;text-decoration:none', text: p.name })),
             h('p', { class: 'plan-desc', text: p.tagline || p.description }),
-            h('div', { class: 'plan-dur-label', text: 'Choose duration (1 qty = 1 month)' }),
+            h('div', { class: 'plan-dur-label', text: 'Select subscription duration (standard catalog rate)' }),
             btnsBox,
-            h('div', { class: 'plan-custom-row' }, h('span', { text: 'Exact duration (1–10 months):' }), customSel),
+            h('div', { class: 'plan-custom-row' }, h('span', { text: 'Licenses / Quantity (1–10):' }), customSel),
             h('div', { class: 'plan-summary' },
-              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Selected duration' }), durSummary),
-              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Total billed once' }), totalEl)),
+              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Selected plan' }), pkgSummary),
+              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Total (undiscounted)' }), totalEl)),
             h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg)));
       }
 
@@ -597,11 +601,15 @@
       }
       entries.forEach(function (e) {
         var o = e.o, it = e.it, qty = Number(it.quantity || 1);
+        var dur = Number(it.durationMonths || qty || 1);
         var iSub = subStatusOf(o, it);
         var statusLabel = iSub.label;
         var chipCls = 'dash-chip ' + iSub.chipClass;
         var canDl = o.token && iSub.active;
-        var durText = (iSub.from && iSub.to) ? ('Qty ' + qty + ' · ' + qty + (qty === 1 ? ' calendar month' : ' calendar months')) : ('Qty ' + qty + ' (Order #' + o.id + ')');
+        var durText = dur + (dur === 1 ? ' calendar month' : ' calendar months');
+        var paidDisplay = (typeof it.amountCents === 'number')
+          ? T.cents(it.amountCents)
+          : (Array.isArray(o.items) && o.items.length === 1 && typeof o.amount === 'number' ? T.cents(o.amount) : '—');
         var card = h('div', { class: 'panel dash-order', style: 'margin-top:14px' },
           h('div', { class: 'dash-oh' },
             h('div', {},
@@ -613,7 +621,9 @@
               h('a', { class: 'btn-sm ghost', href: '/subscriptions.html?product=' + encodeURIComponent(it.id), text: iSub.active ? 'Extend' : 'Renew' }),
               h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(e.s), text: 'Open order' }))),
           h('div', { class: 'sub-grid' },
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Quantity' }), h('div', { class: 'v', text: String(qty) })),
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Duration' }), h('div', { class: 'v', text: durText })),
+            h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Amount paid' }), h('div', { class: 'v', text: paidDisplay })),
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription from' }), h('div', { class: 'v', text: fmtSubDate(iSub.from) })),
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription to' }), h('div', { class: 'v', text: fmtSubDate(iSub.to) })),
             h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Remaining period' }), h('div', { class: 'v', text: remainingPeriodLabel(iSub) }))));

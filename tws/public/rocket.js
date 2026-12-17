@@ -232,14 +232,52 @@
     }).catch(function () {});
   }
 
-  // ---- cart ----
+  // ---- cart (supports independent quantity + subscriptionMonths per product) ----
   var cart = {}; try { cart = JSON.parse(getLS('tws_cart', '{}')) || {}; } catch (e) { cart = {}; }
+  function normEntry(raw) {
+    if (typeof raw === 'number') { var q = Math.min(10, Math.max(0, Math.round(raw))); return q >= 1 ? { qty: q, months: null } : null; }
+    if (raw && typeof raw === 'object') {
+      var q2 = Math.min(10, Math.max(0, Math.round(Number(raw.qty) || 0)));
+      var mRaw = raw.months != null ? Math.round(Number(raw.months)) : null;
+      var m = (mRaw && mRaw >= 1 && mRaw <= 12) ? mRaw : null;
+      return q2 >= 1 ? { qty: q2, months: m } : null;
+    }
+    return null;
+  }
+  Object.keys(cart).forEach(function (id) { var e = normEntry(cart[id]); if (e) cart[id] = e; else delete cart[id]; });
   var store = [], applied = null, productsP = null;
   function products() { return productsP || (productsP = fetch('/api/products').then(function (r) { return r.json(); }).then(function (a) { store = a; return a; })); }
   function saveCart() { setLS('tws_cart', JSON.stringify(cart)); applied = null; render(); }
-  function add(id, qty) { var n = Number(qty); var step = (Number.isInteger(n) && n >= 1) ? Math.min(10, n) : 1; cart[id] = Math.min(10, (cart[id] || 0) + step); saveCart(); openCart(); }
-  function setQty(id, q) { if (q < 1) delete cart[id]; else cart[id] = Math.min(10, q); saveCart(); }
-  function items() { return Object.keys(cart).map(function (id) { return { id: id, quantity: cart[id] }; }); }
+  function add(id, qty, durationMonths) {
+    var n = Number(qty), step = (Number.isInteger(n) && n >= 1) ? Math.min(10, n) : 1;
+    var d = durationMonths != null ? Number(durationMonths) : null;
+    var cur = normEntry(cart[id]) || { qty: 0, months: null };
+    var nextQty = Math.min(10, cur.qty + step);
+    var nextMonths = (Number.isInteger(d) && d >= 1 && d <= 12) ? d : cur.months;
+    cart[id] = { qty: nextQty, months: nextMonths };
+    saveCart(); openCart();
+  }
+  function setQty(id, q) {
+    var cur = normEntry(cart[id]);
+    if (q < 1) delete cart[id];
+    else cart[id] = { qty: Math.min(10, q), months: cur ? cur.months : null };
+    saveCart();
+  }
+  function setMonths(id, m) {
+    var cur = normEntry(cart[id]); if (!cur) return;
+    var dm = Number(m);
+    cur.months = (Number.isInteger(dm) && dm >= 1 && dm <= 12) ? dm : null;
+    cart[id] = cur;
+    saveCart();
+  }
+  function items() {
+    return Object.keys(cart).map(function (id) {
+      var cur = normEntry(cart[id]); if (!cur) return null;
+      var out = { id: id, quantity: cur.qty };
+      if (cur.months != null) out.durationMonths = cur.months;
+      return out;
+    }).filter(Boolean);
+  }
   function post(url, body, token) {
     var hd = { 'Content-Type': 'application/json' }; if (token) hd.Authorization = 'Bearer ' + token;
     return fetch(url, { method: 'POST', headers: hd, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong.'); return d; }); });
@@ -258,11 +296,23 @@
     list.textContent = ''; totals.textContent = '';
     if (!ids.length) list.appendChild(h('li', { class: 'cart-empty-text', text: 'Your cart is currently empty.' }));
     ids.forEach(function (id) {
-      var p = store.filter(function (x) { return x.id === id; })[0]; if (!p) return;
-      total += p.price * cart[id]; count += cart[id];
-      list.appendChild(h('li', { class: 'cart-item-row' }, h('div', { class: 'cart-item-info' }, h('div', { class: 'cart-item-title', text: p.name }), h('div', { class: 'cart-item-price', text: money(p.price) + ' each' })),
-        h('div', { class: 'cart-item-controls' }, h('button', { class: 'cart-qty-btn', 'aria-label': 'Remove one', onclick: function () { setQty(id, cart[id] - 1); } }, '−'),
-          h('span', { class: 'cart-qty-num', text: String(cart[id]) }), h('button', { class: 'cart-qty-btn', 'aria-label': 'Add one', onclick: function () { setQty(id, cart[id] + 1); } }, '+'))));
+      var p = store.filter(function (x) { return x.id === id; })[0];
+      var cur = normEntry(cart[id]);
+      if (!p || !cur) return;
+      var pkgMonths = cur.months != null ? cur.months : 1;
+      var unitPkg = p.price * pkgMonths;
+      total += unitPkg * cur.qty; count += cur.qty;
+      var priceDesc = cur.months != null
+        ? (money(p.price) + '/mo × ' + cur.months + ' mo' + (cur.months > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each')
+        : (money(p.price) + ' each · ' + cur.qty + (cur.qty === 1 ? ' month' : ' months'));
+      var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
+        [1, 2, 3, 4, 6, 12].map(function (m) {
+          return h('option', { value: String(m), selected: (cur.months || (cur.qty <= 12 ? cur.qty : 1)) === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
+        }));
+      list.appendChild(h('li', { class: 'cart-item-row' }, h('div', { class: 'cart-item-info' }, h('div', { class: 'cart-item-title', text: p.name }), h('div', { class: 'cart-item-price', text: priceDesc }),
+        h('div', { style: 'margin-top:6px;display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--text-muted)' }, h('span', { text: 'Plan:' }), durSel)),
+        h('div', { class: 'cart-item-controls' }, h('button', { class: 'cart-qty-btn', 'aria-label': 'Remove one', onclick: function () { setQty(id, cur.qty - 1); } }, '−'),
+          h('span', { class: 'cart-qty-num', text: String(cur.qty) }), h('button', { class: 'cart-qty-btn', 'aria-label': 'Add one', onclick: function () { setQty(id, cur.qty + 1); } }, '+'))));
     });
     badge.textContent = count; badge.style.display = count ? '' : 'none';
     if (applied) {

@@ -73,6 +73,16 @@ function findRenewalStartIso(productId, startDate, existingCustomerOrders, exclu
   return bestIso;
 }
 
+function resolveItemDurationMonths(item) {
+  if (item && Number.isInteger(item.durationMonths) && item.durationMonths >= 1 && item.durationMonths <= 12) {
+    return item.durationMonths;
+  }
+  if (item && Number.isInteger(item.quantity) && item.quantity >= 1) {
+    return item.quantity;
+  }
+  return 1;
+}
+
 /**
  * Compute per-product and order-level subscription dates from a verified `paidAt` timestamp.
  * Preserves existing item/order dates if already set (idempotent across Stripe webhook retries),
@@ -93,12 +103,14 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCu
   const excludeId = existingOrder && existingOrder.id != null ? existingOrder.id : null;
   const nextItems = list.map(it => {
     const qty = Number.isInteger(it && it.quantity) && it.quantity >= 1 ? it.quantity : 1;
+    const durationMonths = resolveItemDurationMonths(it);
     const hasExisting = Boolean(it && it.subscriptionFromDate && it.subscriptionToDate);
     const renewalFrom = hasExisting ? null : findRenewalStartIso(it && it.id, startDate, existingCustomerOrders, excludeId);
     const fromIso = hasExisting ? it.subscriptionFromDate : (renewalFrom || (it && it.subscriptionFromDate) || startIso);
-    const toIso = hasExisting ? it.subscriptionToDate : (addCalendarMonthsUtc(fromIso, qty) || null);
+    const toIso = hasExisting ? it.subscriptionToDate : (addCalendarMonthsUtc(fromIso, durationMonths) || null);
     return Object.assign({}, it, {
       quantity: qty,
+      durationMonths,
       subscriptionFromDate: fromIso,
       subscriptionToDate: toIso,
     });
@@ -181,6 +193,7 @@ function matchesIndicatorQuery(query, product, item) {
 module.exports = {
   addCalendarMonthsUtc,
   buildOrderSubscriptions,
+  resolveItemDurationMonths,
   isSubscriptionActive,
   getSubscriptionStatus,
   toUnixSeconds,
