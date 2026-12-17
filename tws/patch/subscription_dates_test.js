@@ -415,11 +415,14 @@ async function run() {
     const rocketCss = fs.readFileSync(path.join(twsDir, 'public', 'rocket.css'), 'utf8');
     const pageJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
     const rocketJs = fs.readFileSync(path.join(twsDir, 'public', 'rocket.js'), 'utf8');
-    ok(subPageHtml.s === 200 && subRoute.status === 200 && subHtmlText.includes('id="plansGrid"')
+    ok(subPageHtml.s === 200 && subRoute.status === 200
+      && subHtmlText.includes('id="plansGrid"') && subHtmlText.includes('sub-galaxy-shell')
+      && subHtmlText.includes('id="subProductRail"') && subHtmlText.includes('id="plansCartSummary"') && subHtmlText.includes('sub-faq')
       && pageJs.includes('PRESETS = [1, 2, 3, 4, 6, 12]') && pageJs.includes('Amount paid')
-      && rocketJs.includes('durationMonths') && rocketJs.includes("'/subscriptions.html'")
-      && rocketCss.includes('.plans-grid') && rocketCss.includes('.plan-dur-group'),
-      'Subscription Plans page (/subscriptions.html), 1/2/3/4/6/12-month packages, cart duration separation, and My Subscriptions fields present');
+      && pageJs.includes('sub-tier-green') && pageJs.includes('sub-tier-purple') && pageJs.includes('sub-tier-galaxy') && pageJs.includes('Subscribe Now')
+      && rocketJs.includes('durationMonths') && rocketJs.includes('tws-cart') && rocketJs.includes("'/subscriptions.html'")
+      && rocketCss.includes('.plans-grid') && rocketCss.includes('.sub-tier-green') && rocketCss.includes('.sub-tier-purple') && rocketCss.includes('.sub-tier-galaxy'),
+      'Subscription Plans galaxy UI (/subscriptions.html), 1/2/3/4/6/12-month tier cards, cart sync, and My Subscriptions fields present');
 
     // Explicit 1, 2, 3, 4, 6, 12-month calculations & multi-product checkout with separated quantity vs durationMonths
     const durMonthsCheck = [1, 2, 3, 4, 6, 12].every(m =>

@@ -247,7 +247,7 @@
   Object.keys(cart).forEach(function (id) { var e = normEntry(cart[id]); if (e) cart[id] = e; else delete cart[id]; });
   var store = [], applied = null, productsP = null;
   function products() { return productsP || (productsP = fetch('/api/products').then(function (r) { return r.json(); }).then(function (a) { store = a; return a; })); }
-  function saveCart() { setLS('tws_cart', JSON.stringify(cart)); applied = null; render(); }
+  function saveCart() { setLS('tws_cart', JSON.stringify(cart)); applied = null; render(); try { window.dispatchEvent(new Event('tws-cart')); } catch (e) {} }
   function add(id, qty, durationMonths) {
     var n = Number(qty), step = (Number.isInteger(n) && n >= 1) ? Math.min(10, n) : 1;
     var d = durationMonths != null ? Number(durationMonths) : null;
@@ -407,6 +407,6 @@
     buildAssistant();
     products().then(render); render();
   }
-  window.TWS = { h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, checkout: checkout, post: post, products: products };
+  window.TWS = { h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
 })();

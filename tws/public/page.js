@@ -174,92 +174,214 @@
   if (path === '/' || path === '/index.html') { shopGrid('#productGrid', '#filters', false); fetch('/api/posts').then(function (r) { return r.json(); }).then(function (a) { fill('#posts', a.slice(0, 3), T.postcard); }); }
   if (path === '/products' || path === '/shop' || path === '/shop.html') shopGrid('#grid', '#filters', true);
 
-  // Subscription Plans page (/subscriptions.html)
+  // Subscription Plans page (/subscriptions.html) — JioHotstar-inspired dark galaxy plan selection
   var plansGrid = $('#plansGrid');
   if (plansGrid) {
     T.products().then(function (all) {
       var focusId = qs.get('product') || '';
-      var cat = 'all', q = '', box = $('#plansFilters');
+      var cat = 'all', q = '', box = $('#plansFilters'), rail = $('#subProductRail'), spot = $('#subProductSpotlight'), bagBox = $('#plansCartSummary');
       var cats = ['all'].concat(all.map(function (p) { return p.category; }).filter(function (c, i, a) { return a.indexOf(c) === i; }));
       var PRESETS = [1, 2, 3, 4, 6, 12];
+      var TIER_META = {
+        1: { cls: 'sub-tier-green', tag: 'Starter Monthly', badge: 'Short Term' },
+        2: { cls: 'sub-tier-green', tag: 'Two-Month Access', badge: 'Short Term' },
+        3: { cls: 'sub-tier-purple', tag: 'Quarterly Plan', badge: 'Medium Term' },
+        4: { cls: 'sub-tier-purple', tag: 'Extended Quarter', badge: 'Medium Term' },
+        6: { cls: 'sub-tier-galaxy', tag: 'Half-Year Access', badge: 'Long Term' },
+        12: { cls: 'sub-tier-galaxy sub-tier-featured', tag: 'Full-Year Access', badge: 'Galaxy Annual', rec: 'Recommended' }
+      };
+      var activeProd = (focusId && all.filter(function (x) { return x.id === focusId || x.alias === focusId; })[0]) || all[0] || null;
+      var cardQtyMap = {};
+      var bagDiscount = null;
 
-      function planCard(p) {
-        var months = 1, qty = 1;
-        var unitPrice = Number(p.price || 0);
+      function qtyStepper(val, onChange, labelPrefix) {
+        var cur = Math.min(10, Math.max(1, Number(val) || 1));
+        var lbl = h('span', { text: cur + (cur === 1 ? ' license' : ' licenses') });
+        var minus = h('button', { type: 'button', 'aria-label': 'Decrease ' + labelPrefix, text: '−', disabled: cur <= 1 ? 'disabled' : null });
+        var plus = h('button', { type: 'button', 'aria-label': 'Increase ' + labelPrefix, text: '+', disabled: cur >= 10 ? 'disabled' : null });
+        var set = function (next) {
+          cur = Math.min(10, Math.max(1, next));
+          lbl.textContent = cur + (cur === 1 ? ' license' : ' licenses');
+          minus.disabled = cur <= 1; plus.disabled = cur >= 10;
+          onChange(cur);
+        };
+        minus.addEventListener('click', function () { set(cur - 1); });
+        plus.addEventListener('click', function () { set(cur + 1); });
+        return { el: h('div', { class: 'sub-qty-stepper' }, minus, lbl, plus), set: set };
+      }
+
+      function renderSpotlight() {
+        if (!spot) return;
+        spot.textContent = '';
+        if (!activeProd) { spot.hidden = true; return; }
+        spot.hidden = false;
+        var defaultQty = cardQtyMap[activeProd.id + ':default'] || 1;
+        var masterStep = qtyStepper(defaultQty, function (nq) {
+          cardQtyMap[activeProd.id + ':default'] = nq;
+          PRESETS.forEach(function (m) { cardQtyMap[activeProd.id + ':' + m] = nq; });
+          renderPlansCards();
+        }, 'default license quantity');
+        spot.appendChild(h('div', { class: 'sub-spot-left' },
+          h('img', { src: activeProd.image, alt: activeProd.name }),
+          h('div', {},
+            h('span', { class: 'category-pill ' + activeProd.category, text: activeProd.category + ' · ' + activeProd.format }),
+            h('h3', { class: 'sub-spot-title', text: activeProd.name }),
+            h('p', { class: 'sub-spot-desc', text: activeProd.tagline || activeProd.description }))));
+        spot.appendChild(h('div', { class: 'sub-spot-right' },
+          h('div', {},
+            h('div', { class: 'sub-spot-rate' }, T.money(activeProd.price), h('span', { text: ' / month' })),
+            h('div', { class: 'note', style: 'color:#94a3b8;font-size:.78rem' }, h('a', { href: '/p/' + activeProd.id, style: 'color:#6ee7b7;text-decoration:underline', text: 'View product details →' }))),
+          h('div', {},
+            h('div', { style: 'font-size:.74rem;font-weight:700;color:#94a3b8;margin-bottom:4px', text: 'LICENSES (SEPARATE FROM MONTHS)' }),
+            masterStep.el)));
+      }
+
+      function buildBenefits(p, m, q) {
+        var out = [];
+        if (Array.isArray(p.features) && p.features.length) out.push(p.features[0]);
+        if (Array.isArray(p.features) && p.features.length > 1) out.push(p.features[1]);
+        out.push(m + (m === 1 ? ' UTC calendar month' : ' UTC calendar months') + ' continuous access');
+        out.push('Instant ZIP download & Dashboard tracking');
+        out.push(q + (q === 1 ? ' license key' : ' license keys') + ' issued immediately on payment');
+        if (m >= 6) out.push('Seamless renewal stacking preserves prior days');
+        return out;
+      }
+
+      function buildPlanCard(p, m) {
+        var meta = TIER_META[m];
+        var key = p.id + ':' + m;
+        var cardQty = cardQtyMap[key] || cardQtyMap[p.id + ':default'] || 1;
+        var unitMo = Number(p.price || 0);
         var msg = h('p', { class: 'msg', role: 'alert', style: 'margin:4px 0 0' });
-        var pkgSummary = h('strong', { text: T.money(unitPrice) + ' (1 month × 1 license)' });
-        var totalEl = h('strong', { text: T.money(unitPrice) });
-        var btnsBox = h('div', { class: 'plan-dur-group', role: 'group', 'aria-label': 'Subscription duration packages' });
-        var customSel = h('select', { class: 'plan-custom-sel', 'aria-label': 'License quantity for ' + p.name }, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (n) {
-          return h('option', { value: String(n), selected: n === qty ? 'selected' : null, text: n + (n === 1 ? ' license (Qty 1)' : ' licenses (Qty ' + n + ')') });
-        }));
+        var totalEl = h('div', { class: 'plan-total-amount', text: T.money(unitMo * m * cardQty) });
+        var eqEl = h('div', { class: 'plan-monthly-eq' }, h('strong', { text: T.money(unitMo) + ' / mo' }), h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
+        var benUl = h('ul', { class: 'plan-benefits' }, buildBenefits(p, m, cardQty).map(function (b) { return h('li', { text: b }); }));
 
-        function sync() {
-          var pkgUnit = unitPrice * months;
-          var tot = pkgUnit * qty;
-          pkgSummary.textContent = months + (months === 1 ? ' month' : ' months') + ' × ' + qty + (qty === 1 ? ' license' : ' licenses');
-          totalEl.textContent = T.money(tot);
-          customSel.value = String(qty);
-          btnsBox.querySelectorAll('.plan-dur-btn').forEach(function (b) {
-            b.classList.toggle('active', Number(b.getAttribute('data-m')) === months);
-          });
-        }
-
-        PRESETS.forEach(function (m) {
-          btnsBox.appendChild(h('button', {
-            type: 'button',
-            class: 'plan-dur-btn' + (m === months ? ' active' : ''),
-            'data-m': String(m),
-            text: m + (m === 1 ? ' mo · ' : ' mos · ') + T.money(unitPrice * m),
-            onclick: function () { months = m; sync(); }
-          }));
-        });
-        customSel.addEventListener('change', function () {
-          qty = Math.min(10, Math.max(1, Number(customSel.value) || 1));
-          sync();
-        });
+        var step = qtyStepper(cardQty, function (nq) {
+          cardQty = nq;
+          cardQtyMap[key] = nq;
+          totalEl.textContent = T.money(unitMo * m * cardQty);
+          eqEl.textContent = '';
+          eqEl.appendChild(h('strong', { text: T.money(unitMo) + ' / mo' }));
+          eqEl.appendChild(h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
+          benUl.textContent = '';
+          buildBenefits(p, m, cardQty).forEach(function (b) { benUl.appendChild(h('li', { text: b })); });
+        }, m + ' month plan licenses');
 
         var subBtn = h('button', {
           type: 'button',
-          class: 'btn-primary',
-          text: 'Subscribe with Stripe',
-          onclick: function () { T.checkout([{ id: p.id, quantity: qty, durationMonths: months }], subBtn, msg); }
+          class: 'plan-sub-btn',
+          text: 'Subscribe Now',
+          onclick: function () { T.checkout([{ id: p.id, quantity: cardQty, durationMonths: m }], subBtn, msg); }
         });
         var cartBtn = h('button', {
           type: 'button',
-          class: 'btn-glass',
-          onclick: function () { T.add(p.id, qty, months); }
-        }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add Plan to Cart' }));
+          class: 'plan-cart-btn',
+          onclick: function () { T.add(p.id, cardQty, m); }
+        }, T.svg(T.ICON.cart(15)), h('span', { text: '+ Add to Cart' }));
 
-        sync();
-        return h('article', { class: 'plan-card' + (focusId && (focusId === p.id || focusId === p.alias) ? ' plan-highlight' : '') },
-          h('div', { class: 'plan-media' },
-            h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, loading: 'lazy' })),
-            p.badge ? h('div', { class: 'card-badges' }, h('span', { class: 'badge-bestseller', text: p.badge })) : null,
-            h('span', { class: 'badge-format', text: p.format })),
-          h('div', { class: 'plan-body' },
-            h('div', { class: 'plan-top' },
-              h('span', { class: 'category-pill ' + p.category, text: p.category }),
-              h('div', { class: 'plan-price-unit' }, T.money(unitPrice), h('span', { text: ' / month' }))),
-            h('h2', { class: 'plan-title' }, h('a', { href: '/p/' + p.id, style: 'color:inherit;text-decoration:none', text: p.name })),
-            h('p', { class: 'plan-desc', text: p.tagline || p.description }),
-            h('div', { class: 'plan-dur-label', text: 'Select subscription duration (standard catalog rate)' }),
-            btnsBox,
-            h('div', { class: 'plan-custom-row' }, h('span', { text: 'Licenses / Quantity (1–10):' }), customSel),
-            h('div', { class: 'plan-summary' },
-              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Selected plan' }), pkgSummary),
-              h('div', { class: 'plan-summary-row' }, h('span', { text: 'Total (undiscounted)' }), totalEl)),
-            h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg)));
+        return h('article', { class: 'plan-card ' + meta.cls },
+          h('div', { class: 'plan-card-top' },
+            h('span', { class: 'plan-tier-badge', text: meta.badge }),
+            meta.rec ? h('span', { class: 'plan-rec-ribbon', text: meta.rec }) : h('span', { style: 'font-size:.74rem;color:#94a3b8;font-weight:700', text: meta.tag })),
+          h('h3', { class: 'plan-dur-heading', text: m + (m === 1 ? ' Month' : ' Months') }),
+          h('div', { class: 'plan-prod-sub', text: p.name }),
+          h('div', { class: 'plan-price-block' }, totalEl, eqEl),
+          h('div', { class: 'plan-card-qty' }, h('span', { text: 'Licenses / Quantity' }), step.el),
+          benUl,
+          h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg));
       }
 
-      function renderPlans() {
+      function renderPlansCards() {
+        plansGrid.textContent = '';
+        if (!activeProd) {
+          plansGrid.appendChild(h('p', { class: 'note', text: 'Select a product above to view subscription plans.' }));
+          return;
+        }
+        PRESETS.forEach(function (m) { plansGrid.appendChild(buildPlanCard(activeProd, m)); });
+      }
+
+      function renderRail() {
+        if (!rail) return;
         var filtered = all.filter(function (p) {
           return (cat === 'all' || p.category.toLowerCase() === cat.toLowerCase()) &&
             (p.name + ' ' + p.tagline + ' ' + p.category).toLowerCase().indexOf(q) > -1;
         });
-        plansGrid.textContent = '';
-        filtered.forEach(function (p) { plansGrid.appendChild(planCard(p)); });
+        if (filtered.length && (!activeProd || filtered.indexOf(activeProd) < 0)) activeProd = filtered[0];
+        if (!filtered.length) activeProd = null;
+        rail.textContent = '';
+        filtered.forEach(function (p) {
+          var isOn = activeProd && activeProd.id === p.id;
+          rail.appendChild(h('button', {
+            type: 'button',
+            role: 'option',
+            'aria-selected': String(!!isOn),
+            class: 'sub-prod-tab' + (isOn ? ' active' : ''),
+            onclick: function () { activeProd = p; renderRail(); renderSpotlight(); renderPlansCards(); }
+          },
+            h('img', { src: p.image, alt: '', loading: 'lazy' }),
+            h('div', { class: 'sub-prod-tab-meta' },
+              h('div', { class: 'sub-prod-tab-name', text: p.name }),
+              h('div', { class: 'sub-prod-tab-price', text: T.money(p.price) + '/mo · ' + p.category }))));
+        });
         var emptyEl = $('#plansEmpty'); if (emptyEl) emptyEl.hidden = filtered.length > 0;
+        renderSpotlight();
+        renderPlansCards();
+      }
+
+      function renderBagSummary() {
+        if (!bagBox) return;
+        var listItems = T.items ? T.items() : [];
+        bagBox.textContent = '';
+        if (!listItems.length) {
+          bagBox.appendChild(h('div', { class: 'sub-bag-head' },
+            h('div', {},
+              h('h3', { text: 'Multi-Product Subscription Bag' }),
+              h('div', { class: 'note', style: 'color:#94a3b8;margin-top:4px', text: 'Click "+ Add to Cart" on any plan cards across all 9 products to combine different durations and license counts in one Stripe checkout.' })),
+            h('a', { class: 'btn-sm ghost', href: '/dashboard.html#subscriptions', text: 'My Subscriptions →' })));
+          return;
+        }
+        var subCents = 0;
+        var rowsEl = h('div', { class: 'sub-bag-rows' });
+        listItems.forEach(function (it) {
+          var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
+          var dur = it.durationMonths != null ? it.durationMonths : it.quantity;
+          var unitMonthlyCents = Math.round(Number(p.price || 0) * 100);
+          var lineCents = unitMonthlyCents * (it.durationMonths != null ? dur : 1) * it.quantity;
+          subCents += lineCents;
+          var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { bagDiscount = null; T.setMonths(it.id, Number(this.value)); } },
+            PRESETS.map(function (m) { return h('option', { value: String(m), selected: dur === m ? 'selected' : null, text: m + (m === 1 ? ' month' : ' months') }); }));
+          var qtyCtl = qtyStepper(it.quantity, function (nq) { bagDiscount = null; T.setQty(it.id, nq); }, p.name + ' bag licenses');
+          var rmBtn = h('button', { type: 'button', class: 'btn-sm ghost', text: 'Remove', onclick: function () { bagDiscount = null; T.setQty(it.id, 0); } });
+          rowsEl.appendChild(h('div', { class: 'sub-bag-row' },
+            h('div', {},
+              h('strong', { text: p.name, style: 'color:#fff' }),
+              h('div', { class: 'note', style: 'color:#94a3b8;margin-top:2px', text: dur + (dur === 1 ? ' calendar month' : ' calendar months') + ' · Qty ' + it.quantity + ' · ' + T.cents(lineCents) })),
+            h('div', { class: 'sub-bag-controls' }, durSel, qtyCtl.el, rmBtn)));
+        });
+
+        var codeInp = h('input', { type: 'text', class: 'form-input', placeholder: 'Promo code (optional)', maxlength: 30, value: bagDiscount ? bagDiscount.code : '' });
+        var codeMsg = h('p', { class: 'msg', role: 'status', style: 'margin:6px 0 0' });
+        var applyBtn = h('button', { type: 'button', class: 'btn-sm ghost', text: 'Apply Code', onclick: function () {
+          T.post('/api/discount', { items: listItems, code: codeInp.value }).then(function (d) { bagDiscount = d; renderBagSummary(); })
+            .catch(function (er) { bagDiscount = null; status(codeMsg, er.message, false); });
+        } });
+        var payMsg = h('p', { class: 'msg', role: 'alert', style: 'margin:6px 0 0' });
+        var finalCents = bagDiscount ? bagDiscount.total : subCents;
+        var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg, bagDiscount ? bagDiscount.code : ''); } });
+
+        bagBox.appendChild(h('div', { class: 'sub-bag-head' },
+          h('div', {},
+            h('h3', { text: 'Order Summary (' + listItems.length + (listItems.length === 1 ? ' product)' : ' products)') }),
+            h('div', { class: 'note', style: 'color:#94a3b8', text: 'Each product keeps its own duration and license count.' })),
+          h('button', { type: 'button', class: 'btn-sm ghost', text: 'Open Side Cart', onclick: function () { if (T.openCart) T.openCart(); } })));
+        bagBox.appendChild(rowsEl);
+        if (bagDiscount) status(codeMsg, 'Code ' + bagDiscount.code + ' applied (−' + bagDiscount.percent + '%): ' + T.cents(bagDiscount.total), true);
+        bagBox.appendChild(h('div', { class: 'sub-bag-foot' },
+          h('div', {}, h('div', { class: 'sub-bag-code' }, codeInp, applyBtn), codeMsg),
+          h('div', { style: 'text-align:right' },
+            h('div', { style: 'font-size:1.15rem;font-weight:800;color:#fff;margin-bottom:8px', text: 'Total: ' + T.cents(finalCents) }),
+            payBtn, payMsg)));
       }
 
       if (box) {
@@ -267,18 +389,20 @@
           box.appendChild(h('button', {
             type: 'button',
             class: 'filter-btn' + (c === cat ? ' active' : ''),
-            text: c === 'all' ? 'All Plans' : c,
+            text: c === 'all' ? 'All Products' : c,
             onclick: function (e) {
               cat = c;
               box.querySelectorAll('.filter-btn').forEach(function (b) { b.classList.toggle('active', b === e.currentTarget); });
-              renderPlans();
+              renderRail();
             }
           }));
         });
       }
       var sInp = $('#plansSearch');
-      if (sInp) sInp.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); renderPlans(); });
-      renderPlans();
+      if (sInp) sInp.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); renderRail(); });
+      window.addEventListener('tws-cart', renderBagSummary);
+      renderRail();
+      renderBagSummary();
     }).catch(function () {
       plansGrid.textContent = '';
       plansGrid.appendChild(h('p', { class: 'msg bad', text: 'Could not load subscription plans right now. Please refresh.' }));
