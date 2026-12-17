@@ -326,6 +326,7 @@ async function sendPack(o, resend) {
         id: o.id,
         product: orderProductSummary(o),
         deliveryDate: shortDate(),
+        needsCustomerId: needsTsId(o),
         orderUrl: link,
         attachments: files,
         salt: resend ? String(Date.now()) : '',
@@ -425,7 +426,12 @@ async function reconcile(o, stripeEv) {
 }
 const publicOrder = o => ({
   status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
-  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at
+  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
+  paid_at: o.paid_at || null,
+  subscriptionFromDate: o.subscriptionFromDate || null,
+  subscriptionToDate: o.subscriptionToDate || null,
+  subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
+  subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
 });
 
 // ---- cart, prices, discount codes ----
@@ -907,7 +913,18 @@ app.get('/api/my-orders', async (req, res, next) => {
     if (!l) return err(res, 404, 'This link has expired. Request a new one.');
     const ordersList = pg ? await pg.listOrders() : db.orders;
     res.json(ordersList.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
-      .map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+      .map(o => ({
+        session_id: o.session_id,
+        created_at: o.created_at,
+        status: o.status,
+        amount: o.amount,
+        items: o.items,
+        ts: needsTsId(o) && o.ts ? o.ts.status : null,
+        subscriptionFromDate: o.subscriptionFromDate || null,
+        subscriptionToDate: o.subscriptionToDate || null,
+        subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
+        subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
+      })));
   } catch (e) { next(e); }
 });
 
@@ -1047,7 +1064,18 @@ app.get('/api/auth/orders', async (req, res, next) => {
   try {
     res.set('Cache-Control', 'no-store'); const u = await resolveCurrentUser(req); if (!u) return err(res, 401, 'Please sign in.');
     const list = await resolveUserOrders(u);
-    res.json(list.reverse().map(o => ({ session_id: o.session_id, created_at: o.created_at, status: o.status, amount: o.amount, items: o.items, ts: needsTsId(o) && o.ts ? o.ts.status : null })));
+    res.json(list.reverse().map(o => ({
+      session_id: o.session_id,
+      created_at: o.created_at,
+      status: o.status,
+      amount: o.amount,
+      items: o.items,
+      ts: needsTsId(o) && o.ts ? o.ts.status : null,
+      subscriptionFromDate: o.subscriptionFromDate || null,
+      subscriptionToDate: o.subscriptionToDate || null,
+      subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
+      subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
+    })));
   } catch (e) { next(e); }
 });
 app.post('/api/auth/delete', async (req, res, next) => {

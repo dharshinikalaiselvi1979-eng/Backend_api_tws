@@ -267,12 +267,13 @@ async function run() {
       && !JSON.stringify(aliceMeAfter).includes('scrypt$'),
       'Google Sign-In customers can set password via tws_session and /api/auth/me reports hasPassword: true cleanly');
 
-    // 3. Login failure (wrong password) & Login success (issues Bearer accessToken + refreshToken)
+    // 3. Login failure (missing/wrong password) & Login success (issues Bearer accessToken + refreshToken)
+    const missingLogin = await J('/api/auth/login', { body: { login: '', password: '' } });
     const wrongPw = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'WrongPassword!' } });
     const aliceLogin = await J('/api/auth/login', { body: { login: 'ALICE@example.com', password: 'AliceStrongPass99!' } });
-    ok(wrongPw.s === 401 && aliceLogin.s === 200 && aliceLogin.d.tokenType === 'Bearer'
+    ok(missingLogin.s === 400 && wrongPw.s === 401 && aliceLogin.s === 200 && aliceLogin.d.tokenType === 'Bearer'
       && typeof aliceLogin.d.accessToken === 'string' && typeof aliceLogin.d.refreshToken === 'string',
-      'POST /api/auth/login rejects bad password (401) and returns Bearer accessToken + refreshToken');
+      'POST /api/auth/login rejects missing (400) or bad (401) credentials and returns Bearer accessToken + refreshToken');
 
     // Never expose password hashes on /api/auth/me, /api/admin/users, /api/user-information, or disk store.json
     const userInfo = await J('/api/user-information', { headers: { Authorization: 'Bearer ' + aliceLogin.d.accessToken } });
@@ -307,9 +308,16 @@ async function run() {
     ok(staleAccessTry.s === 401 && freshAccessTry.s === 200,
       'Previous accessToken invalidated after refresh; rotated accessToken succeeds');
 
+    // Refresh-token reuse detection over HTTP revokes the compromised session immediately
+    const replayReuse = await J('/api/auth/refresh', { body: { refreshToken: aliceLogin.d.refreshToken } });
+    const afterReplayAccess = await J('/api/user-information', { headers: { Authorization: 'Bearer ' + rot1.d.accessToken } });
+    const afterReplayRelogin = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'AliceStrongPass99!' } });
+    ok(replayReuse.s === 401 && afterReplayAccess.s === 401 && afterReplayRelogin.s === 200,
+      'Reused refreshToken returns 401 and immediately revokes the active session');
+
     // Logout revokes session -> activeSessions drops to 0 -> new login succeeds
-    const logOut = await J('/api/auth/token-logout', { method: 'POST', headers: { Authorization: 'Bearer ' + rot1.d.accessToken } });
-    const afterLogoutAccess = await J('/api/user-information', { headers: { Authorization: 'Bearer ' + rot1.d.accessToken } });
+    const logOut = await J('/api/auth/token-logout', { method: 'POST', headers: { Authorization: 'Bearer ' + afterReplayRelogin.d.accessToken } });
+    const afterLogoutAccess = await J('/api/user-information', { headers: { Authorization: 'Bearer ' + afterReplayRelogin.d.accessToken } });
     const aliceReLogin = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'AliceStrongPass99!' } });
     ok(logOut.s === 200 && afterLogoutAccess.s === 401 && aliceReLogin.s === 200,
       'POST /api/auth/token-logout revokes active session immediately and allows fresh login');
@@ -384,8 +392,10 @@ async function run() {
       && indAlias.s === 200 && indAlias.d.quantity === 2 && indAlias.d.ActiveTill === expActiveTill2
       && indAlias.d.ActiveTill > indFlow.d.ActiveTill,
       'GET /api/indicator returns exact dates, Unix ActiveTill (seconds), isActive, and real activeSessions/allowedActiveSessions');
-    ok(indExp.s === 200 && indExp.d.isActive === false && indExp.d.accessStatus === 'expired' && indNotOwned.s === 403,
-      'Expired subscription reports isActive: false & unowned indicator (Bobs order) returns 403');
+    const indMissingParam = await J('/api/indicator', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const indUnknown = await J('/api/indicator?indicator=3Box', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    ok(indMissingParam.s === 400 && indUnknown.s === 403 && indExp.s === 200 && indExp.d.isActive === false && indExp.d.accessStatus === 'expired' && indNotOwned.s === 403,
+      'Missing indicator gets 400, unmapped/unowned indicator gets 403, and expired subscription reports isActive: false');
 
     // Bob logs in: sees ONLY his own order (crypto-market-structure) and CANNOT view Alice indicators
     const bobLogin = await J('/api/auth/login', { body: { login: 'bob@example.com', password: 'BobStrongPass99!' } });
@@ -422,10 +432,21 @@ async function run() {
     ok(nathData.s === 200 && nathData.d.orders.some(x => x.id === 100 && x.ts && x.ts.id === '55566677'),
       'Historical Customer ID order #100 remains preserved on Admin/Nathan dashboards');
 
-    // 11. Dashboard password setup UI markers check (client-side integration present without breaking layout)
+    // 11. Activation / Dashboard UI & Pack email template checks
     const dashJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
-    ok(dashJs.includes('dashPasswordSection') && dashJs.includes('/api/auth/set-password') && dashJs.includes('confirmPassword'),
-      'Customer dashboard renders Google password setup UI using /api/auth/set-password');
+    const actHtml = fs.readFileSync(path.join(twsDir, 'public', 'activate.html'), 'utf8');
+    const packTpl = require(path.join(twsDir, 'tws-emails', 'templates', 'packSent.js'));
+    const subPackOut = packTpl({
+      customerName: 'Alice Trader',
+      L: { orders: 'https://tws.test/dashboard.html', downloads: 'https://tws.test/activate.html' },
+      brand: { logoUrl: '' },
+      order: { id: 201, product: 'Institutional Order Flow Mastery', needsCustomerId: false, orderUrl: 'https://tws.test/success.html?session_id=cs_1' },
+    });
+    ok(dashJs.includes('dashPasswordSection') && dashJs.includes('/api/auth/set-password') && dashJs.includes('confirmPassword')
+      && dashJs.includes('subPanel') && dashJs.includes('fmtSubDate')
+      && !actHtml.includes('Add your TradeStation Customer ID to activate')
+      && subPackOut.html.includes('Subscription active') && !subPackOut.html.includes('Customer ID entered'),
+      'Activation page, dashboard password UI, and subscription pack email reflect Customer ID-free flow while preserving legacy support');
 
     // 12. Production fail-safe check: NODE_ENV=production without CUSTOMER_AUTH_SECRET fails safely on startup
     const prodFailRun = spawnSync(process.execPath, ['-e', "require('./server.js')"], {

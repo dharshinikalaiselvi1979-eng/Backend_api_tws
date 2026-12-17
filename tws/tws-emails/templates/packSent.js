@@ -1,13 +1,18 @@
 'use strict';
 const S = require('./_shared');
 
-const ACTIVATION_STEPS = ['Order placed', 'Customer ID entered', 'Verified', 'Pack sent', 'Downloaded'];
+const LEGACY_ACTIVATION_STEPS = ['Order placed', 'Customer ID entered', 'Verified', 'Pack sent', 'Downloaded'];
+const SUBSCRIPTION_ACTIVATION_STEPS = ['Order placed', 'Payment confirmed', 'Subscription active', 'Pack sent', 'Ready to download'];
 
 module.exports = function buildPackSent(d) {
   const o = d.order;
   const ordNo = S.formatOrderNo(o.id);
   const prod = o.product || 'Trader WorkStation Pack';
   const delivDate = S.formatDate(o.deliveryDate || o.date);
+  const steps = o.needsCustomerId ? LEGACY_ACTIVATION_STEPS : SUBSCRIPTION_ACTIVATION_STEPS;
+  const accessReminder = o.needsCustomerId
+    ? 'Use the secure link below to access your product files. Keep your purchase and activation details safe, and never share your TradeStation password with anyone.'
+    : 'Use the secure link below to access your product files and subscription details. Keep your account credentials and order link private.';
   const subject = `Your Product Pack Is Ready – ${prod}`;
   const preheader = 'Your files have been delivered and are ready to access.';
 
@@ -45,13 +50,13 @@ ${S.detailsTable('PRODUCT DELIVERY', [
 </td></tr>
 
 <tr><td style="padding-bottom:16px;">
-${S.stepTrack('ACTIVATION PIPELINE', ACTIVATION_STEPS, 4)}
+${S.stepTrack('ACTIVATION PIPELINE', steps, 4)}
 </td></tr>
 
 <tr><td style="padding-bottom:18px;">
 ${S.calloutBox({
   title: 'ACCESS & SECURITY REMINDER',
-  text: 'Use the secure link below to access your product files. Keep your purchase and activation details safe, and never share your TradeStation password with anyone.',
+  text: accessReminder,
   toneName: 'blue',
 })}
 </td></tr>

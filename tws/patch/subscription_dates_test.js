@@ -330,7 +330,39 @@ async function run() {
     // New paid order activates product download immediately without Customer ID verification
     const ordPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(sid)).then(r => r.json());
     const dlInstant = await fetch(base + '/download/' + ordPub.token + '/order-flow-mastery');
-    ok(ordPub.ts === null && dlInstant.status === 200, 'New subscription order activates & unlocks download immediately without Customer ID');
+    ok(ordPub.ts === null && ordPub.subscriptionActive === true && ordPub.subscriptionStatus === 'active'
+      && ordPub.subscriptionFromDate && ordPub.subscriptionToDate && dlInstant.status === 200,
+      'New subscription order exposes real subscription dates on /api/order & unlocks download immediately without Customer ID');
+
+    // Failed payment webhook must NEVER activate subscription or invent dates
+    const chkFail = await fetch(base + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1 }] }),
+    }).then(r => r.json());
+    const failSid = chkFail.url.split('/').pop();
+    const failSess = mockStripe.getSession(failSid);
+    const failOid = Number(failSess.client_reference_id);
+    const evtFail = JSON.stringify({
+      id: 'evt_sub_fail_1',
+      type: 'payment_intent.payment_failed',
+      data: {
+        object: {
+          id: failSess.payment_intent,
+          metadata: { tws_order_id: String(failOid) },
+          last_payment_error: { message: 'Your card was declined.' },
+        },
+      },
+    });
+    const whFail = await fetch(base + '/api/webhook', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'stripe-signature': stripeSig(evtFail, whSecret) },
+      body: evtFail,
+    });
+    const failOrdPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(failSid)).then(r => r.json());
+    ok(whFail.status === 200 && failOrdPub.status === 'pending' && failOrdPub.subscriptionActive === false
+      && failOrdPub.subscriptionFromDate === null && failOrdPub.subscriptionToDate === null && failOrdPub.token === null,
+      'Failed payment webhook keeps order inactive with null dates and no download token');
 
     console.log('\nSAMPLE_PARTNER_API_ACTIVE_RESPONSE:\n' + JSON.stringify(partnerSingle, null, 2));
 

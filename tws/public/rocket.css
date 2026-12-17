@@ -749,9 +749,15 @@ html[data-theme="fancy"] .theme-btn.ico[data-theme="fancy"] svg{color:#fff}
 .dash-order{margin-bottom:16px}.dash-oh{display:flex;justify-content:space-between;gap:12px;align-items:flex-start;flex-wrap:wrap}
 .dash-or{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
 .dash-chip{font-size:.78rem;font-weight:700;border-radius:99px;padding:4px 12px;border:1px solid var(--border-light);color:var(--text-muted)}
-.dash-chip.hot{color:var(--amber);border-color:var(--amber)}.dash-chip.ok{color:var(--success);border-color:var(--success)}
+.dash-chip.hot{color:var(--amber);border-color:var(--amber)}.dash-chip.ok{color:var(--success);border-color:var(--success)}.dash-chip.bad{color:var(--danger);border-color:var(--danger)}
 .dash-order .tsbox{margin:14px 0 0}
-@media (max-width:440px){.navbar .brand > span:not(.brand-logo){display:none}}
+.sub-card{margin-top:12px;padding:14px 16px;border-radius:14px;background:var(--bg-alt);border:1px solid var(--border-light)}
+.sub-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px 16px;margin-top:10px}
+.sub-kv .k{font-size:.76rem;color:var(--text-muted);text-transform:uppercase;letter-spacing:.05em}
+.sub-kv .v{font-size:.94rem;font-weight:700;color:var(--text-main);margin-top:2px;word-break:break-word}
+.sub-item-row{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--border-light)}
+.sub-item-row:first-child{border-top:0;padding-top:0}
+@media (max-width:440px){.navbar .brand > span:not(.brand-logo){display:none}.sub-grid{grid-template-columns:1fr}}
 
 /* =====================================================================
    READABILITY + SPACING POLISH  (typography and spacing only, design unchanged)
