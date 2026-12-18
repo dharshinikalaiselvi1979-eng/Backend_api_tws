@@ -36,7 +36,7 @@
   function pcard(p) {
     var onSale = p.isSale && p.originalPrice;
     return h('article', { class: 'product-card' },
-      h('div', { class: 'card-media' }, h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, loading: 'lazy' })),
+      h('div', { class: 'card-media' }, h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, decoding: 'async' })),
         h('div', { class: 'card-badges' }, p.badge ? h('span', { class: 'badge-bestseller', text: p.badge }) : null, onSale ? h('span', { class: 'badge-sale', text: 'Sale' }) : null),
         h('span', { class: 'badge-format', text: p.format })),
       h('div', { class: 'card-body' },
@@ -51,7 +51,7 @@
   }
   function postcard(p) {
     var d = new Date(p.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/blog/' + p.slug }, h('img', { src: p.image, alt: p.title, loading: 'lazy' }))),
+    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/blog/' + p.slug }, h('img', { src: p.image, alt: p.title, decoding: 'async' }))),
       h('div', { class: 'blog-card-body' }, h('span', { class: 'blog-tag', text: p.category }), h('div', { class: 'blog-read-time', text: p.readMin + ' min read' }),
         h('h3', { class: 'blog-title' }, h('a', { href: '/blog/' + p.slug, style: 'color:inherit', text: p.title })), h('p', { class: 'blog-desc', text: p.excerpt }),
         h('div', { class: 'blog-footer' }, h('span', { text: d }), h('a', { class: 'blog-read-more', href: '/blog/' + p.slug }, 'Read more ', svg(ICON.arrow(13))))));
@@ -59,7 +59,7 @@
 
   function stratcard(s) {
     var chips = []; if (s.has.video) chips.push('Video'); if (s.has.captions) chips.push('English captions'); if (s.has.audio) chips.push('Audio'); if (s.has.pdf) chips.push('PDF');
-    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/strategies/' + s.slug }, h('img', { src: s.image, alt: s.title, loading: 'lazy' }))),
+    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/strategies/' + s.slug }, h('img', { src: s.image, alt: s.title, decoding: 'async' }))),
       h('div', { class: 'blog-card-body' }, h('span', { class: 'blog-tag', text: s.category }), h('div', { class: 'blog-read-time', text: chips.join(' · ') || 'Article' }),
         h('h3', { class: 'blog-title' }, h('a', { href: '/strategies/' + s.slug, style: 'color:inherit', text: s.title })), h('p', { class: 'blog-desc', text: s.summary }),
         h('div', { class: 'blog-footer' }, h('span', { text: new Date(s.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' }) }), h('a', { class: 'blog-read-more', href: '/strategies/' + s.slug }, 'Open ', svg(ICON.arrow(13))))));

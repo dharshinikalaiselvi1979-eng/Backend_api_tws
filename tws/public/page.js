@@ -114,7 +114,7 @@
     function paint(d) {
       var s = d.session, st = d.state, pt = pill && pill.querySelector('span:last-child'), dot = pill && pill.querySelector('.offline-dot');
       if (pt) pt.textContent = st === 'live' ? 'Live now' : st === 'scheduled' ? 'Scheduled' : 'Currently offline';
-      if (dot) dot.style.background = st === 'none' ? '' : '#22c55e';
+      if (dot) dot.style.background = st === 'live' ? '#34d399' : st === 'scheduled' ? '#60a5fa' : '';
       var accent = 'date to be announced';
       if (st === 'live') accent = 'happening now';
       if (st === 'scheduled') accent = new Date(s.start).toLocaleString(undefined, { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
@@ -461,7 +461,7 @@
 
     w.appendChild(h('div', {}, mediaEl,
       h('p', { style: 'margin-top:22px' }, h('span', { class: 'category-pill ' + p.category, text: p.category })),
-      h('h1', { style: 'font-size:clamp(2rem,4.6vw,3.1rem);line-height:1.1;letter-spacing:-.03em;margin:12px 0', text: p.name }), h('p', { class: 'lead', text: p.description }),
+      h('h1', { style: 'margin:12px 0', text: p.name }), h('p', { class: 'lead', text: p.description }),
       h('h3', { style: 'margin-top:26px', text: 'Inside the guide' }), h('ul', { class: 'checks' }, p.features.map(function (f) { return h('li', { text: f }); })),
       h('p', { class: 'note', text: 'Educational use only. Trading involves substantial risk of loss. This is not financial advice.' })));
 
@@ -822,7 +822,7 @@
           h('div', { class: 'rv-score' }, h('div', { class: 'rv-big', text: d.count ? d.average.toFixed(1) : '–' }), h('div', { class: 'rv-stars', 'aria-hidden': 'true', text: stars(Math.round(d.average)) }), h('div', { class: 'note', text: d.count ? d.count + (d.count === 1 ? ' review' : ' reviews') : 'No reviews yet' })),
           h('div', { class: 'rv-bars' }, [5, 4, 3, 2, 1].map(function (n) { return h('div', { class: 'rv-row' }, h('span', { text: String(n) }), h('div', { class: 'rv-track' }, h('div', { class: 'rv-fill', style: 'width:' + Math.round(d.dist[n - 1] / max * 100) + '%' })), h('span', { class: 'note', text: String(d.dist[n - 1]) })); }))));
         var slot = h('div', { id: 'rvForm' }); rvBox.appendChild(slot); writeBox(slot);
-        rvBox.appendChild(h('h2', { class: 'section-title', style: 'font-size:1.5rem;margin:30px 0 8px', text: 'What customers say' }));
+        rvBox.appendChild(h('h2', { class: 'section-title', style: 'margin:30px 0 8px', text: 'What customers say' }));
         if (!d.items.length) {
           rvBox.appendChild(h('div', { class: 'panel empty-state', style: 'margin-top:16px;' },
             h('p', { class: 'empty-desc', text: 'No reviews have been published yet — be the first to share your feedback after your purchase.' }),

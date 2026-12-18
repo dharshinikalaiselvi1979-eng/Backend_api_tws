@@ -51,22 +51,22 @@
     if (!m || (m[4] !== undefined && +m[4] === 0)) return !(window.matchMedia && matchMedia('(prefers-color-scheme: light)').matches);
     return (0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3]) < 140;
   }
-  var CSS = '.tlm,.tlm *{box-sizing:border-box}.tlm{--bg:#0b1220;--card:#111a2e;--fg:#e8edf7;--mut:#94a3b8;--line:#25314d;--acc:#3b82f6;--ok:#22c55e;font:14px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;color:var(--fg)}' +
-    '.tlm.light{--bg:#f8fafc;--card:#fff;--fg:#0f172a;--mut:#64748b;--line:#dbe3ef;--acc:#2563eb;--ok:#16a34a}' +
-    '.tlm-btn{font:inherit;font-weight:600;font-size:13px;padding:8px 12px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--fg);cursor:pointer}.tlm-btn:hover{border-color:var(--acc)}' +
-    '.tlm-btn.pri{background:var(--acc);border-color:var(--acc);color:#fff}' +
+  var CSS = '.tlm,.tlm *{box-sizing:border-box}.tlm{--bg:#050712;--card:rgba(9,13,28,.92);--fg:#f8fafc;--mut:#cbd5e1;--line:rgba(139,92,246,.30);--acc:#3b82f6;--ok:#34d399;font:15px/1.55 "Plus Jakarta Sans",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--fg)}' +
+    '.tlm.light{--bg:#f8fafc;--card:#fff;--fg:#0f172a;--mut:#475569;--line:#cbd5e1;--acc:#2563eb;--ok:#10b981}' +
+    '.tlm-btn{font:inherit;font-weight:700;font-size:.85rem;padding:9px 14px;border-radius:12px;border:1px solid rgba(148,163,184,.24);background:rgba(255,255,255,.06);color:var(--fg);cursor:pointer;transition:all .18s}.tlm-btn:hover{border-color:rgba(139,92,246,.55);background:rgba(59,130,246,.14)}' +
+    '.tlm-btn.pri{background:linear-gradient(110deg,#7c3aed 0%,#4f46e5 52%,#2563eb 100%);border:0;color:#fff;font-weight:800;box-shadow:0 8px 24px rgba(79,70,229,.34)}' +
     '.tlm-fab[hidden]{display:none}'+
-    '.tlm-fab{position:fixed;left:16px;bottom:16px;z-index:2147483000;display:flex;gap:8px;align-items:center;padding:10px 14px;border-radius:999px;box-shadow:0 8px 28px rgba(0,0,0,.35)}' +
-    '.tlm-pill{min-width:22px;height:22px;padding:0 6px;border-radius:11px;background:var(--acc);color:#fff;font-size:12px;display:inline-flex;align-items:center;justify-content:center}' +
-    '.tlm-back{position:fixed;inset:0;z-index:2147483001;background:rgba(2,6,16,.55)}' +
-    '.tlm-panel{position:fixed;top:0;right:0;bottom:0;width:min(820px,100vw);z-index:2147483002;background:var(--bg);border-left:1px solid var(--line);overflow:auto;padding:18px 18px 40px}' +
-    '.tlm-inline{border:1px solid var(--line);border-radius:14px;background:var(--bg);padding:16px;margin:16px 0}' +
-    '.tlm h2{margin:0;font-size:18px}.tlm-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}' +
-    '.tlm-note{color:var(--mut);font-size:12.5px;margin:6px 0}.tlm-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}' +
-    '.tlm select,.tlm input{font:inherit;color:var(--fg);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 10px;min-width:0}.tlm select{flex:2 1 240px}.tlm input{flex:1 1 180px}' +
-    '.tlm-tw{overflow:auto;border:1px solid var(--line);border-radius:12px;background:var(--card)}.tlm table{border-collapse:collapse;width:100%;min-width:760px}' +
-    '.tlm th{text-align:left;font-size:12px;color:var(--mut);padding:9px 10px;border-bottom:1px solid var(--line);white-space:nowrap}.tlm td{padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top;overflow-wrap:break-word}.tlm td:nth-child(1),.tlm td:nth-child(3),.tlm td:nth-child(4){white-space:nowrap}.tlm tr:last-child td{border-bottom:0}' +
-    '.tlm-st{font-weight:700}.tlm-st.c{color:var(--ok)}.tlm-st.a{color:var(--acc)}.tlm-st.v{color:var(--mut)}';
+    '.tlm-fab{position:fixed;left:16px;bottom:16px;z-index:2147483000;display:flex;gap:8px;align-items:center;padding:10px 16px;border-radius:999px;background:rgba(9,13,28,.92);border:1px solid rgba(139,92,246,.36);box-shadow:0 12px 32px rgba(0,0,0,.45);backdrop-filter:blur(16px)}' +
+    '.tlm-pill{min-width:22px;height:22px;padding:0 7px;border-radius:11px;background:linear-gradient(120deg,#7c3aed,#2563eb);color:#fff;font-size:12px;font-weight:800;display:inline-flex;align-items:center;justify-content:center}' +
+    '.tlm-back{position:fixed;inset:0;z-index:2147483001;background:rgba(2,3,8,.65);backdrop-filter:blur(4px)}' +
+    '.tlm-panel{position:fixed;top:0;right:0;bottom:0;width:min(840px,100vw);z-index:2147483002;background:radial-gradient(ellipse at top,#0c122e 0%,#050712 52%,#020308 100%);border-left:1px solid rgba(139,92,246,.32);overflow:auto;padding:22px 24px 44px}' +
+    '.tlm-inline{border:1px solid rgba(139,92,246,.30);border-radius:20px;background:rgba(9,13,28,.84);padding:20px 22px;margin:18px 0;backdrop-filter:blur(16px);box-shadow:0 14px 36px rgba(0,0,0,.4)}' +
+    '.tlm h2{margin:0;font-size:clamp(1.25rem,2.1vw,1.6rem);font-weight:800;letter-spacing:-.02em;color:#fff}.tlm-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px}' +
+    '.tlm-note{color:var(--mut);font-size:.86rem;margin:6px 0}.tlm-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:12px 0}' +
+    '.tlm select,.tlm input{font:inherit;color:var(--fg);background:rgba(8,12,26,.88);border:1px solid rgba(148,163,184,.25);border-radius:12px;padding:9px 12px;min-width:0}.tlm select{flex:2 1 240px}.tlm input{flex:1 1 180px}' +
+    '.tlm-tw{overflow:auto;border:1px solid rgba(139,92,246,.30);border-radius:18px;background:rgba(9,13,28,.84)}.tlm table{border-collapse:collapse;width:100%;min-width:760px}' +
+    '.tlm th{text-align:left;font-size:.74rem;font-weight:800;letter-spacing:.08em;text-transform:uppercase;color:#a78bfa;padding:12px 14px;border-bottom:1px solid rgba(148,163,184,.18);background:rgba(4,6,14,.74);white-space:nowrap}.tlm td{padding:11px 14px;border-bottom:1px solid rgba(148,163,184,.14);vertical-align:top;overflow-wrap:break-word}.tlm td:nth-child(1),.tlm td:nth-child(3),.tlm td:nth-child(4){white-space:nowrap}.tlm tr:last-child td{border-bottom:0}' +
+    '.tlm-st{font-weight:700}.tlm-st.c{color:var(--ok)}.tlm-st.a{color:#60a5fa}.tlm-st.v{color:var(--mut)}';
 
   function mountPoint() { return document.getElementById('liveMembers'); }
   function status(m) { return m.customer ? el('span', { class: 'tlm-st c', text: 'Customer' }) : m.account ? el('span', { class: 'tlm-st a', text: 'Account' }) : el('span', { class: 'tlm-st v', text: 'Visitor' }); }
