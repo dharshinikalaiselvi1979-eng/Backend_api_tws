@@ -551,21 +551,22 @@ async function run() {
     ok(cosmicRocketCss.includes('RICH PURPLE + ELECTRIC BLUE GALAXY (STRICTLY SCOPED TO NON-PLANS PAGES)')
       && cosmicRocketCss.includes('rgba(168,85,247,.34)')
       && cosmicRocketCss.includes('rgba(37,99,235,.32)')
-      && cosmicRocketCss.includes('#e879f9') && cosmicRocketCss.includes('#38bdf8')
+      && cosmicRocketCss.includes('font-variant-numeric:tabular-nums')
+      && !cosmicRocketCss.includes('filter:drop-shadow(0 0 16px rgba(168,85,247')
       && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
       && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::after')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css applies prominent Rich Purple + Electric Blue Galaxy strictly outside Plans and preserves Plans green/purple/galaxy cards');
+      'rocket.css preserves purple+blue galaxy backgrounds, removes excessive text glow, and preserves Plans green/purple/galaxy cards');
     ok(cosmicAdminCss.includes('rgba(168,85,247,.34)')
       && cosmicAdminCss.includes('rgba(37,99,235,.32)')
-      && cosmicAdminCss.includes('body::before') && cosmicAdminCss.includes('body::after')
+      && !cosmicAdminCss.includes('filter:drop-shadow(0 0 18px')
       && cosmicWelcomeCss.includes('rgba(168,85,247,.36)')
       && cosmicWelcomeCss.includes('rgba(37,99,235,.34)')
-      && cosmicWelcomeCss.includes('#e879f9') && cosmicWelcomeCss.includes('#38bdf8'),
-      'Admin, Nathan, and Welcome stylesheets apply matching Rich Purple + Electric Blue Galaxy atmosphere');
+      && !cosmicWelcomeCss.includes('filter:drop-shadow(0 0 18px'),
+      'Admin, Nathan, and Welcome stylesheets keep purple+blue galaxy backgrounds with refined non-glowing typography');
   } finally {
     srv.close();
     mockStripe.srv.close();
