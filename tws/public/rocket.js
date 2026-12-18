@@ -303,12 +303,10 @@
       var pkgMonths = cur.months != null ? cur.months : 1;
       var unitPkg = p.price * pkgMonths;
       total += unitPkg * cur.qty; count += cur.qty;
-      var priceDesc = cur.months != null
-        ? (money(p.price) + '/mo × ' + cur.months + ' mo' + (cur.months > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each')
-        : (money(p.price) + ' each · ' + cur.qty + (cur.qty === 1 ? ' month' : ' months'));
+      var priceDesc = money(p.price) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
       var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
         [1, 2, 3, 4, 6, 12].map(function (m) {
-          return h('option', { value: String(m), selected: (cur.months || (cur.qty <= 12 ? cur.qty : 1)) === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
+          return h('option', { value: String(m), selected: pkgMonths === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
         }));
       list.appendChild(h('li', { class: 'cart-item-row' }, h('div', { class: 'cart-item-info' }, h('div', { class: 'cart-item-title', text: p.name }), h('div', { class: 'cart-item-price', text: priceDesc }),
         h('div', { style: 'margin-top:6px;display:flex;align-items:center;gap:6px;font-size:.78rem;color:var(--text-muted)' }, h('span', { text: 'Plan:' }), durSel)),

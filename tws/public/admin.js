@@ -30,7 +30,7 @@
     json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (e.auth) { try { sessionStorage.removeItem(SKEY); } catch (x) {} login(tok ? 'Wrong token.' : ''); } else login(e.message); });
   }
   var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
-  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
+  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
   var TABS = NATH ? NATHAN_TABS : ALL_TABS;
   function shell() {
     root.textContent = '';
@@ -49,6 +49,40 @@
     f(main);
   }
 
+  function fmtSubUtc(iso) {
+    if (!iso) return '—';
+    var d = new Date(iso);
+    return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) + ' UTC';
+  }
+  function parsedOrderItems(o) {
+    if (!o) return [];
+    if (Array.isArray(o.items)) return o.items;
+    try { return JSON.parse(o.items || '[]'); } catch (e) { return []; }
+  }
+  function orderDateColCells(o) {
+    var items = parsedOrderItems(o);
+    if (!items.length) return { fromCell: fmtSubUtc(o.subscriptionFromDate), toCell: fmtSubUtc(o.subscriptionToDate) };
+    if (items.length === 1) {
+      return {
+        fromCell: fmtSubUtc(items[0].subscriptionFromDate || o.subscriptionFromDate),
+        toCell: fmtSubUtc(items[0].subscriptionToDate || o.subscriptionToDate)
+      };
+    }
+    var fromNodes = items.map(function (it) {
+      return h('div', { class: 'note', style: 'white-space:nowrap' }, h('strong', { text: it.name + ': ' }), fmtSubUtc(it.subscriptionFromDate || o.subscriptionFromDate));
+    });
+    var toNodes = items.map(function (it) {
+      return h('div', { class: 'note', style: 'white-space:nowrap' }, h('strong', { text: it.name + ': ' }), fmtSubUtc(it.subscriptionToDate || o.subscriptionToDate));
+    });
+    return { fromCell: h('div', {}, fromNodes), toCell: h('div', {}, toNodes) };
+  }
+  function subStatusBadge(o) {
+    var st = o.subscriptionStatus || (o.status === 'refunded' || o.order_status === 'refunded' ? 'refunded' : 'none');
+    var lbl = st === 'active' ? 'Active' : st === 'expired' ? 'Expired' : st === 'pending' ? 'Scheduled' : st === 'refunded' ? 'Refunded' : '—';
+    var cls = st === 'active' ? 'paid' : st === 'pending' ? 'refund_requested' : 'expired';
+    return h('span', { class: 'st ' + cls, style: 'margin-left:6px', text: lbl });
+  }
+
   function dash(m) {
     if (NATH) {
       var nd = data.nathan || {}, s = nd.summary || {}, recentOrders = nd.orders || [];
@@ -56,14 +90,17 @@
       var nItems = [['Paid orders', s.orders || 0], ['Packs sent', s.sent || 0], ['Downloaded', s.downloaded || 0], ['Reviews', s.reviews || 0], ['Average rating', s.rating ? s.rating.toFixed(1) + '★' : '—']];
       m.appendChild(h('div', { class: 'cards' }, nItems.map(function (x) { return h('div', { class: 'card' }, h('div', { class: 'k', text: x[0] }), h('div', { class: 'v', text: String(x[1]) })); })));
       m.appendChild(h('div', { class: 'row', style: 'margin-top:14px;gap:10px;flex-wrap:wrap' },
-        h('button', { class: 'btn', type: 'button', text: 'Live sessions →', onclick: function () { clearTimeout(timer); tab = 'live'; shell(); } }),
+        h('button', { class: 'btn', type: 'button', text: 'View Orders →', onclick: function () { clearTimeout(timer); tab = 'orders'; shell(); } }),
+        h('button', { class: 'btn g', type: 'button', text: 'Live sessions →', onclick: function () { clearTimeout(timer); tab = 'live'; shell(); } }),
         h('button', { class: 'btn g', type: 'button', text: 'Invitations & Reminders →', onclick: function () { clearTimeout(timer); tab = 'invitations'; shell(); } })));
       m.appendChild(membersCard(true));
       m.appendChild(h('h2', { text: 'Recent paid orders' }));
       m.appendChild(recentOrders.length
-        ? table(['#', 'Date', 'Customer', 'Product', 'Status'], recentOrders.slice(0, 8).map(function (x) {
-          var st = x.order_status || 'paid';
-          return td('#' + x.id, when(x.placed_at), (x.name ? x.name + ' · ' : '') + x.email, x.items.map(function (i) { return i.name + (i.quantity > 1 ? ' ×' + i.quantity : ''); }).join(', '), h('span', { class: 'st ' + st, text: st.replace('_', ' ') }));
+        ? table(['Order ID', 'Customer', 'Product & Qty', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], recentOrders.slice(0, 8).map(function (x) {
+          var st = x.order_status || x.status || 'paid', dc = orderDateColCells(x), items = parsedOrderItems(x);
+          var cust = x.customer_name || x.name ? h('div', {}, h('strong', { text: x.customer_name || x.name }), h('div', { class: 'note', text: x.email })) : x.email;
+          var prod = h('div', {}, items.map(function (i) { return h('div', {}, i.name + ' ×' + (i.quantity || 1) + (i.durationMonths ? ' (' + i.durationMonths + ' mo)' : '')); }));
+          return td('#' + x.id, cust, prod, dc.fromCell, h('div', {}, dc.toCell, subStatusBadge(x)), cents(x.amount), h('span', { class: 'st ' + st, text: st.replace('_', ' ') }), when(x.placed_at));
         }))
         : h('p', { class: 'note', text: 'No orders yet.' }));
       clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function () {}); }, 15000);
@@ -77,14 +114,20 @@
     m.appendChild(membersCard(true));
     m.appendChild(h('p', { class: 'note', style: 'margin-top:14px', text: 'Stripe: ' + (o.stripeMode === 'live' ? 'LIVE mode (real money). ' : 'test mode (no real money). ') + (o.tickerOff ? 'Market ticker: off (TICKER=off in .env).' : 'Market ticker: crypto is live (Binance). US stocks: ' + (o.tickerStocks ? 'live (Finnhub).' : 'off. Add FINNHUB_API_KEY to .env (free key at finnhub.io) and restart.')) }));
     m.appendChild(h('h2', { text: 'Latest orders' }));
-    m.appendChild(table(['#', 'Date', 'Email', 'Total', 'Status'], o.orders.slice(0, 6).map(function (x) { return td(String(x.id), when(x.created_at), x.email, cents(x.amount), h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') })); })));
+    m.appendChild(table(['Order ID', 'Customer', 'Product & Qty', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], o.orders.slice(0, 6).map(function (x) {
+      var dc = orderDateColCells(x), its = parsedOrderItems(x);
+      var cust = x.customer_name ? h('div', {}, h('strong', { text: x.customer_name }), h('div', { class: 'note', text: x.email })) : (x.email || '—');
+      var prod = h('div', {}, its.map(function (i) { return h('div', {}, i.name + ' ×' + (i.quantity || 1)); }));
+      return td('#' + x.id, cust, prod, dc.fromCell, dc.toCell, cents(x.amount), h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') }), when(x.paid_at || x.created_at));
+    })));
     clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function () {}); }, 15000);
   }
 
   function orders(m) {
     m.appendChild(h('h1', { text: 'Orders' }));
-    var msg = h('p', { class: 'msg', role: 'status' }), q = h('input', { type: 'search', placeholder: 'Search by email, order # or status', 'aria-label': 'Search orders', style: 'max-width:340px' });
-    var exp = h('button', { class: 'btn g', text: 'Export CSV', onclick: function () {
+    m.appendChild(h('p', { class: 'sub', text: 'Customer orders with live subscription start and end dates from Stripe payment confirmation.' }));
+    var msg = h('p', { class: 'msg', role: 'status' }), q = h('input', { type: 'search', placeholder: 'Search by customer, email, product, order # or status', 'aria-label': 'Search orders', style: 'max-width:380px' });
+    var exp = NATH ? null : h('button', { class: 'btn g', text: 'Export CSV', onclick: function () {
       api('/api/admin/export.csv').then(function (r) { return r.blob(); }).then(function (b) { var a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'orders.csv'; a.click(); }); } });
     m.appendChild(h('div', { class: 'row', style: 'margin:14px 0' }, q, exp)); m.appendChild(msg);
     var holder = h('div'); m.appendChild(holder);
@@ -93,17 +136,52 @@
       if (action === 'approve' && !confirm('Refund this order in full through Stripe?')) return;
       json('/api/admin/refund', { id: id, action: action, note: note }).then(reload).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
     }
-    function reload() { json('/api/admin/orders').then(function (d) { data.orders = d; draw(); }); }
+    function reload() {
+      return NATH
+        ? json('/api/nathan/data').then(function (d) { data.nathan = d; draw(); })
+        : json('/api/admin/orders').then(function (d) { data.orders = d; draw(); });
+    }
     function draw() {
-      var term = q.value.toLowerCase();
-      var rows = data.orders.orders.filter(function (o) { return !term || (o.email + ' ' + o.id + ' ' + o.status + ' ' + o.code).toLowerCase().indexOf(term) > -1; }).map(function (o) {
-        var its = JSON.parse(o.items).map(function (i) { return i.name + ' ×' + i.quantity; }).join(', '), a = h('div', { class: 'row' });
-        if (o.status === 'refund_requested') { a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' })); a.appendChild(h('button', { class: 'btn s', text: 'Approve', onclick: function () { act(o.id, 'approve'); } })); a.appendChild(h('button', { class: 'btn g s', text: 'Reject', onclick: function () { act(o.id, 'reject'); } })); }
-        if ((o.status === 'paid' || o.status === 'refund_requested') && o.email) a.appendChild(h('button', { class: 'btn g s', text: 'Resend receipt', onclick: function () { json('/api/admin/resend', { id: o.id }).then(function () { msg.textContent = 'Receipt sent (see Emails tab).'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); } }));
-        var link = o.payment_intent ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
-        return td(String(o.id), when(o.created_at), o.email, its, h('span', {}, cents(o.amount) + (o.code ? ' · ' + o.code : ''), link), h('span', { class: 'st ' + o.status, text: o.status.replace('_', ' ') }), a);
+      var term = q.value.toLowerCase().trim();
+      var source = NATH ? ((data.nathan && data.nathan.orders) || []) : ((data.orders && data.orders.orders) || []);
+      var rows = source.filter(function (o) {
+        if (!term) return true;
+        var items = parsedOrderItems(o);
+        var hay = [o.id, o.customer_name || o.name || '', o.email || '', o.status || o.order_status || '', o.code || '', items.map(function (i) { return i.name; }).join(' ')].join(' ').toLowerCase();
+        return hay.indexOf(term) > -1;
+      }).map(function (o) {
+        var st = o.status || o.order_status || 'pending';
+        var items = parsedOrderItems(o);
+        var prodEl = h('div', {}, items.map(function (i) {
+          var dur = i.durationMonths ? ' · ' + i.durationMonths + ' mo' : '';
+          return h('div', {}, h('strong', { text: i.name }), ' ×' + (i.quantity || 1) + dur);
+        }));
+        var qtyEl = h('div', {}, items.map(function (i) { return h('div', { text: String(i.quantity || 1) }); }));
+        var dc = orderDateColCells(o);
+        var cname = o.customer_name || o.name || '—';
+        var a = h('div', { class: 'row' });
+        if (!NATH && st === 'refund_requested') { a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' })); a.appendChild(h('button', { class: 'btn s', text: 'Approve', onclick: function () { act(o.id, 'approve'); } })); a.appendChild(h('button', { class: 'btn g s', text: 'Reject', onclick: function () { act(o.id, 'reject'); } })); }
+        if (!NATH && (st === 'paid' || st === 'refund_requested') && o.email) a.appendChild(h('button', { class: 'btn g s', text: 'Resend receipt', onclick: function () { json('/api/admin/resend', { id: o.id }).then(function () { msg.textContent = 'Receipt sent (see Emails tab).'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); } }));
+        if (NATH) a.appendChild(h('span', { class: 'note', text: o.downloaded_at ? 'Downloaded' : o.pack_sent_at ? 'Pack sent' : '—' }));
+        var link = (!NATH && o.payment_intent && data.orders) ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
+        return td(
+          '#' + o.id,
+          cname,
+          o.email || '—',
+          prodEl,
+          qtyEl,
+          dc.fromCell,
+          h('div', {}, dc.toCell, subStatusBadge(o)),
+          h('span', {}, cents(o.amount) + (o.code ? ' · ' + o.code : ''), link),
+          h('span', { class: 'st ' + st, text: st.replace('_', ' ') }),
+          when(o.paid_at || o.created_at || o.placed_at),
+          a
+        );
       });
-      holder.textContent = ''; holder.appendChild(table(['#', 'Date', 'Email', 'Items', 'Total', 'Status', 'Actions'], rows));
+      holder.textContent = '';
+      holder.appendChild(rows.length
+        ? table(['Order ID', 'Customer name', 'Customer email', 'Product', 'Qty', 'Subscription From', 'Subscription To', 'Amount paid', 'Payment status', 'Order date', 'Actions'], rows)
+        : h('p', { class: 'note', text: 'No matching orders found.' }));
     }
     q.addEventListener('input', draw); draw();
   }
@@ -855,7 +933,7 @@
     if (NATH) return;
     clearTimeout(timer);
     m.appendChild(h('h1', { text: 'Partner API' }));
-    m.appendChild(h('p', { class: 'sub', text: 'Issue individual read-only API keys for your co-developer to read store.json order & Customer ID records via Authorization: Bearer <API_KEY>. Only SHA-256 hashes are stored.' }));
+    m.appendChild(h('p', { class: 'sub', text: 'Issue individual read-only API keys for your co-developer to read TWS order & subscription records via Authorization: Bearer <API_KEY>. Only SHA-256 hashes are stored.' }));
 
     var nameInp = h('input', { type: 'text', placeholder: 'Co-developer API', value: 'Co-developer API', 'aria-label': 'Partner API key name', style: 'max-width:300px' });
     var createMsg = h('p', { class: 'msg', role: 'status' });

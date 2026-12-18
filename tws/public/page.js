@@ -45,10 +45,10 @@
       var iSub = subStatusOf(o, it);
       var canDl = o.token && iSub.active;
       var qty = Number(it.quantity || 1);
-      var dur = Number(it.durationMonths || qty || 1);
+      var dur = Number(it.durationMonths || 1);
       var amt = (typeof it.amountCents === 'number') ? T.cents(it.amountCents) : (items.length === 1 && typeof o.amount === 'number' ? T.cents(o.amount) : '');
       var dateNote = (iSub.from && iSub.to)
-        ? ('Qty ' + qty + ' · ' + dur + (dur === 1 ? ' month' : ' months') + (amt ? ' (' + amt + ')' : '') + ' · ' + fmtSubDate(iSub.from) + ' → ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
+        ? ('Qty ' + qty + ' · ' + dur + (dur === 1 ? ' month' : ' months') + (amt ? ' (' + amt + ')' : '') + ' · Subscription From ' + fmtSubDate(iSub.from) + ' · Subscription To ' + fmtSubDate(iSub.to) + ' · ' + remainingPeriodLabel(iSub))
         : 'Payment confirmed';
       var rightEl = canDl
         ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' })
@@ -66,8 +66,8 @@
           h('span', { class: 'dash-chip ' + info.chipClass, text: info.label }),
           opts && opts.showOrderLink ? h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(sid), text: 'Open order' }) : null)),
       h('div', { class: 'sub-grid' },
-        h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription start' }), h('div', { class: 'v', text: fmtSubDate(info.from) })),
-        h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription end' }), h('div', { class: 'v', text: fmtSubDate(info.to) })),
+        h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription From' }), h('div', { class: 'v', text: fmtSubDate(info.from) })),
+        h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Subscription To' }), h('div', { class: 'v', text: fmtSubDate(info.to) })),
         h('div', { class: 'sub-kv' }, h('div', { class: 'k', text: 'Status' }), h('div', { class: 'v', text: info.label }))),
       rows.length ? h('div', { style: 'margin-top:12px' }, rows) : null);
   }
@@ -345,7 +345,7 @@
         var rowsEl = h('div', { class: 'sub-bag-rows' });
         listItems.forEach(function (it) {
           var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
-          var dur = it.durationMonths != null ? it.durationMonths : it.quantity;
+          var dur = it.durationMonths != null ? it.durationMonths : 1;
           var unitMonthlyCents = Math.round(Number(p.price || 0) * 100);
           var lineCents = unitMonthlyCents * (it.durationMonths != null ? dur : 1) * it.quantity;
           subCents += lineCents;
@@ -656,7 +656,7 @@
         var o = x.o, sInfo = subStatusOf(o);
         var st = o.status === 'refunded' ? 'Refunded' : o.status === 'refund_requested' ? 'Refund requested' : sInfo.label;
         var chipCls = 'dash-chip' + (o.status === 'refunded' ? ' bad' : (sInfo.chipClass ? ' ' + sInfo.chipClass : ''));
-        var card = h('div', { class: 'panel dash-order' }, h('div', { class: 'dash-oh' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + (i.quantity > 1 ? ' ×' + i.quantity : ''); }).join(', ') }), h('div', { class: 'note', text: (o.placed_at ? new Date(o.placed_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' : '') + T.cents(o.amount) })),
+        var card = h('div', { class: 'panel dash-order' }, h('div', { class: 'dash-oh' }, h('div', {}, h('strong', { text: (o.id ? 'Order #' + o.id + ' · ' : '') + o.items.map(function (i) { return i.name + (i.quantity > 1 ? ' ×' + i.quantity : ''); }).join(', ') }), h('div', { class: 'note', text: (o.email ? o.email + ' · ' : '') + (o.placed_at ? new Date(o.placed_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' : '') + T.cents(o.amount) })),
           h('div', { class: 'dash-or' }, h('span', { class: chipCls, text: st }), h('a', { class: 'btn-sm ghost', href: '/success.html?session_id=' + encodeURIComponent(x.s), text: 'Open order' }))));
         card.appendChild(subPanel(o, x.s, { showOrderLink: false }));
         ordersPane.appendChild(card);
@@ -725,7 +725,7 @@
       }
       entries.forEach(function (e) {
         var o = e.o, it = e.it, qty = Number(it.quantity || 1);
-        var dur = Number(it.durationMonths || qty || 1);
+        var dur = Number(it.durationMonths || 1);
         var iSub = subStatusOf(o, it);
         var statusLabel = iSub.label;
         var chipCls = 'dash-chip ' + iSub.chipClass;
@@ -953,8 +953,16 @@
         fetch('/api/auth/orders').then(function (r) { return r.json(); }).then(function (os) {
           list.textContent = ''; if (!os.length) list.appendChild(h('p', { class: 'note', text: 'No orders yet. Orders you pay for with this Google email appear here.' }));
           os.forEach(function (o) {
-            var tail = o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '';
-            list.appendChild(h('div', { class: 'citem' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }), h('div', { class: 'note', text: new Date(o.created_at).toLocaleDateString() + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') + tail })), h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' })));
+            var sCard = h('div', { class: 'panel dash-order', style: 'margin-bottom:14px' },
+              h('div', { class: 'dash-oh' },
+                h('div', {},
+                  h('strong', { text: 'Order #' + o.id + ' · ' + o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }),
+                  h('div', { class: 'note', text: new Date(o.paid_at || o.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') })),
+                h('div', { class: 'dash-or' },
+                  h('span', { class: 'dash-chip ' + subStatusOf(o).chipClass, text: subStatusOf(o).label }),
+                  h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' }))),
+              subPanel(o, o.session_id, { showOrderLink: false }));
+            list.appendChild(sCard);
           });
         });
         accBox.appendChild(h('p', { style: 'margin-top:26px' }, h('button', { class: 'btn-sm ghost', style: 'cursor:pointer', text: 'Delete my account', onclick: function () { if (confirm('Delete your account? Your orders and downloads stay available from their order links.')) T.post('/api/auth/delete', {}).then(function () { T.auth.user = null; window.location.href = '/'; }); } })));
@@ -974,9 +982,16 @@
     ));
     try { localStorage.setItem('tws_orders', JSON.stringify(x.d.filter(function (o) { return o.status !== 'refunded'; }).map(function (o) { return o.session_id; }).slice(0, 5))); } catch (e) {}
     x.d.forEach(function (o) {
-      var tail = o.subscriptionToDate ? (' · ' + subStatusOf(o).label + ' (ends ' + fmtSubDate(o.subscriptionToDate) + ')') : '';
-      mo.appendChild(h('div', { class: 'citem' }, h('div', {}, h('strong', { text: o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }),
-      h('div', { class: 'note', text: new Date(o.created_at).toLocaleDateString() + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') + tail })), h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' })));
+      var card = h('div', { class: 'panel dash-order', style: 'margin-bottom:14px' },
+        h('div', { class: 'dash-oh' },
+          h('div', {},
+            h('strong', { text: 'Order #' + o.id + ' · ' + o.items.map(function (i) { return i.name + ' ×' + i.quantity; }).join(', ') }),
+            h('div', { class: 'note', text: new Date(o.paid_at || o.created_at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) + ' · ' + T.cents(o.amount) + ' · ' + o.status.replace('_', ' ') })),
+          h('div', { class: 'dash-or' },
+            h('span', { class: 'dash-chip ' + subStatusOf(o).chipClass, text: subStatusOf(o).label }),
+            h('a', { class: 'btn-sm', href: '/success.html?session_id=' + encodeURIComponent(o.session_id), text: 'Open order' }))),
+        subPanel(o, o.session_id, { showOrderLink: false }));
+      mo.appendChild(card);
     });
   });
   setDays();

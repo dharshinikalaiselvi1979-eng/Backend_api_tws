@@ -699,7 +699,7 @@ html[data-theme="pro"] .footer { background: #0a0d16; }
 .toast{position:fixed;left:50%;bottom:26px;transform:translateX(-50%);z-index:100;background:var(--card-bg);color:var(--text-main);border:1px solid var(--border-light,var(--border));border-radius:14px;padding:12px 20px;font-weight:600;font-size:.92rem;box-shadow:0 14px 40px -10px rgba(0,0,0,.6);max-width:min(560px,92vw);text-align:center}
 @media(max-width:700px){.acct-name{display:none}.acct-chip{padding:3px}}
 
-/* TradeStation Customer ID step (order page) */
+/* Order summary & timeline cards */
 .tsbox{border:1px solid var(--card-border);background:var(--input-bg);border-radius:16px;padding:22px;margin:18px 0 6px}
 .tsbox h3{margin:14px 0 8px}
 .steps{list-style:none;margin:14px 0 6px;padding:0}

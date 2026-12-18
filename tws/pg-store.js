@@ -269,15 +269,6 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     return res.rows.map(rowToOrder);
   }
 
-  async function findActiveDuplicateCustomerId(orderId, customerId, tradestationIds) {
-    const res = await getRuntime().query(
-      `SELECT id, items FROM orders WHERE id <> $1 AND ts->>'id' = $2 AND ts->>'status' = 'active'`,
-      [orderId, customerId]
-    );
-    const idSet = new Set(tradestationIds || []);
-    return res.rows.some(r => Array.isArray(r.items) && r.items.some(i => idSet.has(i.id)));
-  }
-
   /**
    * Atomically claim and mark a pending/expired order paid inside one transaction.
    * Ensures concurrent Stripe webhooks and /api/order reconciliations never double-process.
@@ -856,7 +847,6 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     getOrderBySession,
     getOrderByToken,
     listOrders,
-    findActiveDuplicateCustomerId,
     markOrderPaidAtomic,
     claimStripeEventAndRun,
     updateOrderFields,

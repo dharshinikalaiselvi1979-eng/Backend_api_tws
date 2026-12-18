@@ -72,8 +72,8 @@ function makePgMockPool() {
     code: '', discount: 0, base_url: '', card_brand: '', card_last4: '', receipt_url: '',
     refund_id: '', refund_reason: '', admin_note: '', last_payment_error: '',
     items: [
-      { id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 },
-      { id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 3 },
+      { id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1, durationMonths: 1 },
+      { id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 2, durationMonths: 3 },
     ],
     licenses: [], ts: null, refund_request: null,
     subscription_from_date: null, subscription_to_date: null,
@@ -123,12 +123,24 @@ function makePgMockPool() {
 }
 
 async function run() {
-  // 1. Calendar month math unit checks
-  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 1) === '2026-04-10T12:30:00.000Z', '1 qty adds 1 calendar month');
-  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 2) === '2026-05-10T12:30:00.000Z', '2 qty adds 2 calendar months');
-  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 3) === '2026-06-10T12:30:00.000Z', '3 qty adds 3 calendar months');
+  // 1. Calendar month math & qty-vs-duration independence unit checks
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 1) === '2026-04-10T12:30:00.000Z', '1 month duration adds 1 calendar month');
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 2) === '2026-05-10T12:30:00.000Z', '2 month duration adds 2 calendar months');
+  ok(subMod.addCalendarMonthsUtc('2026-03-10T12:30:00.000Z', 3) === '2026-06-10T12:30:00.000Z', '3 month duration adds 3 calendar months');
   ok(subMod.addCalendarMonthsUtc('2026-01-31T10:00:00.000Z', 1) === '2026-02-28T10:00:00.000Z', 'Clamps Jan 31 + 1 month cleanly to Feb 28 (non-leap)');
   ok(subMod.addCalendarMonthsUtc('2024-01-31T10:00:00.000Z', 1) === '2024-02-29T10:00:00.000Z', 'Clamps Jan 31 + 1 month cleanly to Feb 29 (leap year)');
+  ok(subMod.resolveItemDurationMonths({ quantity: 5 }) === 1 && subMod.resolveItemDurationMonths({ quantity: 2, durationMonths: 1 }) === 1 && subMod.resolveItemDurationMonths({ quantity: 1, durationMonths: 2 }) === 2 && subMod.resolveItemDurationMonths({ quantity: 2, durationMonths: 2 }) === 2,
+    'Quantity never multiplies subscription duration; duration defaults to 1 or explicit durationMonths');
+  const bfMock = [
+    { id: 10, status: 'paid', paid_at: '2026-12-01T00:00:00.000Z', items: [{ id: 'a', quantity: 2 }] },
+    { id: 11, status: 'paid', paid_at: null, items: [{ id: 'b', quantity: 1 }] },
+    { id: 12, status: 'expired', paid_at: null, items: [{ id: 'c', quantity: 1 }] },
+  ];
+  const bfRes = subMod.auditAndBackfillOrders(bfMock, { apply: true });
+  ok(bfRes.backfilled.length === 1 && bfMock[0].subscriptionToDate === '2027-01-01T00:00:00.000Z'
+    && bfRes.flaggedAmbiguous.length === 1 && bfRes.flaggedAmbiguous[0].id === 11
+    && !bfMock[1].subscriptionFromDate && !bfMock[2].subscriptionFromDate,
+    'auditAndBackfillOrders safely derives missing dates when paid_at exists and flags missing paid_at without inventing dates');
   ok(subMod.buildOrderSubscriptions([{ id: 'x', quantity: 2 }], null).subscriptionToDate === null, 'Missing paid_at never invents subscription dates');
   ok(subMod.isSubscriptionActive('refunded', '2026-12-01T00:00:00.000Z', '2027-02-01T00:00:00.000Z', '2026-12-17T00:00:00.000Z') === false, 'Refunded orders are never treated as active subscriptions');
 
@@ -227,15 +239,18 @@ async function run() {
     }).then(r => r.json());
     const apiKey = keyRes.apiKey;
 
-    // Checkout multi-item cart: qty 1 + qty 2 + qty 3
+    // Checkout multi-item cart separating seats (quantity) vs subscription months (durationMonths):
+    // Item 1: qty=2, no durationMonths -> MUST get 2 seats for 1 calendar month (NOT 2 months!)
+    // Item 2: qty=1, durationMonths=2 -> 1 seat for 2 calendar months
+    // Item 3: qty=2, durationMonths=3 -> 2 seats for 3 calendar months
     const chk = await fetch(base + '/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         items: [
-          { id: 'order-flow-mastery', quantity: 1 },
-          { id: 'technical-analysis-blueprint', quantity: 2 },
-          { id: 'trader-psychology-discipline', quantity: 3 },
+          { id: 'order-flow-mastery', quantity: 2 },
+          { id: 'technical-analysis-blueprint', quantity: 1, durationMonths: 2 },
+          { id: 'trader-psychology-discipline', quantity: 2, durationMonths: 3 },
         ],
       }),
     }).then(r => r.json());
@@ -282,13 +297,27 @@ async function run() {
       'Order-level subscription dates computed from paid_at without Customer ID requirement');
 
     ok(rec.products.length === 3
-      && rec.products[0].id === 'order-flow-mastery' && rec.products[0].quantity === 1
+      && rec.products[0].id === 'order-flow-mastery' && rec.products[0].quantity === 2 && rec.products[0].durationMonths === 1
       && rec.products[0].subscriptionFromDate === paidAt && rec.products[0].subscriptionToDate === exp1 && rec.products[0].subscriptionActive === true
-      && rec.products[1].id === 'technical-analysis-blueprint' && rec.products[1].quantity === 2
+      && rec.products[1].id === 'technical-analysis-blueprint' && rec.products[1].quantity === 1 && rec.products[1].durationMonths === 2
       && rec.products[1].subscriptionFromDate === paidAt && rec.products[1].subscriptionToDate === exp2 && rec.products[1].subscriptionActive === true
-      && rec.products[2].id === 'trader-psychology-discipline' && rec.products[2].quantity === 3
+      && rec.products[2].id === 'trader-psychology-discipline' && rec.products[2].quantity === 2 && rec.products[2].durationMonths === 3
       && rec.products[2].subscriptionFromDate === paidAt && rec.products[2].subscriptionToDate === exp3 && rec.products[2].subscriptionActive === true,
-      'Each purchased product computes independent subscriptionFromDate/subscriptionToDate from its quantity');
+      'Each purchased product computes independent subscriptionFromDate/subscriptionToDate without quantity multiplying duration');
+
+    // Verify Admin Orders & Nathan Orders return IDENTICAL backend subscriptionFrom/To dates without exposing ts
+    const admOrdersRes = await fetch(base + '/api/admin/orders', { headers: { Authorization: 'Bearer adm_sub_tok' } }).then(r => r.json());
+    const nathDataRes = await fetch(base + '/api/nathan/data', { headers: { Authorization: 'Bearer nath_sub_tok' } }).then(r => r.json());
+    const admOrd = admOrdersRes.orders.find(x => x.id === oid);
+    const nathOrd = nathDataRes.orders.find(x => x.id === oid);
+    const admItems = JSON.parse(admOrd.items);
+    ok(admOrd && nathOrd && !('ts' in admOrd) && !('ts' in nathOrd)
+      && admOrd.subscriptionFromDate === paidAt && admOrd.subscriptionToDate === exp3
+      && nathOrd.subscriptionFromDate === paidAt && nathOrd.subscriptionToDate === exp3
+      && admItems[0].subscriptionToDate === exp1 && nathOrd.items[0].subscriptionToDate === exp1
+      && admItems[1].subscriptionToDate === exp2 && nathOrd.items[1].subscriptionToDate === exp2
+      && admItems[2].subscriptionToDate === exp3 && nathOrd.items[2].subscriptionToDate === exp3,
+      'Admin and Nathan Orders endpoints return identical backend Subscription From/To dates with zero ts exposure');
 
     // Replay same event AND send payment_intent.succeeded later -> dates must stay identical
     await new Promise(r => setTimeout(r, 1100));
@@ -367,12 +396,12 @@ async function run() {
 
     console.log('\nSAMPLE_PARTNER_API_ACTIVE_RESPONSE:\n' + JSON.stringify(partnerSingle, null, 2));
 
-    // Renewal test: same customer purchases order-flow-mastery again (qty 2) while first order is active
+    // Renewal test: same customer purchases order-flow-mastery again (2 seats, 2 months) while first order is active
     // Expected: Order 1 stays untouched (paidAt -> exp1), Renewal Order starts at exp1 and ends at addCalendarMonthsUtc(exp1, 2)
     const chkRen = await fetch(base + '/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 2 }] }),
+      body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 2, durationMonths: 2 }] }),
     }).then(r => r.json());
     const renSid = chkRen.url.split('/').pop();
     const renSess = mockStripe.getSession(renSid);
@@ -563,6 +592,18 @@ async function run() {
       && cosmicWelcomeCss.includes('#0a1228')
       && cosmicWelcomeCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)'),
       'Admin, Nathan, and Welcome stylesheets apply Plans Design System Parity');
+
+    // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
+    const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
+    const nathanJsText = fs.readFileSync(path.join(twsDir, 'public', 'nathan.js'), 'utf8');
+    const faqHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'faq.html'), 'utf8');
+    const nathTabDecl = (adminJsText.match(/var NATHAN_TABS\s*=.*$/m) || [''])[0];
+    ok(nathTabDecl.includes("['orders', 'Orders']")
+      && adminJsText.includes("'Subscription From'") && adminJsText.includes("'Subscription To'")
+      && !adminJsText.includes('Customer ID records')
+      && !nathanJsText.includes('Customer ID') && !nathanJsText.includes('/api/nathan/verified-ids.csv')
+      && !faqHtmlText.includes('quantity 1 = 1 month'),
+      'Admin & Nathan Orders tabs display Subscription From/To identically and active public files have zero Customer ID workflows');
   } finally {
     srv.close();
     mockStripe.srv.close();

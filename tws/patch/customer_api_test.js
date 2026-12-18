@@ -370,8 +370,8 @@ async function run() {
       headers: { Cookie: 'tws_session=' + aliceCookieTok },
       body: {
         items: [
-          { id: 'order-flow-mastery', quantity: 1 },
-          { id: 'technical-analysis-blueprint', quantity: 2 },
+          { id: 'order-flow-mastery', quantity: 1, durationMonths: 1 },
+          { id: 'technical-analysis-blueprint', quantity: 2, durationMonths: 2 },
         ],
       },
     });

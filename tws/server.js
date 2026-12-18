@@ -144,11 +144,18 @@ async function mail(to, subject, text, html, attachments) {
 }
 // Tells the owner (ADMIN_EMAIL / NATHAN_EMAIL) when something needs action. Never throws.
 const alertAdmin = (subject, text) => [process.env.ADMIN_EMAIL, process.env.NATHAN_EMAIL].filter(Boolean).forEach(to => mail(to, subject, text).catch(() => { }));
-const receipt = o => 'Thank you for your order at Trader WorkStation.\n\n' +
-  o.items.map(i => '- ' + i.name + ' x ' + i.quantity).join('\n') + '\n\nTotal: ' + money(o.amount) + (o.code ? ' (code ' + o.code + ')' : '') +
-  '\n\nLicence keys:\n' + (o.licenses || []).map(l => '- ' + l.name + ': ' + l.key).join('\n') +
-  '\n\nYour order page (downloads, subscription dates, keys and refund requests):\n' + orderLink(o) +
-  '\n\nFull refund within ' + REFUND_DAYS + ' days of payment. Keep this email.\n\nTrading involves substantial risk of loss. Educational use only, not financial advice.\n';
+const receipt = o => {
+  const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+  const subLines = (sub.subscriptionFromDate || sub.subscriptionToDate)
+    ? '\nSubscription From: ' + (fmtSubUtc(sub.subscriptionFromDate) || '—') + '\nSubscription To: ' + (fmtSubUtc(sub.subscriptionToDate) || '—')
+    : '';
+  return 'Thank you for your order at Trader WorkStation.\n\n' +
+    sub.items.map(i => '- ' + i.name + ' x ' + i.quantity + ' (' + i.durationMonths + (i.durationMonths === 1 ? ' mo' : ' mos') + (i.subscriptionFromDate && i.subscriptionToDate ? ': ' + fmtSubUtc(i.subscriptionFromDate) + ' -> ' + fmtSubUtc(i.subscriptionToDate) : '') + ')').join('\n') +
+    '\n\nTotal: ' + money(o.amount) + (o.code ? ' (code ' + o.code + ')' : '') + subLines +
+    '\n\nLicence keys:\n' + (o.licenses || []).map(l => '- ' + l.name + ': ' + l.key).join('\n') +
+    '\n\nYour order page (downloads, subscription dates, keys and refund requests):\n' + orderLink(o) +
+    '\n\nFull refund within ' + REFUND_DAYS + ' days of payment. Keep this email.\n\nTrading involves substantial risk of loss. Educational use only, not financial advice.\n';
+};
 
 // ---- Historical TradeStation Customer ID records are preserved silently in DB only (workflow removed) ----
 const needsTsId = () => false;
@@ -225,6 +232,28 @@ const orderUser = (o, fallbackName, overrideEmail) => {
   return { name: base.name || fallbackName || (o && o.customer_name) || 'there', email: targetEmail };
 };
 const shortDate = v => new Date(v || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+const fmtSubUtc = iso => {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) + ' UTC';
+};
+const buildSubEmailMeta = o => {
+  const norm = subscriptionMod.normalizeOrderSubscriptions(o);
+  const paidMs = o && o.paid_at ? Date.parse(o.paid_at) : NaN;
+  const fromMs = norm.subscriptionFromDate ? Date.parse(norm.subscriptionFromDate) : NaN;
+  return {
+    subscriptionFrom: fmtSubUtc(norm.subscriptionFromDate),
+    subscriptionTo: fmtSubUtc(norm.subscriptionToDate),
+    isRenewal: !Number.isNaN(paidMs) && !Number.isNaN(fromMs) && fromMs > paidMs + 1000,
+    subscriptionItems: norm.items.map(it => ({
+      name: it.name,
+      quantity: it.quantity,
+      durationMonths: it.durationMonths,
+      subscriptionFrom: fmtSubUtc(it.subscriptionFromDate),
+      subscriptionTo: fmtSubUtc(it.subscriptionToDate),
+    })),
+  };
+};
 const activeBaseUrl = o => {
   const envBase = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
   const ordBase = String((o && o.base) || '').trim().replace(/\/+$/, '');
@@ -280,7 +309,8 @@ async function sendPaymentCards(o, s) {
   const u = orderUser(o, s && s.customer_details && s.customer_details.name);
   const dateStr = shortDate();
   const licenseKeys = (o.licenses || []).map(l => ({ name: l.name, key: l.key }));
-  const ordMeta = { id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: 'Confirmed', paymentStatus: 'Successful', needsCustomerId: false, orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder };
+  const subMeta = buildSubEmailMeta(o);
+  const ordMeta = Object.assign({ id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: subMeta.isRenewal ? 'Subscription Extended' : 'Confirmed', paymentStatus: 'Successful', needsCustomerId: false, orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder }, subMeta);
   await twsEmails.sendOrderPlaced(u, ordMeta).catch(() => { });
 }
 
@@ -317,7 +347,7 @@ async function sendPack(o, resend) {
   let delivered = false, errMsg = '';
   if (twsEmails) {
     try {
-      const r = await twsEmails.sendPackSent(orderUser(o, '', to), {
+      const r = await twsEmails.sendPackSent(orderUser(o, '', to), Object.assign({
         id: o.id,
         product: orderProductSummary(o),
         deliveryDate: shortDate(),
@@ -325,7 +355,7 @@ async function sendPack(o, resend) {
         orderUrl: link,
         attachments: files,
         salt: resend ? String(Date.now()) : '',
-      });
+      }, buildSubEmailMeta(o)));
       delivered = Boolean(r && r.sent && !(r.result && r.result.dryRun));
       if (!delivered) errMsg = r && r.reason === 'invalid_email' ? 'Invalid customer email.' : 'The email was not delivered.';
     } catch (e) { errMsg = String((e && e.message) || e || 'The email was not delivered.').slice(0, 200); }
@@ -422,15 +452,19 @@ async function reconcile(o, stripeEv) {
     }
   } catch (e) { console.error('reconcile failed:', e.message); }
 }
-const publicOrder = o => ({
-  id: o.id, status: o.status, email: o.email, items: o.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
-  licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: isPaidLike(o) ? tsPublic(o) : null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
-  paid_at: o.paid_at || null,
-  subscriptionFromDate: o.subscriptionFromDate || null,
-  subscriptionToDate: o.subscriptionToDate || null,
-  subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-  subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-});
+const publicOrder = o => {
+  const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+  return {
+    id: o.id, status: o.status, email: o.email, customer_name: o.customer_name || '', items: sub.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
+    licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
+    created_at: o.created_at || null,
+    paid_at: o.paid_at || null,
+    subscriptionFromDate: sub.subscriptionFromDate,
+    subscriptionToDate: sub.subscriptionToDate,
+    subscriptionStatus: sub.subscriptionStatus,
+    subscriptionActive: sub.subscriptionActive,
+  };
+};
 
 // ---- cart, prices, discount codes ----
 function cartItems(items) {
@@ -469,7 +503,7 @@ function priceCart(saved, code) {
     s.unitMonthlyCents = base;
     s.unitPackageCents = unit;
     s.amountCents = lineTot;
-    s.durationMonths = s._explicitDuration ? s.durationMonths : s.quantity;
+    s.durationMonths = months;
     delete s._explicitDuration;
     // Use the synced Stripe Price ID directly when single-month undiscounted without override; otherwise use calculated package price_data.
     const usePriceId = !code && p.price_id && priceOverride() == null && months === 1;
@@ -783,7 +817,6 @@ app.post('/api/refund', express.json({ limit: '8mb' }), async (req, res, next) =
     if (!reason) return err(res, 400, 'Please tell us why you want a refund.');
     const payDate = String(b.payment_date || '').trim();
     if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate) || isNaN(Date.parse(payDate)) || payDate > new Date().toISOString().slice(0, 10)) return err(res, 400, 'Please enter the date you paid for this order (not in the future).');
-    const cid = String(b.customer_id || '').replace(/[\s-]/g, '');
     const delivery = String(b.delivery_email || '').trim().toLowerCase();
     if (delivery && !validEmail(delivery)) return err(res, 400, 'Please enter a valid email address for the refund zip file.');
     let proof = null;
@@ -802,7 +835,7 @@ app.post('/api/refund', express.json({ limit: '8mb' }), async (req, res, next) =
       }
       proof = { file, name: String(b.proof_name || 'proof.pdf').replace(/[^\w.\- ]/g, '').slice(0, 80) || 'proof.pdf', size: buf.length, uploaded_at: now() };
     }
-    o.refund_request = { requested_at: now(), reason, customer_id: cid, delivery_email: delivery && delivery !== String(o.email || '').toLowerCase() ? delivery : '', payment_date: payDate, proof, decision: '', decided_at: null, decision_note: '' };
+    o.refund_request = { requested_at: now(), reason, delivery_email: delivery && delivery !== String(o.email || '').toLowerCase() ? delivery : '', payment_date: payDate, proof, decision: '', decided_at: null, decision_note: '' };
     o.refund_reason = reason;
     o.status = 'refund_requested';
     if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'refund_requested', refund_reason: reason, refund_request: o.refund_request }));
@@ -882,19 +915,23 @@ app.get('/api/my-orders', async (req, res, next) => {
     if (!l) return err(res, 404, 'This link has expired. Request a new one.');
     const ordersList = pg ? await pg.listOrders() : db.orders;
     res.json(ordersList.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
-      .map(o => ({
-        id: o.id,
-        session_id: o.session_id,
-        created_at: o.created_at,
-        status: o.status,
-        amount: o.amount,
-        items: o.items,
-        ts: null,
-        subscriptionFromDate: o.subscriptionFromDate || null,
-        subscriptionToDate: o.subscriptionToDate || null,
-        subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-        subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-      })));
+      .map(o => {
+        const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+        return {
+          id: o.id,
+          session_id: o.session_id,
+          created_at: o.created_at,
+          paid_at: o.paid_at || null,
+          status: o.status,
+          amount: o.amount,
+          items: sub.items,
+          ts: null,
+          subscriptionFromDate: sub.subscriptionFromDate,
+          subscriptionToDate: sub.subscriptionToDate,
+          subscriptionStatus: sub.subscriptionStatus,
+          subscriptionActive: sub.subscriptionActive,
+        };
+      }));
   } catch (e) { next(e); }
 });
 
@@ -1034,19 +1071,23 @@ app.get('/api/auth/orders', async (req, res, next) => {
   try {
     res.set('Cache-Control', 'no-store'); const u = await resolveCurrentUser(req); if (!u) return err(res, 401, 'Please sign in.');
     const list = await resolveUserOrders(u);
-    res.json(list.reverse().map(o => ({
-      id: o.id,
-      session_id: o.session_id,
-      created_at: o.created_at,
-      status: o.status,
-      amount: o.amount,
-      items: o.items,
-      ts: null,
-      subscriptionFromDate: o.subscriptionFromDate || null,
-      subscriptionToDate: o.subscriptionToDate || null,
-      subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-      subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate, o.subscriptionToDate),
-    })));
+    res.json(list.reverse().map(o => {
+      const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+      return {
+        id: o.id,
+        session_id: o.session_id,
+        created_at: o.created_at,
+        paid_at: o.paid_at || null,
+        status: o.status,
+        amount: o.amount,
+        items: sub.items,
+        ts: null,
+        subscriptionFromDate: sub.subscriptionFromDate,
+        subscriptionToDate: sub.subscriptionToDate,
+        subscriptionStatus: sub.subscriptionStatus,
+        subscriptionActive: sub.subscriptionActive,
+      };
+    }));
   } catch (e) { next(e); }
 });
 app.post('/api/auth/delete', async (req, res, next) => {
@@ -1086,8 +1127,23 @@ const nathan = (req, res, next) => {
 };
 const nOrder = o => {
   const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
+  const sub = subscriptionMod.normalizeOrderSubscriptions(o);
   return {
-    id: o.id, placed_at: o.paid_at || o.created_at, email: o.email || '', name: o.customer_name || (u ? u.name || '' : ''), items: o.items.map(i => ({ id: i.id, name: i.name, quantity: i.quantity })), amount: o.amount, order_status: o.status,
+    id: o.id,
+    created_at: o.created_at || null,
+    paid_at: o.paid_at || null,
+    placed_at: o.paid_at || o.created_at,
+    email: o.email || '',
+    name: o.customer_name || (u ? u.name || '' : ''),
+    customer_name: o.customer_name || (u ? u.name || '' : ''),
+    items: sub.items,
+    amount: o.amount,
+    order_status: o.status,
+    status: o.status,
+    subscriptionFromDate: sub.subscriptionFromDate,
+    subscriptionToDate: sub.subscriptionToDate,
+    subscriptionStatus: sub.subscriptionStatus,
+    subscriptionActive: sub.subscriptionActive,
     pack_sent_at: (o.ts && o.ts.pack_sent_at) || o.pack_sent_at || null,
     downloaded_at: (o.ts && o.ts.downloaded_at) || o.downloaded_at || null,
     reviewed: db.reviews.some(r => r.order_id === o.id)
@@ -1155,7 +1211,20 @@ app.get('/api/admin/orders', admin, async (req, res, next) => {
     res.json({
       totals: { orders: counted.length, cents: counted.reduce((n, o) => n + o.amount, 0), todayCents: counted.filter(o => (o.paid_at || '').startsWith(today)).reduce((n, o) => n + o.amount, 0) },
       pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
-      orders: db.orders.slice(-300).reverse().map(o => Object.assign({}, o, { items: JSON.stringify(o.items) }))
+      orders: db.orders.slice(-300).reverse().map(o => {
+        const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+        const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
+        const clean = Object.assign({}, o);
+        delete clean.ts;
+        return Object.assign(clean, {
+          customer_name: o.customer_name || (u ? u.name || '' : ''),
+          items: JSON.stringify(sub.items),
+          subscriptionFromDate: sub.subscriptionFromDate,
+          subscriptionToDate: sub.subscriptionToDate,
+          subscriptionStatus: sub.subscriptionStatus,
+          subscriptionActive: sub.subscriptionActive,
+        });
+      })
     });
   } catch (e) { next(e); }
 });
@@ -1163,8 +1232,10 @@ app.get('/api/admin/export.csv', admin, async (req, res, next) => {
   try {
     const ordersList = pg ? await pg.listOrders() : db.orders;
     const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
-    const rows = [['id', 'created', 'paid', 'email', 'status', 'items', 'total_usd', 'code', 'discount_usd']].concat(ordersList.map(o =>
-      [o.id, o.created_at, o.paid_at, o.email, o.status, o.items.map(i => i.name + ' x' + i.quantity).join('; '), (o.amount / 100).toFixed(2), o.code, ((o.discount || 0) / 100).toFixed(2)]));
+    const rows = [['id', 'created', 'paid', 'customer_name', 'email', 'status', 'items', 'subscription_from', 'subscription_to', 'subscription_status', 'total_usd', 'code', 'discount_usd']].concat(ordersList.map(o => {
+      const sub = subscriptionMod.normalizeOrderSubscriptions(o);
+      return [o.id, o.created_at, o.paid_at, o.customer_name || '', o.email, o.status, sub.items.map(i => i.name + ' x' + i.quantity + ' (' + i.durationMonths + 'mo)').join('; '), sub.subscriptionFromDate || '', sub.subscriptionToDate || '', sub.subscriptionStatus, (o.amount / 100).toFixed(2), o.code, ((o.discount || 0) / 100).toFixed(2)];
+    }));
     res.type('text/csv').send(rows.map(r => r.map(q).join(',')).join('\n'));
   } catch (e) { next(e); }
 });
@@ -1388,7 +1459,7 @@ app.get('/api/admin/refunds', admin, async (req, res, next) => {
     res.json(db.orders.filter(o => o.refund_request || o.status === 'refund_requested').slice().reverse().map(o => {
       const r = o.refund_request || {};
       const status = o.status === 'refunded' || r.decision === 'verified' ? 'verified' : o.status === 'refund_requested' ? 'requested' : (r.decision || 'none');
-      return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', customer_id: r.customer_id || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };
+      return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };
     }));
   } catch (e) { next(e); }
 });

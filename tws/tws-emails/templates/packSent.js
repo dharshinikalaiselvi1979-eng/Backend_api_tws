@@ -8,6 +8,9 @@ module.exports = function buildPackSent(d) {
   const ordNo = S.formatOrderNo(o.id);
   const prod = o.product || 'Trader WorkStation Pack';
   const delivDate = S.formatDate(o.deliveryDate || o.date);
+  const subFrom = o.subscriptionFrom || '';
+  const subTo = o.subscriptionTo || '';
+  const subItems = Array.isArray(o.subscriptionItems) ? o.subscriptionItems.filter(it => it && (it.subscriptionFrom || it.subscriptionTo)) : [];
   const steps = SUBSCRIPTION_ACTIVATION_STEPS;
   const accessReminder = 'Use the secure link below to access your product files and subscription details. Keep your account credentials and order link private.';
   const subject = `Your Product Pack Is Ready – ${prod}`;
@@ -41,10 +44,19 @@ module.exports = function buildPackSent(d) {
 ${S.detailsTable('PRODUCT DELIVERY', [
   ['Product', prod],
   ['Order number', ordNo, null, 'mono'],
+  subFrom ? ['Subscription From', subFrom, 'green'] : null,
+  subTo ? ['Subscription To', subTo, 'green'] : null,
   ['Delivery status', 'Successfully sent', 'green'],
   ['Delivery date', delivDate],
-])}
+].filter(Boolean))}
 </td></tr>
+
+${subItems.length > 1 ? `<tr><td style="padding-bottom:16px;">
+${S.detailsTable('PRODUCT SUBSCRIPTION PERIODS', subItems.map((it) => [
+  `${it.name} (Qty ${it.quantity} · ${it.durationMonths} mo)`,
+  `${it.subscriptionFrom || '—'} → ${it.subscriptionTo || '—'}`,
+]))}
+</td></tr>` : ''}
 
 <tr><td style="padding-bottom:16px;">
 ${S.stepTrack('ACTIVATION PIPELINE', steps, 4)}
@@ -77,9 +89,11 @@ If you experience any difficulty accessing your files, contact our support team.
         lines: [
           `- Product: ${prod}`,
           `- Order number: ${ordNo}`,
+          subFrom ? `- Subscription From: ${subFrom}` : null,
+          subTo ? `- Subscription To: ${subTo}` : null,
           '- Delivery status: Successfully sent',
           `- Delivery date: ${delivDate}`,
-        ],
+        ].filter(Boolean),
       },
       {
         lines: [
