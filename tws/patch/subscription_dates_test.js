@@ -548,16 +548,22 @@ async function run() {
       && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
       && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
       'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
-    ok(cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"])')
-      && cosmicRocketCss.includes('--bg-main:#03050c')
+    ok(cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) .hero-title')
+      && !cosmicRocketCss.includes('--bg-main:#03050c')
+      && !cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
+      && cosmicRocketCss.includes('text-shadow:0 0 22px rgba(59,130,246,.34)')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css adds scoped Cosmic Blue Galaxy styles while preserving Plans green/purple/galaxy cards');
-    ok(cosmicAdminCss.includes('--bg:#03050c') && cosmicAdminCss.includes('radial-gradient')
-      && cosmicWelcomeCss.includes('#03050c') && cosmicWelcomeCss.includes('radial-gradient'),
-      'Admin, Nathan, and Welcome stylesheets apply matching Black + Cosmic Blue Galaxy styling');
+      'rocket.css restores all original backgrounds, applies scoped cosmic text glow, and preserves Plans green/purple/galaxy cards');
+    ok(cosmicAdminCss.includes('--bg:#060913;--side:#0a0e1c;--card:#0f1629')
+      && !cosmicAdminCss.includes('body::before')
+      && cosmicAdminCss.includes('Plans-style Cosmic Galaxy Text Glow')
+      && cosmicWelcomeCss.includes('.wl{min-height:100vh;background:var(--bg-main);color:var(--text-main)')
+      && !cosmicWelcomeCss.includes('#03050c')
+      && cosmicWelcomeCss.includes('linear-gradient(105deg,#ffffff 0%,#bae6fd 52%,#60a5fa 100%)'),
+      'Admin, Nathan, and Welcome stylesheets restore original backgrounds and apply Plans-style galaxy text glow');
   } finally {
     srv.close();
     mockStripe.srv.close();
