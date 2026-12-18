@@ -6,6 +6,7 @@
   if ((location.pathname === '/' || location.pathname === '/index.html') && !getLS('tws_welcomed', '') && !/[?&]welcomed=1/.test(location.search) && !/bot|crawl|spider|slurp|lighthouse/i.test(navigator.userAgent)) { location.replace('/welcome.html'); return; }
   var theme = (new URLSearchParams(location.search)).get('theme') || getLS('tws_theme', 'fancy'); if (['simple', 'fancy'].indexOf(theme) < 0) theme = 'fancy'; if ((new URLSearchParams(location.search)).get('theme')) setLS('tws_theme', theme);  // Day = simple, Night = fancy
   root.dataset.theme = theme;
+  if (location.pathname !== '/subscriptions.html' && location.pathname !== '/subscriptions') root.dataset.cosmic = '1';
 
   function h(tag, props) {
     var el = document.createElement(tag);
@@ -338,10 +339,31 @@
     var cartBtn = h('button', { class: 'cart-btn', id: 'openCartBtn', 'aria-label': 'Open cart', onclick: openCart }, svg(ICON.cart(19)));
     badge = h('span', { class: 'cart-badge', id: 'cartCountBadge', text: '0' }); cartBtn.appendChild(badge);
     var logo = function (n) { return h('div', { class: 'brand-logo' }, logoImg(n)); };
+    var isCosmic = root.dataset.cosmic === '1';
+    var mobDrawer = null, mobBtn = null;
+    if (isCosmic) {
+      mobDrawer = h('nav', { class: 'mob-nav-drawer', id: 'mobNavDrawer', hidden: 'hidden', 'aria-label': 'Mobile navigation' },
+        nav.map(function (n) {
+          return h('a', { href: n[0], text: n[1], 'aria-current': path === n[0] ? 'page' : null, onclick: function () { mobDrawer.hidden = true; if (mobBtn) mobBtn.setAttribute('aria-expanded', 'false'); } });
+        }));
+      mobBtn = h('button', {
+        class: 'mob-nav-btn',
+        type: 'button',
+        'aria-label': 'Toggle navigation menu',
+        'aria-expanded': 'false',
+        'aria-controls': 'mobNavDrawer',
+        onclick: function () {
+          var open = mobDrawer.hidden;
+          mobDrawer.hidden = !open;
+          mobBtn.setAttribute('aria-expanded', String(open));
+        }
+      }, h('span', { text: 'Menu' }));
+    }
+    var navActs = isCosmic ? [sw, cartBtn, mobBtn] : [sw, cartBtn];
     var header = h('header', { class: 'navbar' }, h('div', { class: 'container nav-wrap' },
       h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(44), h('span', { text: 'TraderWorkStation' })),
       h('nav', {}, h('ul', { class: 'nav-links' }, nav.map(function (n) { return h('li', {}, h('a', { href: n[0], text: n[1], 'aria-current': path === n[0] ? 'page' : null })); }))),
-      h('div', { class: 'nav-actions' }, sw, cartBtn)));
+      h('div', { class: 'nav-actions' }, navActs)), mobDrawer);
     var main = document.querySelector('main'); document.body.insertBefore(header, main || document.body.firstChild);
     // live now: pulsing dot in the menu and a slim banner on every page except the Live page (it also works on phones, where the menu is hidden)
     (function () {

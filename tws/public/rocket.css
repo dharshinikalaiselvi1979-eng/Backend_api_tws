@@ -970,3 +970,213 @@ html[data-theme="simple"] .footer .brand-logo-img{background:none;border-radius:
   .plan-card{padding:18px}
   .sub-bag-panel{padding:16px}
 }
+
+/* =====================================================================
+   COSMIC BLUE GALAXY THEME (STRICTLY SCOPED TO NON-PLANS PAGES)
+   Protected Plans page (/subscriptions.html) never receives data-cosmic="1".
+   ===================================================================== */
+html[data-cosmic="1"]:not([data-theme="simple"]){
+  --bg-main:#03050c;
+  --bg-alt:#050916;
+  --section-alt:#040814;
+  --card-bg:rgba(9,16,35,.78);
+  --card-border:rgba(96,165,250,.22);
+  --border:rgba(96,165,250,.15);
+  --border-light:rgba(147,197,253,.24);
+  --nav-bg:rgba(3,5,12,.82);
+  --input-bg:rgba(6,11,26,.86);
+  --primary:#3b82f6;
+  --primary-hover:#60a5fa;
+  --primary-light:rgba(59,130,246,.16);
+  --text-main:#f1f5ff;
+  --text-muted:#a4b5d6;
+  --text-dim:#6c7fa6;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) body{
+  background:
+    radial-gradient(1080px 580px at 14% -4%,rgba(37,99,235,.22),transparent 65%),
+    radial-gradient(860px 500px at 86% 10%,rgba(56,189,248,.14),transparent 62%),
+    radial-gradient(760px 540px at 50% 95%,rgba(29,78,216,.16),transparent 68%),
+    #03050c;
+  background-attachment:fixed;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) body::before{
+  content:"";
+  position:fixed;
+  inset:0;
+  pointer-events:none;
+  z-index:0;
+  opacity:.46;
+  background-image:
+    radial-gradient(1px 1px at 12% 20%,#dbeafe,transparent),
+    radial-gradient(1.5px 1.5px at 28% 72%,rgba(147,197,253,.9),transparent),
+    radial-gradient(1px 1px at 46% 36%,#ffffff,transparent),
+    radial-gradient(1.5px 1.5px at 68% 16%,rgba(96,165,250,.88),transparent),
+    radial-gradient(1px 1px at 84% 58%,#e0f2fe,transparent),
+    radial-gradient(1px 1px at 92% 86%,rgba(191,219,254,.82),transparent);
+  background-size:320px 320px;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .navbar,
+html[data-cosmic="1"]:not([data-theme="simple"]) .ticker,
+html[data-cosmic="1"]:not([data-theme="simple"]) main,
+html[data-cosmic="1"]:not([data-theme="simple"]) .footer{position:relative;z-index:1}
+html[data-cosmic="1"]:not([data-theme="simple"]) .navbar{
+  background:rgba(3,5,12,.84);
+  border-bottom:1px solid rgba(96,165,250,.22);
+  box-shadow:0 10px 30px rgba(0,0,0,.45),0 1px 0 rgba(59,130,246,.14);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a[aria-current="page"],
+html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a:hover{
+  color:#93c5fd;
+  text-shadow:0 0 14px rgba(59,130,246,.45);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .ticker{
+  background:rgba(5,9,22,.88);
+  border-bottom:1px solid rgba(96,165,250,.18);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .hero{
+  background:
+    radial-gradient(ellipse 80% 60% at 50% 0%,rgba(37,99,235,.22),transparent 72%),
+    radial-gradient(circle at 82% 28%,rgba(56,189,248,.13),transparent 55%),
+    transparent;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .hero-badge{
+  background:rgba(37,99,235,.16);
+  border:1px solid rgba(96,165,250,.38);
+  color:#93c5fd;
+  box-shadow:0 0 24px rgba(37,99,235,.22);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .hero-title .highlight,
+html[data-cosmic="1"]:not([data-theme="simple"]) .live-title .blue-accent{
+  background:linear-gradient(125deg,#60a5fa,#38bdf8 55%,#93c5fd);
+  -webkit-background-clip:text;
+  -webkit-text-fill-color:transparent;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-primary,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-add-cart,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-submit-live,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-sm{
+  background:linear-gradient(135deg,#2563eb,#3b82f6 60%,#0ea5e9);
+  border:1px solid rgba(147,197,253,.35);
+  box-shadow:0 8px 24px rgba(37,99,235,.34);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-primary:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-add-cart:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-submit-live:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-sm:hover{
+  filter:brightness(1.08);
+  box-shadow:0 12px 30px rgba(59,130,246,.46);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-glass{
+  background:rgba(12,20,44,.65);
+  border-color:rgba(96,165,250,.32);
+  backdrop-filter:blur(12px);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .btn-glass:hover{
+  background:rgba(37,99,235,.18);
+  border-color:rgba(147,197,253,.52);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .glass-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .product-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .blog-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .live-form-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .panel,
+html[data-cosmic="1"]:not([data-theme="simple"]) .dash-stat,
+html[data-cosmic="1"]:not([data-theme="simple"]) .dash-act,
+html[data-cosmic="1"]:not([data-theme="simple"]) .sub-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .citem,
+html[data-cosmic="1"]:not([data-theme="simple"]) .order-box,
+html[data-cosmic="1"]:not([data-theme="simple"]) .faq details,
+html[data-cosmic="1"]:not([data-theme="simple"]) .auth-card,
+html[data-cosmic="1"]:not([data-theme="simple"]) .cart-drawer,
+html[data-cosmic="1"]:not([data-theme="simple"]) .ai-panel{
+  background:linear-gradient(165deg,rgba(11,18,39,.84),rgba(5,9,22,.92));
+  border:1px solid rgba(96,165,250,.22);
+  backdrop-filter:blur(16px);
+  box-shadow:0 16px 40px rgba(0,0,0,.44),inset 0 1px 0 rgba(191,219,254,.09);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .product-card:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .blog-card:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .dash-act:hover,
+html[data-cosmic="1"]:not([data-theme="simple"]) .citem:hover{
+  border-color:rgba(96,165,250,.55);
+  box-shadow:0 20px 48px rgba(0,0,0,.52),0 0 28px rgba(37,99,235,.2);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .section,
+html[data-cosmic="1"]:not([data-theme="simple"]) .blog-section,
+html[data-cosmic="1"]:not([data-theme="simple"]) .live-section{
+  background:transparent;
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-section{
+  background:linear-gradient(180deg,rgba(5,10,24,.75),rgba(3,5,12,.92));
+  border-top:1px solid rgba(96,165,250,.18);
+  border-bottom:1px solid rgba(96,165,250,.18);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-box,
+html[data-cosmic="1"]:not([data-theme="simple"]) .guarantee-box{
+  background:rgba(10,17,38,.74);
+  border-color:rgba(96,165,250,.22);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .filter-btn.active{
+  background:linear-gradient(135deg,#2563eb,#3b82f6);
+  border-color:rgba(147,197,253,.45);
+  box-shadow:0 6px 20px rgba(37,99,235,.35);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .footer{
+  background:rgba(3,5,11,.94);
+  border-top:1px solid rgba(96,165,250,.2);
+}
+html[data-cosmic="1"]:not([data-theme="simple"]) .ai-fab{
+  background:linear-gradient(135deg,#2563eb,#38bdf8);
+  box-shadow:0 12px 30px rgba(37,99,235,.48);
+}
+/* Mobile navigation drawer (non-Plans pages only) */
+html[data-cosmic="1"] .mob-nav-btn{
+  display:none;
+  align-items:center;
+  justify-content:center;
+  padding:7px 12px;
+  border-radius:999px;
+  border:1px solid var(--border-light,var(--border));
+  background:var(--card-bg);
+  color:var(--text-main);
+  font:inherit;
+  font-size:.82rem;
+  font-weight:700;
+  cursor:pointer;
+}
+html[data-cosmic="1"] .mob-nav-drawer{
+  display:none;
+  flex-direction:column;
+  gap:4px;
+  padding:12px 18px 16px;
+  background:rgba(5,9,22,.96);
+  border-top:1px solid rgba(96,165,250,.2);
+  border-bottom:1px solid rgba(96,165,250,.24);
+}
+html[data-cosmic="1"][data-theme="simple"] .mob-nav-drawer{
+  background:var(--nav-bg);
+  border-color:var(--border);
+}
+html[data-cosmic="1"] .mob-nav-drawer[hidden]{display:none !important}
+html[data-cosmic="1"] .mob-nav-drawer:not([hidden]){display:flex}
+html[data-cosmic="1"] .mob-nav-drawer a{
+  padding:9px 12px;
+  border-radius:10px;
+  color:var(--text-main);
+  text-decoration:none;
+  font-weight:600;
+  font-size:.92rem;
+}
+html[data-cosmic="1"] .mob-nav-drawer a[aria-current="page"],
+html[data-cosmic="1"] .mob-nav-drawer a:hover{
+  background:rgba(59,130,246,.18);
+  color:#93c5fd;
+}
+@media (max-width:768px){
+  html[data-cosmic="1"] .mob-nav-btn{display:inline-flex}
+}
+@media (prefers-reduced-motion:reduce){
+  html[data-cosmic="1"] body,
+  html[data-cosmic="1"] body::before{background-attachment:scroll}
+}

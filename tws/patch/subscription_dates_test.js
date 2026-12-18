@@ -520,6 +520,44 @@ async function run() {
       && afterRef.record.subscription.status === 'refunded'
       && afterRef.record.products.every(p => p.subscriptionActive === false),
       'Refunded order and all its products are marked inactive (subscriptionActive: false, status: refunded)');
+
+    // Cosmic Blue Galaxy redesign + strict Plans page protection checks
+    const allUiRoutes = [
+      '/', '/products', '/subscriptions.html', '/dashboard.html', '/activate.html',
+      '/welcome.html', '/admin.html', '/nathan.html', '/live.html', '/blog',
+      '/strategies', '/reviews.html', '/contact.html', '/about.html', '/faq.html',
+      '/privacy.html', '/terms.html', '/refund-policy.html', '/risk-disclosure.html',
+      '/find-orders.html', '/my-orders.html', '/my-account.html', '/success.html', '/cancel.html',
+    ];
+    const uiRes = await Promise.all(allUiRoutes.map(async u => {
+      const r = await fetch(base + u);
+      return { u, status: r.status, body: await r.text() };
+    }));
+    const plansRes = uiRes.find(x => x.u === '/subscriptions.html');
+    const cosmicRocketJs = await fetch(base + '/rocket.js').then(r => r.text());
+    const cosmicRocketCss = await fetch(base + '/rocket.css').then(r => r.text());
+    const cosmicAdminCss = await fetch(base + '/admin.css').then(r => r.text());
+    const cosmicWelcomeCss = await fetch(base + '/welcome.css').then(r => r.text());
+
+    ok(uiRes.every(x => x.status === 200), 'All 24 storefront, legal, auth, and Admin/Nathan HTML routes return HTTP 200');
+    ok(plansRes && plansRes.body.includes('sub-galaxy-shell') && plansRes.body.includes('plansGrid')
+      && !plansRes.body.includes('data-cosmic'),
+      'Protected /subscriptions.html Plans page retains its dark-galaxy shell and has zero cosmic overrides');
+    ok(cosmicRocketJs.includes("location.pathname !== '/subscriptions.html'")
+      && cosmicRocketJs.includes("location.pathname !== '/subscriptions'")
+      && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
+      && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
+      'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
+    ok(cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"])')
+      && cosmicRocketCss.includes('--bg-main:#03050c')
+      && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
+      && cosmicRocketCss.includes('.sub-tier-green{')
+      && cosmicRocketCss.includes('.sub-tier-purple{')
+      && cosmicRocketCss.includes('.sub-tier-galaxy{'),
+      'rocket.css adds scoped Cosmic Blue Galaxy styles while preserving Plans green/purple/galaxy cards');
+    ok(cosmicAdminCss.includes('--bg:#03050c') && cosmicAdminCss.includes('radial-gradient')
+      && cosmicWelcomeCss.includes('#03050c') && cosmicWelcomeCss.includes('radial-gradient'),
+      'Admin, Nathan, and Welcome stylesheets apply matching Black + Cosmic Blue Galaxy styling');
   } finally {
     srv.close();
     mockStripe.srv.close();
