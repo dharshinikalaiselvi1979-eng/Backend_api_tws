@@ -64,8 +64,8 @@
     box.id = "nathan-glossary";
     box.open = true;
     box.style.cssText =
-      "margin:10px 0;padding:10px 14px;border:1px solid rgba(128,128,128,.35);" +
-      "border-radius:8px;background:rgba(128,128,128,.08);font-size:13px;line-height:1.5;";
+      "margin:12px 0;padding:12px 16px;border:1px solid rgba(139,92,246,.30);" +
+      "border-radius:14px;background:rgba(9,13,28,.75);font-size:.86rem;line-height:1.55;";
 
     var html = '<summary style="cursor:pointer;font-weight:600;">What do these terms mean?</summary><ul style="margin:8px 0 0;padding-left:18px;">';
     for (var g = 0; g < GLOSSARY.length; g++) {

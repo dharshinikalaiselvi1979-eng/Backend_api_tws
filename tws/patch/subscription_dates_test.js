@@ -592,6 +592,13 @@ async function run() {
       && cosmicWelcomeCss.includes('#020308')
       && cosmicWelcomeCss.includes('linear-gradient(110deg,#7c3aed 0%,#4f46e5 52%,#2563eb 100%)'),
       'Admin, Nathan, and Welcome stylesheets apply Black + Purple + Electric Blue design system');
+    ok(cosmicRocketCss.includes('font-size:clamp(2.1rem,4.5vw,3.4rem)')
+      && cosmicRocketCss.includes('font-size:clamp(1.35rem,2.4vw,1.85rem)')
+      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .hero-pill')
+      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .dash-tabs button.active')
+      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .category-pill.Technical')
+      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .tp-sales'),
+      'Non-Plans pages match Plans typography hierarchy and complete Day Mode purple/blue contrast parity');
 
     // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');

@@ -668,7 +668,7 @@
       var chip = h('span', { class: 'dash-chip' + (hasPw ? ' ok' : ''), text: hasPw ? 'Password set' : 'Google sign-in only' });
       var msg = h('p', { class: 'msg', role: 'status', style: 'margin-top:10px' });
       var curInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'current-password', minlength: '8', maxlength: '128', placeholder: 'Current password', 'aria-label': 'Current password' });
-      var curWrap = h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'Current password' }), curInp);
+      var curWrap = h('label', { style: 'display:block' }, h('span', { class: 'form-label', text: 'Current password' }), curInp);
       curWrap.hidden = !hasPw; curInp.required = hasPw;
       var newInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'new-password', minlength: '8', maxlength: '128', required: 'true', placeholder: 'At least 8 characters', 'aria-label': 'New password' });
       var confInp = h('input', { class: 'form-input', type: 'password', autocomplete: 'new-password', minlength: '8', maxlength: '128', required: 'true', placeholder: 'Re-enter new password', 'aria-label': 'Confirm new password' });
@@ -676,8 +676,8 @@
       var form = h('form', { autocomplete: 'off', style: 'margin-top:14px' },
         h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px' },
           curWrap,
-          h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'New password' }), newInp),
-          h('label', { style: 'display:block' }, h('span', { style: 'display:block;font-weight:600;font-size:.9rem;margin-bottom:4px', text: 'Confirm password' }), confInp)),
+          h('label', { style: 'display:block' }, h('span', { class: 'form-label', text: 'New password' }), newInp),
+          h('label', { style: 'display:block' }, h('span', { class: 'form-label', text: 'Confirm password' }), confInp)),
         h('p', { style: 'margin-top:14px' }, btn), msg);
       form.addEventListener('submit', function (e) {
         e.preventDefault();

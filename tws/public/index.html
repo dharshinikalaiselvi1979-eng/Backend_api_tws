@@ -68,7 +68,7 @@
               </div>
               <div class="symbol-price" id="heroBtcPrice">$68,420.50</div>
             </div>
-            <div class="gain-pill" id="liveGainPill">
+            <div class="gain-pill up" id="liveGainPill">
               <span>▲</span><span id="liveGainPct">+3.84%</span>
             </div>
           </div>
@@ -378,8 +378,7 @@
         const pill = document.getElementById('liveGainPill');
         if (pill) {
           pill.firstElementChild.textContent = up ? '▲' : '▼';
-          pill.style.color = up ? '#34d399' : '#f87171';
-          pill.style.background = up ? 'rgba(16,185,129,0.14)' : 'rgba(239,68,68,0.14)';
+          pill.className = 'gain-pill ' + (up ? 'up' : 'down');
         }
       }
     }

@@ -39,7 +39,7 @@
       var cnt = t[0] === 'refunds' ? (data.orders ? data.orders.pendingRefunds : 0) : 0;
       var pr = cnt ? h('span', { class: 'badge', text: String(cnt) }) : null;
       return h('button', { class: 'nav', 'data-tab': t[0], 'aria-current': String(tab === t[0]), onclick: function () { clearTimeout(timer); tab = t[0]; editing = null; shell(); } }, t[1], pr);
-    }), h('div', { style: 'flex:1' }), h('a', { class: 'nav', href: '/', style: 'padding:10px 12px;color:#93a0bf;text-decoration:none', text: 'View store ↗' }),
+    }), h('div', { style: 'flex:1' }), h('a', { class: 'nav', href: '/', text: 'View store ↗' }),
       h('button', { class: 'nav', onclick: function () { try { sessionStorage.removeItem(SKEY); } catch (x) {} location.reload(); } }, 'Sign out'));
     root.appendChild(h('div', { class: 'app' }, side, main)); view(main);
   }
@@ -861,7 +861,7 @@
         box.appendChild(h('div', { class: 'inv-head' },
           h('div', {}, h('strong', { text: d.subject }), h('div', { class: 'inv-id', text: tpl.id })),
           h('button', { class: 'btn g s', text: 'Close', onclick: function () { panelBox.textContent = ''; } })));
-        var srcdoc = d.html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#0b1120;color:#e2e8f0;font:14px/1.6 Segoe UI,Arial,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
+        var srcdoc = d.html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#020308;color:#f8fafc;font:15px/1.6 Plus Jakarta Sans,system-ui,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
         box.appendChild(h('iframe', { class: 'inv-frame', sandbox: '', title: 'Preview ' + tpl.id, srcdoc: srcdoc }));
       }).catch(function (e) { box.appendChild(h('p', { class: 'msg bad', text: e.message })); });
     }
