@@ -63,7 +63,7 @@
           <div class="chart-widget-header">
             <div>
               <div class="symbol-tag">
-                <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#10b981;box-shadow:0 0 8px #10b981;margin-right:7px"></span>
+                <span style="display:inline-block;width:7px;height:7px;border-radius:50%;background:#60a5fa;box-shadow:0 0 8px #3b82f6;margin-right:7px"></span>
                 <span>BTC / USD · 4H Trend</span>
               </div>
               <div class="symbol-price" id="heroBtcPrice">$68,420.50</div>
@@ -84,9 +84,9 @@
               <defs>
                 <linearGradient id="chartLineGrad" x1="0%" y1="0%" x2="100%" y2="0%">
                   <stop offset="0%" stop-color="#38bdf8"/>
-                  <stop offset="50%" stop-color="#3b82f6"/>
-                  <stop offset="85%" stop-color="#8b5cf6"/>
-                  <stop offset="100%" stop-color="#10b981"/>
+                  <stop offset="45%" stop-color="#3b82f6"/>
+                  <stop offset="80%" stop-color="#8b5cf6"/>
+                  <stop offset="100%" stop-color="#c084fc"/>
                 </linearGradient>
                 <linearGradient id="chartAreaGrad" x1="0%" y1="0%" x2="0%" y2="100%">
                   <stop offset="0%" stop-color="#3b82f6" stop-opacity="0.35"/>
@@ -117,8 +117,8 @@
                 <rect x="165" y="102" width="5" height="28" rx="1" fill="#3b82f6"/>
                 <rect x="210" y="84" width="5" height="46" rx="1" fill="#8b5cf6"/>
                 <rect x="260" y="97" width="5" height="33" rx="1" fill="#3b82f6"/>
-                <rect x="310" y="74" width="5" height="56" rx="1" fill="#10b981"/>
-                <rect x="365" y="64" width="5" height="66" rx="1" fill="#10b981"/>
+                <rect x="310" y="74" width="5" height="56" rx="1" fill="#6366f1"/>
+                <rect x="365" y="64" width="5" height="66" rx="1" fill="#8b5cf6"/>
               </g>
 
               <!-- Area fill -->
@@ -131,8 +131,8 @@
 
               <!-- Beacon dot -->
               <g id="liveBeacon" opacity="0">
-                <circle id="beaconPing" cx="0" cy="115" r="4" fill="none" stroke="#10b981" stroke-width="2"/>
-                <circle id="beaconHalo" cx="0" cy="115" r="6" fill="#10b981" opacity="0.40" filter="url(#neonGlow)"/>
+                <circle id="beaconPing" cx="0" cy="115" r="4" fill="none" stroke="#60a5fa" stroke-width="2"/>
+                <circle id="beaconHalo" cx="0" cy="115" r="6" fill="#3b82f6" opacity="0.40" filter="url(#neonGlow)"/>
                 <circle id="beaconCore" cx="0" cy="115" r="3" fill="#ffffff"/>
               </g>
             </svg>
@@ -141,14 +141,14 @@
 
         <!-- Topics -->
         <div class="glass-card">
-          <div class="tp-label"><span>📚</span><span>Browse by topic</span></div>
+          <div class="tp-label"><svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#8b5cf6" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg><span>Browse by topic</span></div>
           <div class="tp-title">Guide categories</div>
           <div id="topics"></div>
         </div>
 
         <!-- Guarantee pill -->
         <div class="guarantee-pill">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#10b981" stroke-width="2.2">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="2.2">
             <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>
           </svg>
           <span><span class="refund-days">14</span>-day money-back guarantee</span>
@@ -235,9 +235,9 @@
             Join our live session for market discussion and Q&amp;A. Register below and we'll email you the exact date, time and link.
           </p>
           <ul class="live-features">
-            <li class="live-feature-item"><div class="live-feature-icon">📊</div><span>Live market discussion with worked examples</span></li>
-            <li class="live-feature-item"><div class="live-feature-icon">💬</div><span>Q&amp;A with the host</span></li>
-            <li class="live-feature-item"><div class="live-feature-icon">✉️</div><span>Date, time and link sent by email</span></li>
+            <li class="live-feature-item"><div class="live-feature-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 3v18h18"/><path d="m19 9-5 5-4-4-3 3"/></svg></div><span>Live market discussion with worked examples</span></li>
+            <li class="live-feature-item"><div class="live-feature-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg></div><span>Q&amp;A with the host</span></li>
+            <li class="live-feature-item"><div class="live-feature-icon"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7"/></svg></div><span>Date, time and link sent by email</span></li>
           </ul>
         </div>
 
@@ -259,7 +259,7 @@
             </div>
             <input class="hp" name="website" tabindex="-1" autocomplete="off" aria-hidden="true">
             <button class="btn-submit-live" type="submit">
-              <span>📅 Reserve my spot</span>
+              <span>Reserve my spot &rarr;</span>
             </button>
             <p class="form-notice" id="formStatusNotice">No spam. We only email you the session details.</p>
           </form>
@@ -283,25 +283,25 @@
         Every guide is backed by our <span class="refund-days">14</span>-day guarantee: full refund, for any reason, within <span class="refund-days">14</span> days of payment.
       </p>
 
-      <!-- 4 Feature Boxes (matches rocket) -->
+      <!-- 4 Feature Boxes -->
       <div class="confidence-grid">
         <div class="confidence-box">
-          <div class="confidence-box-icon">🛡️</div>
+          <div class="confidence-box-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg></div>
           <h4><span class="refund-days">14</span>-Day Guarantee</h4>
           <p>Full refund for any reason. Request it from your order page.</p>
         </div>
         <div class="confidence-box">
-          <div class="confidence-box-icon">🔒</div>
+          <div class="confidence-box-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg></div>
           <h4>Secure Checkout</h4>
           <p>Payments are handled by Stripe. Your card details never reach our site.</p>
         </div>
         <div class="confidence-box">
-          <div class="confidence-box-icon">⚡</div>
+          <div class="confidence-box-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
           <h4>Instant Download</h4>
           <p>Your licence key and download appear as soon as payment is confirmed. PDF and XLSX files.</p>
         </div>
         <div class="confidence-box">
-          <div class="confidence-box-icon">🏆</div>
+          <div class="confidence-box-icon"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg></div>
           <h4>Clear Education</h4>
           <p>Plain-language guides with the risks explained next to the ideas.</p>
         </div>

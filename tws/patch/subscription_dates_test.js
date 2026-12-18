@@ -577,21 +577,21 @@ async function run() {
       && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
       && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
       'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
-    ok(cosmicRocketCss.includes('PLANS DESIGN SYSTEM PARITY')
-      && cosmicRocketCss.includes('#0a1228')
-      && cosmicRocketCss.includes('rgba(16,185,129,.18)')
+    ok(cosmicRocketCss.includes('BLACK + PURPLE + ELECTRIC BLUE DESIGN SYSTEM')
+      && cosmicRocketCss.includes('#020308')
+      && cosmicRocketCss.includes('rgba(37,99,235,.16)')
       && cosmicRocketCss.includes('rgba(139,92,246,.20)')
-      && cosmicRocketCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)')
+      && cosmicRocketCss.includes('linear-gradient(110deg,#7c3aed 0%,#4f46e5 52%,#2563eb 100%)')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css applies Plans Design System Parity to non-Plans pages while preserving Plans cards');
-    ok(cosmicAdminCss.includes('#0a1228')
-      && cosmicAdminCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)')
-      && cosmicWelcomeCss.includes('#0a1228')
-      && cosmicWelcomeCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)'),
-      'Admin, Nathan, and Welcome stylesheets apply Plans Design System Parity');
+      'rocket.css applies Black + Purple + Electric Blue design system to non-Plans pages while preserving Plans cards');
+    ok(cosmicAdminCss.includes('#020308')
+      && cosmicAdminCss.includes('linear-gradient(110deg,#7c3aed 0%,#4f46e5 52%,#2563eb 100%)')
+      && cosmicWelcomeCss.includes('#020308')
+      && cosmicWelcomeCss.includes('linear-gradient(110deg,#7c3aed 0%,#4f46e5 52%,#2563eb 100%)'),
+      'Admin, Nathan, and Welcome stylesheets apply Black + Purple + Electric Blue design system');
 
     // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
