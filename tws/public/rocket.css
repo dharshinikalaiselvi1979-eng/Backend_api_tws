@@ -1297,4 +1297,15 @@ html[data-cosmic="1"] .mob-nav-drawer a:hover{
 }
 @media (max-width:768px){
   html[data-cosmic="1"] .mob-nav-btn{display:inline-flex}
+  html[data-cosmic="1"],html[data-cosmic="1"] body{overflow-x:hidden;max-width:100%}
+  html[data-cosmic="1"] .container{padding:0 16px}
+  html[data-cosmic="1"] .hero-inner{padding:36px 16px 56px;max-width:100%}
+  html[data-cosmic="1"] .hero-content{max-width:100%;width:100%;min-width:0;flex-shrink:1}
+  html[data-cosmic="1"] .hero-title{font-size:clamp(2.05rem,8.5vw,3.4rem)}
+  html[data-cosmic="1"] .hero-widgets{max-width:100%;width:100%}
+  html[data-cosmic="1"] .hero-stats{gap:18px;flex-wrap:wrap}
+}
+@media (max-width:540px){
+  html[data-cosmic="1"] .navbar .brand > span:not(.brand-logo){display:none}
+  html[data-cosmic="1"] .nav-actions{gap:7px}
 }
