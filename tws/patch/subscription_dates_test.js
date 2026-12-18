@@ -548,24 +548,24 @@ async function run() {
       && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
       && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
       'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
-    ok(cosmicRocketCss.includes('PURPLE + BLUE GALAXY THEME (STRICTLY SCOPED TO NON-PLANS PAGES)')
-      && cosmicRocketCss.includes('rgba(147,51,234,.25)')
-      && cosmicRocketCss.includes('rgba(37,99,235,.25)')
-      && cosmicRocketCss.includes('#38bdf8')
+    ok(cosmicRocketCss.includes('RICH PURPLE + ELECTRIC BLUE GALAXY (STRICTLY SCOPED TO NON-PLANS PAGES)')
+      && cosmicRocketCss.includes('rgba(168,85,247,.34)')
+      && cosmicRocketCss.includes('rgba(37,99,235,.32)')
+      && cosmicRocketCss.includes('#e879f9') && cosmicRocketCss.includes('#38bdf8')
       && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
       && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::after')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css applies balanced Purple + Blue Galaxy atmosphere strictly outside Plans and preserves Plans green/purple/galaxy cards');
-    ok(cosmicAdminCss.includes('rgba(147,51,234,.22)')
-      && cosmicAdminCss.includes('rgba(37,99,235,.22)')
+      'rocket.css applies prominent Rich Purple + Electric Blue Galaxy strictly outside Plans and preserves Plans green/purple/galaxy cards');
+    ok(cosmicAdminCss.includes('rgba(168,85,247,.34)')
+      && cosmicAdminCss.includes('rgba(37,99,235,.32)')
       && cosmicAdminCss.includes('body::before') && cosmicAdminCss.includes('body::after')
-      && cosmicWelcomeCss.includes('rgba(147,51,234,.28)')
-      && cosmicWelcomeCss.includes('rgba(37,99,235,.26)')
-      && cosmicWelcomeCss.includes('#38bdf8'),
-      'Admin, Nathan, and Welcome stylesheets apply matching Purple + Blue Galaxy atmosphere');
+      && cosmicWelcomeCss.includes('rgba(168,85,247,.36)')
+      && cosmicWelcomeCss.includes('rgba(37,99,235,.34)')
+      && cosmicWelcomeCss.includes('#e879f9') && cosmicWelcomeCss.includes('#38bdf8'),
+      'Admin, Nathan, and Welcome stylesheets apply matching Rich Purple + Electric Blue Galaxy atmosphere');
   } finally {
     srv.close();
     mockStripe.srv.close();
