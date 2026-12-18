@@ -597,8 +597,14 @@ async function run() {
       && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .hero-pill')
       && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .dash-tabs button.active')
       && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .category-pill.Technical')
-      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .tp-sales'),
-      'Non-Plans pages match Plans typography hierarchy and complete Day Mode purple/blue contrast parity');
+      && cosmicRocketCss.includes('html[data-cosmic="1"][data-theme="simple"] .tp-sales')
+      && cosmicRocketCss.includes('.dash-stat.stat-purple')
+      && cosmicRocketCss.includes('.tws-help-card'),
+      'Non-Plans pages match Plans typography hierarchy, colorful Dashboard cards, and complete Day Mode purple/blue contrast parity');
+    const contactHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'contact.html'), 'utf8');
+    ok(contactHtmlText.includes('mailto:nvallinger@traderworkstation.com')
+      && !contactHtmlText.includes('[SUPPORT EMAIL]'),
+      'Get in Touch page displays official clickable nvallinger@traderworkstation.com mailto link');
 
     // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');

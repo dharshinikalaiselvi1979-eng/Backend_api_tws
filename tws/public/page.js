@@ -632,24 +632,61 @@
       };
       dash.appendChild(tabBar); dash.appendChild(ordersPane); dash.appendChild(subPane); dash.appendChild(refundsPane);
       var first = user ? String(user.name || user.email).split(' ')[0] : '';
-      var t = document.getElementById('dashTitle'); if (t) t.textContent = user ? 'Welcome back, ' + first : 'Your dashboard';
+      var t = document.getElementById('dashTitle');
+      if (t) {
+        t.textContent = '';
+        t.appendChild(document.createTextNode(user ? 'Welcome back, ' : 'Your '));
+        t.appendChild(h('span', { class: 'tws-grad-text', text: user ? first : 'Dashboard' }));
+      }
       list.sort(function (a, b) { return String(b.o.placed_at).localeCompare(String(a.o.placed_at)); });
       showSubscriptions(list); showRefunds(list); setTab();
       var active = list.filter(function (x) { return x.o.status !== 'refunded'; });
       var subActive = active.filter(function (x) { return subStatusOf(x.o).active; }).length;
       var subExpired = active.filter(function (x) { return subStatusOf(x.o).status === 'expired'; }).length;
-      if (!user && gEnabled) ordersPane.appendChild(h('div', { class: 'panel dash-guest' }, h('div', {}, h('h3', { text: 'You are browsing as a guest' }), h('p', { class: 'note', text: 'Sign in with Google to see all your orders on any device. Without signing in, we can only show orders from this browser.' })),
+      var dashIcon = {
+        bag: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M6 2L3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4z"/><line x1="3" y1="6" x2="21" y2="6"/><path d="M16 10a4 4 0 0 1-8 0"/></svg>',
+        zap: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>',
+        clock: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>',
+        layers: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>',
+        grid: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/></svg>',
+        star: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>',
+        mail: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 4h16c1.1 0 2 .9 2 2v12c0 1.1-.9 2-2 2H4c-1.1 0-2-.9-2-2V6c0-1.1.9-2 2-2z"/><polyline points="22,6 12,13 2,6"/></svg>'
+      };
+      if (!user && gEnabled) ordersPane.appendChild(h('div', { class: 'panel dash-guest' }, h('div', {}, h('div', { class: 'tws-step-tag', text: 'SYNC ACROSS DEVICES' }), h('h3', { style: 'margin-top:4px', text: 'You are browsing as a guest' }), h('p', { class: 'note', text: 'Sign in with Google to see all your orders on any device. Without signing in, we can only show orders from this browser.' })),
         h('button', { class: 'btn-primary', type: 'button', style: 'border:0;cursor:pointer', text: 'Continue with Google', onclick: function () { if (window.twsOpenLogin) window.twsOpenLogin(); } })));
-      var statItems = [['Orders', String(active.length), ''], ['Active subscriptions', String(subActive), ''], ['Expired', String(subExpired), subExpired ? 'hot' : '']];
-      ordersPane.appendChild(h('div', { class: 'dash-stats' }, statItems.map(function (s) { return h('div', { class: 'dash-stat ' + s[2] }, h('div', { class: 'k', text: s[0] }), h('div', { class: 'v', text: s[1] })); })));
-      ordersPane.appendChild(h('div', { class: 'dash-actions' }, [['/subscriptions.html', 'Subscription Plans', 'Choose 1 to 10+ calendar months'], ['/products', 'Browse products', 'Explore all indicators and guides'], ['/reviews.html', 'Reviews', 'Rate your purchase or read others'], ['/contact.html', 'Get help', 'Questions about an order']].map(function (a) { return h('a', { class: 'dash-act', href: a[0] }, h('strong', { text: a[1] }), h('span', { text: a[2] })); })));
+      var statItems = [
+        ['Orders', String(active.length), 'stat-blue', dashIcon.bag, active.length ? 'Paid & active history' : 'No completed purchases'],
+        ['Active subscriptions', String(subActive), 'stat-purple', dashIcon.zap, subActive ? 'Instant access enabled' : 'Ready when you subscribe'],
+        ['Expired', String(subExpired), 'stat-indigo' + (subExpired ? ' hot' : ''), dashIcon.clock, subExpired ? 'Eligible for renewal' : 'All plans in good standing']
+      ];
+      ordersPane.appendChild(h('div', { class: 'dash-stats' }, statItems.map(function (s) {
+        return h('div', { class: 'dash-stat ' + s[2] },
+          h('div', { class: 'dash-stat-top' }, h('div', { class: 'k', text: s[0] }), h('span', { class: 'dash-stat-ico', 'aria-hidden': 'true' }, T.svg(s[3]))),
+          h('div', { class: 'v', text: s[1] }),
+          h('div', { class: 'dash-stat-sub', text: s[4] }));
+      })));
+      var actItems = [
+        ['/subscriptions.html', 'Subscription Plans', 'Choose 1 to 12 calendar months', 'PLANS', 'act-purple', dashIcon.layers],
+        ['/products', 'Browse products', 'Explore all indicators and guides', 'CATALOG', 'act-blue', dashIcon.grid],
+        ['/reviews.html', 'Reviews', 'Rate your purchase or read others', 'REVIEWS', 'act-indigo', dashIcon.star],
+        ['/contact.html', 'Get help', 'Questions about an order', 'SUPPORT', 'act-violet', dashIcon.mail]
+      ];
+      ordersPane.appendChild(h('div', { class: 'dash-actions' }, actItems.map(function (a) {
+        return h('a', { class: 'dash-act ' + a[4], href: a[0] },
+          h('div', { class: 'dash-act-top' }, h('span', { class: 'dash-act-ico', 'aria-hidden': 'true' }, T.svg(a[5])), h('span', { class: 'dash-act-tag', text: a[3] })),
+          h('strong', { text: a[1] }),
+          h('span', { class: 'dash-act-desc', text: a[2] }));
+      })));
       if (user) ordersPane.appendChild(passwordCard(user));
-      ordersPane.appendChild(h('h2', { class: 'dash-h', text: 'Your orders' }));
+      ordersPane.appendChild(h('div', { class: 'tws-step-tag', style: 'margin-top:30px', text: 'ORDER HISTORY' }));
+      ordersPane.appendChild(h('h2', { class: 'dash-h', style: 'margin-top:4px', text: 'Your orders' }));
       if (!list.length) {
         ordersPane.appendChild(h('div', { class: 'panel empty-state' },
-          h('h3', { text: 'No orders yet' }),
-          h('p', { class: 'empty-desc', text: 'You do not have any orders yet — explore our practical trading guides and indicators to get started.' }),
-          h('a', { class: 'btn-primary btn-sm', href: '/products', text: 'Browse products' })));
+          h('div', { class: 'dash-empty-head' }, h('span', { class: 'dash-stat-ico', 'aria-hidden': 'true' }, T.svg(dashIcon.bag)), h('h3', { text: 'No orders yet' })),
+          h('p', { class: 'empty-desc', text: 'You do not have any orders yet — explore our practical trading guides, indicators, and 1 to 12-month subscription plans.' }),
+          h('div', { style: 'display:flex;gap:10px;flex-wrap:wrap' },
+            h('a', { class: 'btn-primary btn-sm', href: '/subscriptions.html', text: 'View Subscription Plans' }),
+            h('a', { class: 'btn-sm ghost', href: '/products', text: 'Browse products' }))));
         return;
       }
       list.forEach(function (x) {
@@ -709,7 +746,8 @@
     // ---- Subscriptions tab: one card per purchased product with real dates, duration & remaining period ----
     var showSubscriptions = function (list) {
       var pane = $('#dashSubscriptions'); if (!pane) return; pane.textContent = '';
-      pane.appendChild(h('h2', { class: 'dash-h', style: 'margin-top:0', text: 'Subscriptions' }));
+      pane.appendChild(h('div', { class: 'tws-step-tag', text: 'ACTIVE & PAST PLANS' }));
+      pane.appendChild(h('h2', { class: 'dash-h', style: 'margin-top:4px', text: 'Subscriptions' }));
       pane.appendChild(h('p', { class: 'note', text: 'Each purchased product is listed separately with its quantity duration, start date, end date, status, and remaining period.' }));
       var entries = [];
       list.forEach(function (x) {
@@ -757,7 +795,8 @@
     // ---- Refunds tab: customers apply here (reason, zip email, date paid, PDF proof) ----
     var showRefunds = function (list) {
       var pane = $('#dashRefunds'); if (!pane) return; pane.textContent = '';
-      pane.appendChild(h('h2', { class: 'dash-h', text: 'Refunds' }));
+      pane.appendChild(h('div', { class: 'tws-step-tag', text: 'GUARANTEE & SUPPORT' }));
+      pane.appendChild(h('h2', { class: 'dash-h', style: 'margin-top:4px', text: 'Refunds' }));
       pane.appendChild(h('p', { class: 'note', text: 'Ask for a full refund within the refund window. Tell us why and attach proof of payment (PDF) if you have it. We will email you each step.' }));
       if (!list.length) { pane.appendChild(h('div', { class: 'panel empty-state' }, h('p', { class: 'empty-desc', text: 'You do not have any orders yet, so there is nothing to refund.' }))); return; }
       list.forEach(function (x) { pane.appendChild(refundCard(x)); });
