@@ -548,25 +548,23 @@ async function run() {
       && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
       && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
       'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
-    ok(cosmicRocketCss.includes('RICH PURPLE + ELECTRIC BLUE GALAXY (STRICTLY SCOPED TO NON-PLANS PAGES)')
-      && cosmicRocketCss.includes('rgba(168,85,247,.34)')
-      && cosmicRocketCss.includes('rgba(37,99,235,.32)')
-      && cosmicRocketCss.includes('font-variant-numeric:tabular-nums')
-      && !cosmicRocketCss.includes('filter:drop-shadow(0 0 16px rgba(168,85,247')
-      && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
-      && cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::after')
+    ok(cosmicRocketCss.includes('PURPLE + ELECTRIC BLUE GALAXY TYPOGRAPHY ONLY (NON-PLANS PAGES)')
+      && !cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
+      && !cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::after')
+      && !cosmicRocketCss.includes('--bg-main:#04030e')
+      && cosmicRocketCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css preserves purple+blue galaxy backgrounds, removes excessive text glow, and preserves Plans green/purple/galaxy cards');
-    ok(cosmicAdminCss.includes('rgba(168,85,247,.34)')
-      && cosmicAdminCss.includes('rgba(37,99,235,.32)')
-      && !cosmicAdminCss.includes('filter:drop-shadow(0 0 18px')
-      && cosmicWelcomeCss.includes('rgba(168,85,247,.36)')
-      && cosmicWelcomeCss.includes('rgba(37,99,235,.34)')
-      && !cosmicWelcomeCss.includes('filter:drop-shadow(0 0 18px'),
-      'Admin, Nathan, and Welcome stylesheets keep purple+blue galaxy backgrounds with refined non-glowing typography');
+      'rocket.css restores all original c0f760f backgrounds, applies purple+blue galaxy typography only, and preserves Plans cards');
+    ok(cosmicAdminCss.includes('--bg:#060913;--side:#0a0e1c;--card:#0f1629')
+      && !cosmicAdminCss.includes('body::before') && !cosmicAdminCss.includes('body::after')
+      && cosmicAdminCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)')
+      && cosmicWelcomeCss.includes('.wl{min-height:100vh;background:var(--bg-main);color:var(--text-main)')
+      && !cosmicWelcomeCss.includes('#04030e')
+      && cosmicWelcomeCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)'),
+      'Admin, Nathan, and Welcome stylesheets restore exact c0f760f backgrounds with purple+blue typography only');
   } finally {
     srv.close();
     mockStripe.srv.close();

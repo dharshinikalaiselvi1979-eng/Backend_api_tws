@@ -972,206 +972,12 @@ html[data-theme="simple"] .footer .brand-logo-img{background:none;border-radius:
 }
 
 /* =====================================================================
-   RICH PURPLE + ELECTRIC BLUE GALAXY (STRICTLY SCOPED TO NON-PLANS PAGES)
+   PURPLE + ELECTRIC BLUE GALAXY TYPOGRAPHY ONLY (NON-PLANS PAGES)
+   All original page, section, card, and button backgrounds are preserved.
    Protected Plans page (/subscriptions.html) never receives data-cosmic="1".
    ===================================================================== */
-html[data-cosmic="1"]:not([data-theme="simple"]){
-  --bg-main:#04030e;
-  --bg-alt:#07061b;
-  --section-alt:#060518;
-  --card-bg:rgba(24,14,56,.78);
-  --card-border:rgba(168,85,247,.38);
-  --border:rgba(168,85,247,.28);
-  --border-light:rgba(192,132,252,.4);
-  --header-bg:rgba(10,6,28,.86);
-  --glass:rgba(28,14,62,.78);
-  --glass-border:rgba(168,85,247,.42);
-  --input-bg:rgba(10,8,30,.88);
-  --primary:#8b5cf6;
-  --primary-hover:#7c3aed;
-  --primary-light:rgba(168,85,247,.2);
-  --text-main:#e2e8f0;
-  --text-muted:#cbd5e1;
-  --text-dim:#94a3b8;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) body{
-  background:radial-gradient(ellipse at top,#1d0b44 0%,#090720 48%,#04030e 100%);
-  background-color:#04030e;
-  position:relative;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) body::before{
-  content:"";
-  position:fixed;
-  inset:0;
-  pointer-events:none;
-  z-index:0;
-  opacity:.72;
-  background-image:
-    radial-gradient(1.2px 1.2px at 18% 12%,#f3e8ff,transparent),
-    radial-gradient(1.8px 1.8px at 72% 8%,#e879f9,transparent),
-    radial-gradient(1.2px 1.2px at 44% 26%,#60a5fa,transparent),
-    radial-gradient(1.5px 1.5px at 88% 34%,#38bdf8,transparent),
-    radial-gradient(1.2px 1.2px at 12% 48%,#c084fc,transparent),
-    radial-gradient(1.8px 1.8px at 62% 58%,#93c5fd,transparent),
-    radial-gradient(1.2px 1.2px at 28% 76%,#d8b4fe,transparent),
-    radial-gradient(1.5px 1.5px at 82% 84%,#e879f9,transparent);
-  background-size:440px 390px;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) body::after{
-  content:"";
-  position:fixed;
-  inset:0;
-  pointer-events:none;
-  z-index:0;
-  background:
-    radial-gradient(780px 540px at 12% 10%,rgba(168,85,247,.34),transparent 66%),
-    radial-gradient(780px 540px at 88% 16%,rgba(37,99,235,.32),transparent 65%),
-    radial-gradient(660px 460px at 78% 86%,rgba(56,189,248,.20),transparent 64%),
-    radial-gradient(680px 480px at 18% 84%,rgba(139,92,246,.30),transparent 66%),
-    radial-gradient(540px 380px at 50% 42%,rgba(147,51,234,.14),transparent 70%);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .ticker,
-html[data-cosmic="1"]:not([data-theme="simple"]) main,
-html[data-cosmic="1"]:not([data-theme="simple"]) .footer{
-  position:relative;
-  z-index:1;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .navbar{
-  background:linear-gradient(90deg,rgba(18,8,44,.88) 0%,rgba(8,11,34,.88) 100%);
-  border-bottom:1px solid rgba(168,85,247,.38);
-  box-shadow:0 10px 32px rgba(76,29,149,.28),0 1px 0 rgba(56,189,248,.24);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .ticker{
-  background:rgba(16,10,42,.82);
-  border-bottom:1px solid rgba(168,85,247,.3);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .tk-badge{
-  background:rgba(18,10,46,.96);
-  color:#d8b4fe;
-  box-shadow:10px 0 14px -6px rgba(18,10,46,.96);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .hero{
-  background-color:transparent;
-  border-bottom:1px solid rgba(168,85,247,.34);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .hero::before{
-  background:
-    radial-gradient(circle at 22% 35%,rgba(168,85,247,.36),transparent 58%),
-    radial-gradient(circle at 82% 28%,rgba(37,99,235,.34),transparent 55%),
-    linear-gradient(120deg,rgba(14,5,34,.86) 0%,rgba(68,22,132,.56) 46%,rgba(20,52,140,.54) 100%);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .hero-pill{
-  background:linear-gradient(100deg,rgba(168,85,247,.26),rgba(37,99,235,.26));
-  border-color:rgba(192,132,252,.52);
-  color:#e9d5ff;
-  box-shadow:0 0 26px rgba(168,85,247,.3),0 0 18px rgba(59,130,246,.22);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .hero-pill-dot{
-  background:#e879f9;
-  box-shadow:0 0 10px #e879f9,0 0 20px #38bdf8;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .section,
-html[data-cosmic="1"]:not([data-theme="simple"]) .live-section,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-section{
-  background:transparent;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .live-section,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-section{
-  border-top:1px solid rgba(168,85,247,.26);
-  background:radial-gradient(ellipse at 50% 0%,rgba(168,85,247,.12),transparent 72%);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-section{
-  background:linear-gradient(155deg,rgba(38,14,80,.78) 0%,rgba(12,18,52,.84) 54%,rgba(4,3,14,.92) 100%);
-  border-top:1px solid rgba(168,85,247,.36);
-  border-bottom:1px solid rgba(59,130,246,.32);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .glass-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .product-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .live-form-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .panel,
-html[data-cosmic="1"]:not([data-theme="simple"]) .dash-stat,
-html[data-cosmic="1"]:not([data-theme="simple"]) .dash-act,
-html[data-cosmic="1"]:not([data-theme="simple"]) .sub-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .order-box,
-html[data-cosmic="1"]:not([data-theme="simple"]) .faq details,
-html[data-cosmic="1"]:not([data-theme="simple"]) .auth-card,
-html[data-cosmic="1"]:not([data-theme="simple"]) .cart-drawer,
-html[data-cosmic="1"]:not([data-theme="simple"]) .ai-panel,
-html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-box,
-html[data-cosmic="1"]:not([data-theme="simple"]) .guarantee-box{
-  background:linear-gradient(145deg,rgba(46,16,92,.68) 0%,rgba(16,24,64,.78) 54%,rgba(8,9,28,.90) 100%);
-  border:1px solid rgba(139,92,246,.24);
-  backdrop-filter:blur(16px);
-  -webkit-backdrop-filter:blur(16px);
-  box-shadow:0 12px 32px rgba(4,3,18,.48),inset 0 1px 0 rgba(255,255,255,.07);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .product-card:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-card:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .dash-act:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-box:hover{
-  border-color:rgba(96,165,250,.48);
-  box-shadow:0 18px 42px rgba(4,3,18,.58),0 0 0 1px rgba(139,92,246,.18);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .cart-item-row{
-  background:rgba(22,12,50,.82);
-  border-color:rgba(139,92,246,.24);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-primary,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-add-cart,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-submit-live,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-checkout,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-sm:not(.ghost),
-html[data-cosmic="1"]:not([data-theme="simple"]) .filter-btn.active,
-html[data-cosmic="1"]:not([data-theme="simple"]) .cart-badge{
-  background:linear-gradient(120deg,#6d28d9 0%,#4f46e5 52%,#2563eb 100%);
-  border-color:rgba(196,181,253,.32);
-  color:#fff;
-  box-shadow:0 4px 16px rgba(79,70,229,.26);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-primary:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-add-cart:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-submit-live:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-checkout:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-sm:not(.ghost):hover{
-  filter:brightness(1.07);
-  box-shadow:0 8px 22px rgba(79,70,229,.34);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-glass,
-html[data-cosmic="1"]:not([data-theme="simple"]) .filter-btn,
-html[data-cosmic="1"]:not([data-theme="simple"]) .guarantee-pill{
-  background:rgba(255,255,255,.06);
-  border-color:rgba(148,163,184,.24);
-  color:#e2e8f0;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .btn-glass:hover,
-html[data-cosmic="1"]:not([data-theme="simple"]) .filter-btn:hover{
-  background:rgba(139,92,246,.2);
-  border-color:rgba(167,139,250,.48);
-  color:#fff;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .eyebrow,
-html[data-cosmic="1"]:not([data-theme="simple"]) .view-all-link,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-read-more,
-html[data-cosmic="1"]:not([data-theme="simple"]) .cart-item-price,
-html[data-cosmic="1"]:not([data-theme="simple"]) .prose a,
-html[data-cosmic="1"]:not([data-theme="simple"]) .link{
-  color:#a78bfa;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-tag,
-html[data-cosmic="1"]:not([data-theme="simple"]) .live-feature-icon{
-  background:rgba(139,92,246,.16);
-  color:#c4b5fd;
-  border:1px solid rgba(139,92,246,.3);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .hero-title .blue-accent,
-html[data-cosmic="1"]:not([data-theme="simple"]) .live-title .blue-accent{
-  background:linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#60a5fa 100%);
-  -webkit-background-clip:text;
-  background-clip:text;
-  color:transparent;
-  -webkit-text-fill-color:transparent;
-}
+
+/* ---- Typography: Night / Fancy Mode ---- */
 html[data-cosmic="1"]:not([data-theme="simple"]) .hero-title,
 html[data-cosmic="1"]:not([data-theme="simple"]) .live-title,
 html[data-cosmic="1"]:not([data-theme="simple"]) .section-title,
@@ -1179,114 +985,100 @@ html[data-cosmic="1"]:not([data-theme="simple"]) .confidence-title,
 html[data-cosmic="1"]:not([data-theme="simple"]) .page-top h1,
 html[data-cosmic="1"]:not([data-theme="simple"]) .article h1,
 html[data-cosmic="1"]:not([data-theme="simple"]) .dash-h,
-html[data-cosmic="1"]:not([data-theme="simple"]) .form-title,
+html[data-cosmic="1"]:not([data-theme="simple"]) .detail h1,
 html[data-cosmic="1"]:not([data-theme="simple"]) .auth-card h3,
-html[data-cosmic="1"]:not([data-theme="simple"]) .order-box h3,
-html[data-cosmic="1"]:not([data-theme="simple"]) .prose h1,
 html[data-cosmic="1"]:not([data-theme="simple"]) .prose h2,
 html[data-cosmic="1"]:not([data-theme="simple"]) .article h2,
-html[data-cosmic="1"]:not([data-theme="simple"]) .detail h1,
-html[data-cosmic="1"]:not([data-theme="simple"]) .card-title,
-html[data-cosmic="1"]:not([data-theme="simple"]) .blog-title,
-html[data-cosmic="1"]:not([data-theme="simple"]) .footer h4,
 html[data-cosmic="1"]:not([data-theme="simple"]) .navbar .brand > span:not(.brand-logo),
-html[data-cosmic="1"]:not([data-theme="simple"]) .footer-brand > span:not(.brand-logo){
-  color:#f8fafc;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .stat-item h4,
+html[data-cosmic="1"]:not([data-theme="simple"]) .footer-brand > span:not(.brand-logo),
+html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a[aria-current="page"],
 html[data-cosmic="1"]:not([data-theme="simple"]) .dash-stat .v,
-html[data-cosmic="1"]:not([data-theme="simple"]) .price-current,
-html[data-cosmic="1"]:not([data-theme="simple"]) .cart-total-value,
+html[data-cosmic="1"]:not([data-theme="simple"]) .stat-item h4,
 html[data-cosmic="1"]:not([data-theme="simple"]) .rv-big,
-html[data-cosmic="1"]:not([data-theme="simple"]) .sub-kv .v,
 html[data-cosmic="1"]:not([data-theme="simple"]) .symbol-price{
-  color:#f8fafc;
-  font-variant-numeric:tabular-nums;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a{
-  color:#cbd5e1;
-  padding:4px 0;
-  transition:color .18s;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a:hover{
-  color:#fff;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a[aria-current="page"]{
-  color:#fff;
-  box-shadow:inset 0 -2px 0 #8b5cf6;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .footer{
-  background:linear-gradient(180deg,rgba(16,8,42,.92) 0%,rgba(4,3,14,.98) 100%);
-  border-top:1px solid rgba(139,92,246,.24);
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .footer a:hover{
-  color:#c4b5fd;
-}
-html[data-cosmic="1"]:not([data-theme="simple"]) .ai-fab{
-  background:linear-gradient(120deg,#6d28d9 0%,#4f46e5 52%,#2563eb 100%);
-  box-shadow:0 8px 22px rgba(79,70,229,.35);
-}
-
-/* ---- DAY / SIMPLE MODE: Clean Purple + Blue Accents (Light & Readable) ---- */
-html[data-cosmic="1"][data-theme="simple"] .hero-title .blue-accent,
-html[data-cosmic="1"][data-theme="simple"] .live-title .blue-accent,
-html[data-cosmic="1"][data-theme="simple"] .stat-item h4,
-html[data-cosmic="1"][data-theme="simple"] .dash-stat .v,
-html[data-cosmic="1"][data-theme="simple"] .rv-big{
-  background:linear-gradient(100deg,#7e22ce 0%,#4f46e5 48%,#2563eb 80%,#0284c7 100%);
+  background:linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%);
   -webkit-background-clip:text;
   background-clip:text;
   color:transparent;
   -webkit-text-fill-color:transparent;
 }
-html[data-cosmic="1"][data-theme="simple"] .btn-primary,
-html[data-cosmic="1"][data-theme="simple"] .btn-add-cart,
-html[data-cosmic="1"][data-theme="simple"] .btn-submit-live,
-html[data-cosmic="1"][data-theme="simple"] .btn-checkout,
-html[data-cosmic="1"][data-theme="simple"] .btn-sm:not(.ghost),
-html[data-cosmic="1"][data-theme="simple"] .filter-btn.active{
-  background:linear-gradient(110deg,#9333ea 0%,#2563eb 100%);
-  border-color:transparent;
+html[data-cosmic="1"]:not([data-theme="simple"]) .hero-title .blue-accent,
+html[data-cosmic="1"]:not([data-theme="simple"]) .live-title .blue-accent{
+  background:linear-gradient(100deg,#a855f7 0%,#6366f1 46%,#38bdf8 100%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  -webkit-text-fill-color:transparent;
 }
-html[data-cosmic="1"][data-theme="simple"] .eyebrow,
-html[data-cosmic="1"][data-theme="simple"] .nav-links a[aria-current="page"],
-html[data-cosmic="1"][data-theme="simple"] .nav-links a:hover{
-  color:#7e22ce;
+html[data-cosmic="1"]:not([data-theme="simple"]) .nav-links a[aria-current="page"]{
+  font-weight:700;
 }
 
-/* ---- Mobile Navigation Drawer (non-Plans pages) ---- */
+/* ---- Typography: Day / Simple Mode ---- */
+html[data-cosmic="1"][data-theme="simple"] .hero-title,
+html[data-cosmic="1"][data-theme="simple"] .live-title,
+html[data-cosmic="1"][data-theme="simple"] .section-title,
+html[data-cosmic="1"][data-theme="simple"] .page-top h1,
+html[data-cosmic="1"][data-theme="simple"] .article h1,
+html[data-cosmic="1"][data-theme="simple"] .dash-h,
+html[data-cosmic="1"][data-theme="simple"] .detail h1,
+html[data-cosmic="1"][data-theme="simple"] .auth-card h3,
+html[data-cosmic="1"][data-theme="simple"] .prose h2,
+html[data-cosmic="1"][data-theme="simple"] .article h2,
+html[data-cosmic="1"][data-theme="simple"] .navbar .brand > span:not(.brand-logo),
+html[data-cosmic="1"][data-theme="simple"] .nav-links a[aria-current="page"],
+html[data-cosmic="1"][data-theme="simple"] .dash-stat .v,
+html[data-cosmic="1"][data-theme="simple"] .stat-item h4,
+html[data-cosmic="1"][data-theme="simple"] .rv-big,
+html[data-cosmic="1"][data-theme="simple"] .symbol-price{
+  background:linear-gradient(100deg,#7e22ce 0%,#4f46e5 48%,#2563eb 100%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  -webkit-text-fill-color:transparent;
+}
+html[data-cosmic="1"][data-theme="simple"] .confidence-title,
+html[data-cosmic="1"][data-theme="simple"] .footer-brand > span:not(.brand-logo){
+  background:linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%);
+  -webkit-background-clip:text;
+  background-clip:text;
+  color:transparent;
+  -webkit-text-fill-color:transparent;
+}
+html[data-cosmic="1"][data-theme="simple"] .nav-links a[aria-current="page"]{
+  font-weight:700;
+}
+html[data-cosmic="1"] .dash-stat .v,
+html[data-cosmic="1"] .stat-item h4,
+html[data-cosmic="1"] .rv-big,
+html[data-cosmic="1"] .symbol-price{
+  font-variant-numeric:tabular-nums;
+}
+
+/* ---- Mobile Navigation Drawer (uses original header colors) ---- */
 html[data-cosmic="1"] .mob-nav-btn{
   display:none;
   align-items:center;
   justify-content:center;
   padding:7px 12px;
   border-radius:999px;
-  border:1px solid rgba(168,85,247,.46);
-  background:rgba(46,16,92,.62);
-  color:#e9d5ff;
+  border:1px solid var(--switch-pill-border,var(--border));
+  background:var(--switch-pill,rgba(255,255,255,.07));
+  color:var(--text-main);
   font:inherit;
   font-size:.82rem;
   font-weight:700;
   cursor:pointer;
-}
-html[data-cosmic="1"][data-theme="simple"] .mob-nav-btn{
-  background:#f1f5f9;
-  border-color:#cbd5e1;
-  color:#0f172a;
 }
 html[data-cosmic="1"] .mob-nav-drawer{
   display:none;
   flex-direction:column;
   gap:4px;
   padding:12px 18px 16px;
-  background:linear-gradient(180deg,rgba(18,8,44,.97),rgba(8,10,30,.98));
-  backdrop-filter:blur(16px);
-  border-top:1px solid rgba(168,85,247,.34);
-  border-bottom:1px solid rgba(96,165,250,.32);
-}
-html[data-cosmic="1"][data-theme="simple"] .mob-nav-drawer{
   background:var(--header-bg);
-  border-color:var(--border);
+  backdrop-filter:blur(16px);
+  border-top:1px solid var(--border);
+  border-bottom:1px solid var(--border);
 }
 html[data-cosmic="1"] .mob-nav-drawer[hidden]{display:none !important}
 html[data-cosmic="1"] .mob-nav-drawer:not([hidden]){display:flex}
@@ -1300,8 +1092,12 @@ html[data-cosmic="1"] .mob-nav-drawer a{
 }
 html[data-cosmic="1"] .mob-nav-drawer a[aria-current="page"],
 html[data-cosmic="1"] .mob-nav-drawer a:hover{
-  background:linear-gradient(110deg,rgba(168,85,247,.26),rgba(59,130,246,.24));
-  color:#e9d5ff;
+  background:var(--primary-light);
+  color:#a78bfa;
+}
+html[data-cosmic="1"][data-theme="simple"] .mob-nav-drawer a[aria-current="page"],
+html[data-cosmic="1"][data-theme="simple"] .mob-nav-drawer a:hover{
+  color:#6d28d9;
 }
 @media (max-width:768px){
   html[data-cosmic="1"] .mob-nav-btn{display:inline-flex}
