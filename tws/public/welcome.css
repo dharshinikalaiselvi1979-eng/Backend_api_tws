@@ -1,27 +1,43 @@
-/* Welcome (landing) page: uses the website's own day/night colors */
-.wl{min-height:100vh;background:var(--bg-main);color:var(--text-main);font-family:inherit}
-.wl::before{content:"";position:fixed;inset:0;pointer-events:none;background:radial-gradient(800px 480px at 50% -5%,var(--primary-light),transparent 70%),radial-gradient(600px 400px at 85% 100%,var(--primary-light),transparent 70%)}
+/* Welcome (landing) page: Matches Plans Galaxy Shell + Day/Night support */
+.wl{min-height:100vh;background:radial-gradient(ellipse at top,#0a1228 0%,#050711 55%,#03040a 100%);color:#f8fafc;font-family:inherit;position:relative;overflow-x:hidden}
+.wl::before{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;opacity:.55;background-image:
+  radial-gradient(1px 1px at 18% 12%,#e2e8f0,transparent),
+  radial-gradient(1.5px 1.5px at 72% 8%,#34d399,transparent),
+  radial-gradient(1px 1px at 44% 26%,#c084fc,transparent),
+  radial-gradient(1.2px 1.2px at 88% 34%,#f8fafc,transparent),
+  radial-gradient(1px 1px at 12% 48%,#a78bfa,transparent),
+  radial-gradient(1.5px 1.5px at 62% 58%,#10b981,transparent),
+  radial-gradient(1px 1px at 28% 76%,#e2e8f0,transparent);background-size:480px 420px}
+.wl::after{content:"";position:fixed;inset:0;pointer-events:none;z-index:0;background:
+  radial-gradient(620px 500px at 8% 8%,rgba(16,185,129,.18),transparent 70%),
+  radial-gradient(680px 520px at 92% 24%,rgba(139,92,246,.22),transparent 70%),
+  radial-gradient(560px 420px at 50% 96%,rgba(139,92,246,.12),transparent 72%)}
+html[data-theme="simple"] .wl{background:#f8fafc;color:#0f172a}
+html[data-theme="simple"] .wl::before{opacity:0}
+html[data-theme="simple"] .wl::after{background:radial-gradient(760px 480px at 16% 0%,rgba(16,185,129,.10),transparent 70%),radial-gradient(760px 480px at 88% 95%,rgba(139,92,246,.12),transparent 70%)}
 .wl-theme{position:fixed;top:18px;right:18px;z-index:5}
-.wl-wrap{min-height:100vh;display:grid;place-items:center;padding:28px 18px;position:relative}
-.wl-card{width:min(480px,100%);text-align:center;background:var(--card-bg);border:1px solid var(--card-border);border-radius:28px;padding:44px 34px 34px;box-shadow:0 30px 80px rgba(0,0,0,.18);animation:wlin .5s ease-out}
+.wl-wrap{min-height:100vh;display:grid;place-items:center;padding:28px 18px;position:relative;z-index:1}
+.wl-card{width:min(480px,100%);text-align:center;background:rgba(11,17,34,.84);border:1px solid rgba(139,92,246,.34);border-radius:24px;padding:44px 34px 34px;backdrop-filter:blur(18px);box-shadow:0 16px 44px rgba(0,0,0,.42);animation:wlin .45s ease-out}
+html[data-theme="simple"] .wl-card{background:rgba(255,255,255,.94);border:1px solid rgba(148,163,184,.28);backdrop-filter:blur(12px);box-shadow:0 24px 60px rgba(15,23,42,.10)}
 @keyframes wlin{from{opacity:0;transform:translateY(14px)}to{opacity:1;transform:none}}
-.wl-logo{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:1.15rem;font-weight:800;letter-spacing:-.02em;margin-bottom:22px}
-.wl-logo-img{display:block;width:min(340px,82%);height:auto;filter:drop-shadow(0 0 28px rgba(37,99,235,.5));animation:wlLogoIn .7s ease-out both}
-html[data-theme="simple"] .wl-logo-img{background:transparent;border:none;padding:0;box-shadow:none;width:min(340px,82%);filter:drop-shadow(0 4px 16px rgba(15,23,42,.4)) drop-shadow(0 0 24px rgba(37,99,235,.3))}
+.wl-logo{display:flex;flex-direction:column;align-items:center;gap:6px;font-size:1.15rem;font-weight:800;letter-spacing:-.02em;margin-bottom:20px;color:#fff}
+.wl-logo-img{display:block;width:min(340px,82%);height:auto;filter:drop-shadow(0 0 24px rgba(16,185,129,.25)) drop-shadow(0 0 24px rgba(139,92,246,.32));animation:wlLogoIn .7s ease-out both}
+html[data-theme="simple"] .wl-logo-img{background:transparent;border:none;padding:0;box-shadow:none;width:min(340px,82%);filter:drop-shadow(0 4px 16px rgba(15,23,42,.35)) drop-shadow(0 0 20px rgba(124,58,237,.22))}
 @keyframes wlLogoIn{from{opacity:0;transform:translateY(10px) scale(.97)}to{opacity:1;transform:none}}
-@media (prefers-reduced-motion:reduce){.wl-logo-img{animation:none}}
-.wl-card h1{font-size:1.9rem;line-height:1.15;letter-spacing:-.03em;margin-bottom:12px}
-.wl-sub{color:var(--text-muted);line-height:1.6;margin-bottom:30px}
+@media (prefers-reduced-motion:reduce){.wl-logo-img,.wl-card{animation:none}}
+.wl-card h1{font-size:1.95rem;line-height:1.15;letter-spacing:-.03em;margin-bottom:12px;color:#fff}
+.wl-sub{color:#cbd5e1;line-height:1.6;margin-bottom:30px}
 .wl-actions{display:flex;flex-direction:column;align-items:center;gap:14px}
 .wl-google{min-height:44px;display:flex;justify-content:center}
-.wl-msg{min-height:1.2em;margin:0;font-size:.88rem}
-.wl-skip{background:none;border:0;color:var(--text-muted);font:inherit;font-weight:600;font-size:.95rem;cursor:pointer;padding:10px 18px;border-radius:99px}
-.wl-skip:hover{color:var(--text-main);background:var(--primary-light)}
-.wl-skip.primary{background:var(--primary);color:#fff;padding:13px 34px;font-size:1rem}.wl-skip.primary:hover{background:var(--primary-hover);color:#fff}
-.wl-skip:focus-visible{outline:3px solid var(--primary);outline-offset:3px}
-.wl-note{color:var(--text-dim);font-size:.8rem;margin-top:22px;line-height:1.5}
+.wl-msg{min-height:1.2em;margin:0;font-size:.88rem;color:#6ee7b7}
+.wl-skip{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.14);color:#e2e8f0;font:inherit;font-weight:700;font-size:.94rem;cursor:pointer;padding:10px 22px;border-radius:12px;transition:background .18s,border-color .18s}
+.wl-skip:hover{color:#fff;background:rgba(255,255,255,.12);border-color:rgba(255,255,255,.28)}
+.wl-skip.primary{background:linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%);border:0;color:#fff;padding:13px 34px;font-size:1rem;font-weight:800;box-shadow:0 8px 24px rgba(139,92,246,.32)}.wl-skip.primary:hover{filter:brightness(1.08);transform:translateY(-1px);color:#fff}
+.wl-skip:focus-visible{outline:2px solid #34d399;outline-offset:3px}
+.wl-note{color:#94a3b8;font-size:.8rem;margin-top:22px;line-height:1.5}
+html[data-theme="simple"] .wl-logo,html[data-theme="simple"] .wl-card h1{color:#0f172a}
+html[data-theme="simple"] .wl-sub{color:#475569}
+html[data-theme="simple"] .wl-msg,html[data-theme="simple"] .wl-note{color:#64748b}
+html[data-theme="simple"] .wl-skip:not(.primary){color:#475569;background:rgba(15,23,42,.05);border-color:rgba(148,163,184,.3)}
+html[data-theme="simple"] .wl-skip.primary{background:linear-gradient(120deg,#059669,#7c3aed);color:#fff}
 @media(max-width:520px){.wl-card{padding:34px 20px 26px}.wl-card h1{font-size:1.55rem}}
-
-/* Purple + Electric Blue Galaxy Typography Only (original backgrounds preserved) */
-.wl-logo,.wl-card h1{background:linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}
-html[data-theme="simple"] .wl-logo,html[data-theme="simple"] .wl-card h1{background:linear-gradient(100deg,#7e22ce 0%,#4f46e5 48%,#2563eb 100%);-webkit-background-clip:text;background-clip:text;color:transparent;-webkit-text-fill-color:transparent}

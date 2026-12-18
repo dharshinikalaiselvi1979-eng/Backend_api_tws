@@ -548,23 +548,21 @@ async function run() {
       && cosmicRocketJs.includes("root.dataset.cosmic = '1'")
       && cosmicRocketJs.includes('mob-nav-btn') && cosmicRocketJs.includes('mob-nav-drawer'),
       'rocket.js applies data-cosmic="1" and mobile nav drawer only outside Plans routes');
-    ok(cosmicRocketCss.includes('PURPLE + ELECTRIC BLUE GALAXY TYPOGRAPHY ONLY (NON-PLANS PAGES)')
-      && !cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::before')
-      && !cosmicRocketCss.includes('html[data-cosmic="1"]:not([data-theme="simple"]) body::after')
-      && !cosmicRocketCss.includes('--bg-main:#04030e')
-      && cosmicRocketCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)')
+    ok(cosmicRocketCss.includes('PLANS DESIGN SYSTEM PARITY')
+      && cosmicRocketCss.includes('#0a1228')
+      && cosmicRocketCss.includes('rgba(16,185,129,.18)')
+      && cosmicRocketCss.includes('rgba(139,92,246,.20)')
+      && cosmicRocketCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)')
       && cosmicRocketCss.includes('html[data-cosmic="1"] .mob-nav-drawer')
       && cosmicRocketCss.includes('.sub-tier-green{')
       && cosmicRocketCss.includes('.sub-tier-purple{')
       && cosmicRocketCss.includes('.sub-tier-galaxy{'),
-      'rocket.css restores all original c0f760f backgrounds, applies purple+blue galaxy typography only, and preserves Plans cards');
-    ok(cosmicAdminCss.includes('--bg:#060913;--side:#0a0e1c;--card:#0f1629')
-      && !cosmicAdminCss.includes('body::before') && !cosmicAdminCss.includes('body::after')
-      && cosmicAdminCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)')
-      && cosmicWelcomeCss.includes('.wl{min-height:100vh;background:var(--bg-main);color:var(--text-main)')
-      && !cosmicWelcomeCss.includes('#04030e')
-      && cosmicWelcomeCss.includes('linear-gradient(100deg,#c084fc 0%,#818cf8 48%,#38bdf8 100%)'),
-      'Admin, Nathan, and Welcome stylesheets restore exact c0f760f backgrounds with purple+blue typography only');
+      'rocket.css applies Plans Design System Parity to non-Plans pages while preserving Plans cards');
+    ok(cosmicAdminCss.includes('#0a1228')
+      && cosmicAdminCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)')
+      && cosmicWelcomeCss.includes('#0a1228')
+      && cosmicWelcomeCss.includes('linear-gradient(110deg,#10b981 0%,#6366f1 55%,#a855f7 100%)'),
+      'Admin, Nathan, and Welcome stylesheets apply Plans Design System Parity');
   } finally {
     srv.close();
     mockStripe.srv.close();
