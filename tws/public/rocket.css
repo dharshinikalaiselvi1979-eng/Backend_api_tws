@@ -1192,11 +1192,14 @@ html[data-cosmic="1"]:not([data-theme="simple"]) .shield-circle{
   border:1px solid rgba(96,165,250,.45);
   color:#93c5fd;
 }
-html[data-cosmic="1"]:not([data-theme="simple"]) .category-pill{
+html[data-cosmic="1"]:not([data-theme="simple"]) .category-pill,
+html[data-cosmic="1"]:not([data-theme="simple"]) .category-pill.Technical{
   background:rgba(59,130,246,.15);
   border:1px solid rgba(96,165,250,.32);
   color:#93c5fd;
 }
+html[data-cosmic="1"]:not([data-theme="simple"]) .tp-sales{color:#60a5fa}
+html[data-cosmic="1"]:not([data-theme="simple"]) .tp-label{color:#a78bfa;font-size:.74rem;font-weight:800;letter-spacing:.08em}
 html[data-cosmic="1"]:not([data-theme="simple"]) .badge-format{
   background:rgba(4,6,14,.84);
   border:1px solid rgba(139,92,246,.36);
