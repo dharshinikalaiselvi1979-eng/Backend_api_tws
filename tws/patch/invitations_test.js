@@ -170,6 +170,125 @@ async function run() {
     }).then((r) => r.json());
     ok(dryRes.results[0].status === 'dry-run' && dryRes.history.some((h) => h.recipient === 'dry@example.com' && h.status === 'dry-run'), 'Dry-run send logs dry-run status in History');
 
+    // "All users" restriction + separate emails + daily quota reporting + invalid timezone preview safety
+    const prevTz = process.env.SESSION_TIMEZONE;
+    process.env.SESSION_TIMEZONE = 'Invalid/Zone_Test';
+    const tzPrev = await fetch(B2 + '/api/admin/invitations/preview?template=liveSession-day', { headers: admAuth });
+    ok(tzPrev.status === 200, 'Live session preview safely falls back if SESSION_TIMEZONE is invalid');
+    if (prevTz === undefined) delete process.env.SESSION_TIMEZONE; else process.env.SESSION_TIMEZONE = prevTz;
+
+    for (const sensitive of ['orderPlaced', 'paymentReceived', 'paymentFailed', 'packSent', 'orderCompleted', 'refundVerified', 'refundIssued', 'refundNotVerified']) {
+      const rAll = await fetch(B2 + '/api/admin/invitations/send', {
+        method: 'POST',
+        headers: admAuth,
+        body: JSON.stringify({ template: sensitive, mode: 'all_users' }),
+      });
+      ok(rAll.status === 400, 'All users requires SEND ALL confirmation phrase for: ' + sensitive);
+    }
+
+    // Verify All users (5 users): separate individual webhook calls + early stop on Gmail 100/day quota error + sent/failed summary
+    const { spawn } = require('child_process');
+    const bulkTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-inv-bulk-'));
+    const bulkData = path.join(bulkTmp, 'data');
+    fs.mkdirSync(bulkData, { recursive: true });
+    fs.writeFileSync(path.join(bulkTmp, '.env.mock'), '');
+    fs.writeFileSync(path.join(bulkData, 'store.json'), JSON.stringify({
+      users: [
+        { id: 1, email: 'u1@example.com', name: 'User One' },
+        { id: 2, email: 'u2@example.com', name: 'User Two' },
+        { id: 3, email: 'u3@example.com', name: 'User Three' },
+        { id: 4, email: 'u4@example.com', name: 'User Four' },
+        { id: 5, email: 'u5@example.com', name: 'User Five' },
+      ],
+      orders: [], reviews: [], codes: [], posts: [], strategies: [], inbox: [], outbox: [], sessions: [], registrations: [], logins: [],
+    }));
+    const bulkWebhooks = [];
+    let whQuotaCalls = 0;
+    const quotaHook = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => (body += c));
+      req.on('end', () => {
+        whQuotaCalls++;
+        const payload = JSON.parse(body || '{}');
+        bulkWebhooks.push(payload);
+        if (whQuotaCalls >= 3) {
+          res.statusCode = 200;
+          return res.end('Error: Service invoked too many times for one day: email.');
+        }
+        res.statusCode = 200;
+        res.end('ok');
+      });
+    });
+    await new Promise((r) => quotaHook.listen(0, '127.0.0.1', r));
+    const bulkPort = 3494;
+    const bulkChild = spawn(process.execPath, [path.join(twsDir, 'server.js')], {
+      env: Object.assign({}, process.env, {
+        ENV_FILE: path.join(bulkTmp, '.env.mock'),
+        PORT: String(bulkPort),
+        STORAGE_MODE: 'json',
+        DATA_DIR: bulkData,
+        DL_DIR: path.join(bulkTmp, 'dl'),
+        EMAIL_LOG_FILE: path.join(bulkTmp, 'sent-log.json'),
+        ADMIN_TOKEN: 'adm_bulk_1',
+        NATHAN_TOKEN: 'nath_bulk_1',
+        STRIPE_SECRET_KEY: 'sk_test_bulk',
+        STRIPE_WEBHOOK_SECRET: 'whsec_bulk',
+        STRIPE_CATALOG: 'off',
+        YOUTUBE_AUTO_POLL: 'off',
+        ASSISTANT: 'off',
+        DRY_RUN: 'false',
+        MAIL_WEBHOOK_URL: 'http://127.0.0.1:' + quotaHook.address().port + '/exec',
+        MAIL_WEBHOOK_SECRET: 'wh_bulk_secret',
+        PUBLIC_SITE_URL: 'https://store.traderworkstation.example',
+      }),
+      cwd: twsDir,
+      stdio: 'ignore',
+    });
+    try {
+      const bulkBase = 'http://127.0.0.1:' + bulkPort;
+      for (let i = 0; i < 60; i++) {
+        try { const hz = await fetch(bulkBase + '/healthz'); if (hz.ok) break; } catch {}
+        await new Promise((r) => setTimeout(r, 150));
+      }
+      const bulkMeta = await fetch(bulkBase + '/api/admin/invitations', { headers: { Authorization: 'Bearer adm_bulk_1' } }).then((r) => r.json());
+      const welcomeTpl = bulkMeta.templates.find((t) => t.id === 'welcome');
+      const orderTpl = bulkMeta.templates.find((t) => t.id === 'orderPlaced');
+      ok(bulkMeta.allUsersCount === 5
+        && bulkMeta.templates.every((t) => t.allowAllUsers === true)
+        && welcomeTpl.requiresTypedConfirm === false
+        && orderTpl.requiresTypedConfirm === true,
+      'Invitations metadata reports allUsersCount=5, allows All users on every card, and marks order/payment/download/refund cards as SEND ALL protected');
+
+      // Confirm sensitive template succeeds when confirmPhrase === "SEND ALL"
+      const orderAllOk = await fetch(bulkBase + '/api/admin/invitations/send', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer adm_bulk_1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template: 'orderPlaced', mode: 'all_users', confirmPhrase: 'SEND ALL' }),
+      }).then((r) => r.json());
+      // Note: quotaHook succeeds for calls 1..2, hits quota at 3..4, stops before 5
+      ok(orderAllOk.ok && orderAllOk.summary.sent === 2 && orderAllOk.summary.failed === 3 && orderAllOk.summary.dailyLimitReached === true && orderAllOk.notSent.length === 3, 'Order template All users works with SEND ALL and stops cleanly on Gmail daily quota');
+
+      whQuotaCalls = 0;
+      bulkWebhooks.length = 0;
+      const bulkRes = await fetch(bulkBase + '/api/admin/invitations/send', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer adm_bulk_1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template: 'welcome', mode: 'all_users' }),
+      }).then((r) => r.json());
+      ok(bulkRes.ok
+        && bulkRes.summary.sent === 2
+        && bulkRes.summary.failed === 3
+        && bulkRes.summary.dailyLimitReached === true
+        && bulkRes.notSent.length === 3
+        && bulkWebhooks.length === 4
+        && bulkWebhooks.every((w) => w.to && !w.to.includes(',')),
+      'All users sends 1 individual email per person, stops on Gmail daily quota error, and reports sent/failed/notSent');
+    } finally {
+      bulkChild.kill();
+      await new Promise((r) => quotaHook.close(r));
+      fs.rmSync(bulkTmp, { recursive: true, force: true });
+    }
+
     // Failed send status check (unreachable SMTP port)
     process.env.DRY_RUN = 'false';
     const smtpPort = Number(process.env.SMTP_PORT);
@@ -179,14 +298,14 @@ async function run() {
       headers: admAuth,
       body: JSON.stringify({ template: 'signedIn', mode: 'single', email: 'fail@example.com' }),
     }).then((r) => r.json());
-    ok(failRes.results[0].status === 'failed' && failRes.history.some((h) => h.recipient === 'fail@example.com' && h.status === 'failed'), 'Failed delivery logs failed status cleanly without crashing');
+    ok(failRes.results[0].status === 'failed' && failRes.summary && failRes.summary.failed === 1 && Array.isArray(failRes.notSent) && failRes.notSent.length === 1 && failRes.history.some((h) => h.recipient === 'fail@example.com' && h.status === 'failed'), 'Failed delivery logs failed status, summary, and notSent cleanly without crashing');
     void smtpPort;
 
     // UI + 375px responsive checks
     const admJs = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
     const admCss = fs.readFileSync(path.join(twsDir, 'public', 'admin.css'), 'utf8');
     const nathHtml = fs.readFileSync(path.join(twsDir, 'public', 'nathan.html'), 'utf8');
-    ok(admJs.includes('Invitations & Reminders') && admJs.includes('Preview') && admJs.includes('Send now') && admJs.includes('Send History'), 'admin.js implements Invitations & Reminders tab, Preview, Send confirm, and History');
+    ok(admJs.includes('Invitations & Reminders') && admJs.includes('Preview') && admJs.includes('Send now') && admJs.includes('Send History') && admJs.includes('All users (') && admJs.includes('openInvPopup'), 'admin.js implements Invitations & Reminders popups, Preview, All users target, Send confirm, and History');
     ok(nathHtml.includes("TWS_ROLE = 'nathan'") && nathHtml.includes('/admin.js'), 'nathan.html shares admin.js cleanly');
     ok(admCss.includes('.inv-grid') && admCss.includes('480px'), 'admin.css handles 375px responsive card grid');
 

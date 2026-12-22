@@ -1409,9 +1409,23 @@ const INV_META = {
   'liveSession-day': { title: 'Live Session Day-Of Reminder', when: 'Sent on the morning of a scheduled live session', kind: 'Reminder' },
   'liveSession-soon': { title: 'Live Session 30-Min Reminder', when: 'Sent 30 minutes before a live session starts', kind: 'Reminder' },
 };
+const SENSITIVE_ALL_USERS_TEMPLATES = new Set([
+  'orderPlaced', 'paymentReceived', 'paymentFailed',
+  'packSent', 'orderCompleted',
+  'refundVerified', 'refundIssued', 'refundNotVerified',
+]);
+const GMAIL_DAILY_LIMIT = 100;
+const QUOTA_ERR_RE = /too many times|daily limit|quota|rate limit|limit exceeded|429/i;
 const invRegistry = () => {
   const names = (twsEmails && Array.isArray(twsEmails.NAMES) ? twsEmails.NAMES : Object.keys(INV_META).filter(k => !k.startsWith('liveSession-'))).concat(['liveSession-day', 'liveSession-soon']);
-  return names.map(id => Object.assign({ id, title: id, when: 'Triggered by event', kind: 'Template' }, INV_META[id] || {}));
+  return names.map(id => Object.assign({
+    id,
+    title: id,
+    when: 'Triggered by event',
+    kind: 'Template',
+    allowAllUsers: true,
+    requiresTypedConfirm: SENSITIVE_ALL_USERS_TEMPLATES.has(id),
+  }, INV_META[id] || {}));
 };
 const resolveSegment = seg => {
   const seen = new Map(), add = (email, name) => {
@@ -1433,13 +1447,33 @@ const safePublicUrl = () => {
   const raw = String(process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
   return raw && !/^https?:\/\/(localhost|127\.0\.0\.1)|trycloudflare\.com|ngrok/i.test(raw) ? raw : '';
 };
-app.get('/api/admin/invitations', nathan, (req, res) => {
-  const segs = [{ id: 'all_users', label: 'All signed-in users (' + resolveSegment('all_users').length + ')' }]
-    .concat(products.map(p => ({ id: 'buyers:' + p.id, label: 'Buyers: ' + p.name + ' (' + resolveSegment('buyers:' + p.id).length + ')' })))
-    .concat((db.sessions || []).filter(s => !s.cancelled).map(s => ({ id: 'registrants:' + s.id, label: 'Registrants: ' + s.title + ' (' + resolveSegment('registrants:' + s.id).length + ')' })));
-  const history = twsEmails && twsEmails.getHistory ? twsEmails.getHistory() : [];
-  const pub = safePublicUrl();
-  res.json({ templates: invRegistry(), segments: segs, history, publicSiteUrl: pub || 'https://traderworkstation.com', publicSiteConfigured: !!pub });
+const countSentToday = () => {
+  const day = new Date().toISOString().slice(0, 10);
+  const hist = twsEmails && twsEmails.getHistory ? twsEmails.getHistory() : [];
+  const fromHist = hist.filter(h => h && h.status === 'sent' && String(h.date || '').slice(0, 10) === day).length;
+  const fromOutbox = (db.outbox || []).filter(m => m && m.sent && String(m.created_at || '').slice(0, 10) === day).length;
+  return Math.max(fromHist, fromOutbox);
+};
+app.get('/api/admin/invitations', nathan, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    const allUsers = resolveSegment('all_users');
+    const segs = [{ id: 'all_users', label: 'All signed-in users (' + allUsers.length + ')' }]
+      .concat(products.map(p => ({ id: 'buyers:' + p.id, label: 'Buyers: ' + p.name + ' (' + resolveSegment('buyers:' + p.id).length + ')' })))
+      .concat((db.sessions || []).filter(s => !s.cancelled).map(s => ({ id: 'registrants:' + s.id, label: 'Registrants: ' + s.title + ' (' + resolveSegment('registrants:' + s.id).length + ')' })));
+    const history = twsEmails && twsEmails.getHistory ? twsEmails.getHistory() : [];
+    const pub = safePublicUrl();
+    res.json({
+      templates: invRegistry(),
+      segments: segs,
+      allUsersCount: allUsers.length,
+      gmailDailyLimit: GMAIL_DAILY_LIMIT,
+      sentToday: countSentToday(),
+      history,
+      publicSiteUrl: pub || 'https://traderworkstation.com',
+      publicSiteConfigured: !!pub,
+    });
+  } catch (e) { next(e); }
 });
 app.get('/api/admin/invitations/preview', nathan, (req, res) => {
   if (!twsEmails || !twsEmails.renderPublicPreview) return err(res, 503, 'Email system not ready.');
@@ -1450,27 +1484,61 @@ app.get('/api/admin/invitations/preview', nathan, (req, res) => {
     res.json({ template: tpl, subject: rendered.subject, html: rendered.html || '', text: rendered.text || '' });
   } catch (e) { err(res, 400, e.message || 'Could not preview template.'); }
 });
-app.post('/api/admin/invitations/send', nathan, async (req, res) => {
-  if (!twsEmails || !twsEmails.sendManualTemplate) return err(res, 503, 'Email system not ready.');
-  const b = req.body || {}, tpl = String(b.template || '');
-  if (!invRegistry().some(t => t.id === tpl)) return err(res, 400, 'Unknown template.');
-  let recipients = [], segLabel = '';
-  if (b.mode === 'segment') {
-    segLabel = String(b.segment || '');
-    recipients = resolveSegment(segLabel);
-    if (!recipients.length) return err(res, 400, 'No valid recipients found in that segment.');
-  } else {
-    const e = String(b.email || '').trim().toLowerCase();
-    if (!validEmail(e)) return err(res, 400, 'Please enter a valid recipient email address.');
-    const known = db.users.find(u => u.email && u.email.toLowerCase() === e);
-    recipients = [{ email: e, name: (known && known.name) || String(b.name || e.split('@')[0]) }];
-  }
-  const results = [];
-  for (const r of recipients) {
-    const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, forceResend: !!b.forceResend, segment: segLabel });
-    results.push({ recipient: r.email, status: out.status || (out.sent ? 'sent' : 'failed'), reason: out.reason || '', error: out.error || '' });
-  }
-  res.json({ ok: true, results, history: twsEmails.getHistory() });
+app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
+  try {
+    if (!twsEmails || !twsEmails.sendManualTemplate) return err(res, 503, 'Email system not ready.');
+    if (pg) await pg.hydrateDb(db);
+    const b = req.body || {}, tpl = String(b.template || '');
+    if (!invRegistry().some(t => t.id === tpl)) return err(res, 400, 'Unknown template.');
+    const mode = b.mode === 'all_users' ? 'all_users' : (b.mode === 'segment' ? 'segment' : 'single');
+    if (mode !== 'single' && SENSITIVE_ALL_USERS_TEMPLATES.has(tpl) && String(b.confirmPhrase || '').trim() !== 'SEND ALL') {
+      return err(res, 400, 'Please type SEND ALL to send order, payment, download, or refund emails to all users.');
+    }
+    let recipients = [], segLabel = '';
+    if (mode === 'all_users') {
+      segLabel = 'all_users';
+      recipients = resolveSegment('all_users');
+      if (!recipients.length) return err(res, 400, 'No signed-in users found.');
+    } else if (mode === 'segment') {
+      segLabel = String(b.segment || '');
+      recipients = resolveSegment(segLabel);
+      if (!recipients.length) return err(res, 400, 'No valid recipients found in that segment.');
+    } else {
+      const e = String(b.email || '').trim().toLowerCase();
+      if (!validEmail(e)) return err(res, 400, 'Please enter a valid recipient email address.');
+      const known = db.users.find(u => u.email && u.email.toLowerCase() === e);
+      recipients = [{ email: e, name: (known && known.name) || String(b.name || e.split('@')[0]) }];
+    }
+    const results = [];
+    let dailyLimitReached = false;
+    const batchSize = mode === 'single' ? 1 : 4;
+    for (let i = 0; i < recipients.length; i += batchSize) {
+      if (dailyLimitReached) {
+        for (const r of recipients.slice(i)) {
+          results.push({ recipient: r.email, status: 'failed', reason: 'daily_limit', error: 'Gmail script daily limit (100 recipients/day) reached — not sent.' });
+        }
+        break;
+      }
+      const chunk = recipients.slice(i, i + batchSize);
+      const chunkOut = await Promise.all(chunk.map(async r => {
+        const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, forceResend: !!b.forceResend, segment: segLabel });
+        return { recipient: r.email, status: out.status || (out.sent ? 'sent' : 'failed'), reason: out.reason || '', error: out.error || '' };
+      }));
+      for (const item of chunkOut) {
+        results.push(item);
+        if (item.status === 'failed' && QUOTA_ERR_RE.test(item.error)) dailyLimitReached = true;
+      }
+    }
+    const counts = { total: results.length, sent: 0, dryRun: 0, skipped: 0, failed: 0 };
+    for (const r of results) {
+      if (r.status === 'sent') counts.sent++;
+      else if (r.status === 'dry-run') counts.dryRun++;
+      else if (r.status === 'skipped') counts.skipped++;
+      else counts.failed++;
+    }
+    const notSent = results.filter(r => r.status !== 'sent' && r.status !== 'dry-run');
+    res.json({ ok: true, results, summary: Object.assign({ dailyLimitReached }, counts), notSent, history: twsEmails.getHistory() });
+  } catch (e) { next(e); }
 });
 app.post('/api/admin/refund', admin, async (req, res) => {
   const { id, action, note } = req.body || {};

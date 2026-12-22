@@ -13,8 +13,18 @@ const { firstName } = require('./templates');
 
 const LEAD_MINUTES = 30;
 
+function safeTimezone(tz) {
+  const candidate = String(tz || '').trim() || 'UTC';
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: candidate }).format(new Date());
+    return candidate;
+  } catch {
+    return 'UTC';
+  }
+}
+
 function defaultTimezone() {
-  return process.env.SESSION_TIMEZONE || 'UTC';
+  return safeTimezone(process.env.SESSION_TIMEZONE || 'UTC');
 }
 
 function dayOfHour() {
@@ -23,17 +33,17 @@ function dayOfHour() {
 }
 
 function formatTime(date, tz) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
+  return new Intl.DateTimeFormat('en-US', { timeZone: safeTimezone(tz), hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
 }
 
 function formatDay(date, tz) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'long', day: 'numeric', month: 'long' }).format(date);
+  return new Intl.DateTimeFormat('en-US', { timeZone: safeTimezone(tz), weekday: 'long', day: 'numeric', month: 'long' }).format(date);
 }
 
 // Calendar date and hour of `date` as seen in time zone `tz`
 function localParts(date, tz) {
   const parts = new Intl.DateTimeFormat('en-CA', {
-    timeZone: tz,
+    timeZone: safeTimezone(tz),
     year: 'numeric',
     month: '2-digit',
     day: '2-digit',

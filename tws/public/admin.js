@@ -21,7 +21,8 @@
           role: 'dialog',
           'aria-modal': 'true',
           'aria-label': opts.title || pillLabel,
-          style: 'position:fixed;inset:0;z-index:9999;background:rgba(2,3,8,.76);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px'
+          'data-tws-top-modal': '1',
+          style: 'position:fixed;inset:0;z-index:10020;background:rgba(2,3,8,.76);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px'
         });
         var box = h('div', {
           style: 'background:linear-gradient(155deg,rgba(15,21,46,.97) 0%,rgba(20,11,42,.98) 54%,rgba(4,6,13,.99) 100%);border:1px solid ' + accent + ';border-radius:20px;padding:26px 28px;width:min(460px,100%);box-shadow:0 24px 64px rgba(0,0,0,.72),inset 0 1px 0 rgba(255,255,255,.08);color:#f8fafc'
@@ -1427,10 +1428,9 @@
     m.appendChild(h('p', { class: 'sub', text: 'Preview and send templates from tws-emails using PUBLIC_SITE_URL links, or review send history.' }));
     var infoBar = h('div', { class: 'note', style: 'margin-bottom:14px' });
     var cardsBox = h('div', { class: 'inv-grid' }, h('p', { text: 'Loading templates…' }));
-    var panelBox = h('div');
     var histTitle = h('h2', { text: 'Send History' });
     var histBox = h('div');
-    m.appendChild(infoBar); m.appendChild(cardsBox); m.appendChild(panelBox); m.appendChild(histTitle); m.appendChild(histBox);
+    m.appendChild(infoBar); m.appendChild(cardsBox); m.appendChild(histTitle); m.appendChild(histBox);
 
     var state = null, histFilter = '';
     function renderHistory(filterTpl) {
@@ -1451,86 +1451,193 @@
       })));
     }
 
+    function openInvPopup(pillText, titleText, subText, maxWidth) {
+      var overlay = h('div', {
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': titleText,
+        'data-tws-inv-popup': '1',
+        style: 'position:fixed;inset:0;z-index:9999;background:rgba(2,3,8,.78);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px;overflow-y:auto'
+      });
+      var box = h('div', {
+        style: 'background:linear-gradient(155deg,rgba(15,21,46,.98) 0%,rgba(20,11,42,.99) 54%,rgba(4,6,13,.99) 100%);border:1px solid rgba(139,92,246,.48);border-radius:20px;padding:24px 26px;width:min(' + (maxWidth || 560) + 'px,100%);max-height:92vh;overflow-y:auto;box-shadow:0 24px 64px rgba(0,0,0,.75),inset 0 1px 0 rgba(255,255,255,.08);color:#f8fafc'
+      });
+      var titleEl = h('h2', { text: titleText, style: 'margin:8px 0 4px;font-size:1.25rem;color:#fff' });
+      var subEl = subText ? h('div', { class: 'inv-id', text: subText }) : null;
+      var closeBtn = h('button', { class: 'btn g s', type: 'button', text: 'Close' });
+      var bodyEl = h('div', { style: 'margin-top:14px' });
+      var closed = false;
+      function close() {
+        if (closed) return;
+        closed = true;
+        document.removeEventListener('keydown', onKey);
+        if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+      }
+      function onKey(ev) {
+        if (ev.key === 'Escape' && !document.querySelector('[data-tws-top-modal="1"]')) {
+          ev.preventDefault();
+          close();
+        }
+      }
+      closeBtn.addEventListener('click', close);
+      overlay.addEventListener('click', function (ev) { if (ev.target === overlay) close(); });
+      document.addEventListener('keydown', onKey);
+      box.appendChild(h('div', { class: 'inv-head', style: 'align-items:flex-start;gap:12px' },
+        h('div', {},
+          h('span', { text: pillText, style: 'display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:800;letter-spacing:.09em;color:#a78bfa;background:rgba(124,58,237,.18);border:1px solid rgba(139,92,246,.48)' }),
+          titleEl, subEl),
+        closeBtn));
+      box.appendChild(bodyEl);
+      overlay.appendChild(box);
+      document.body.appendChild(overlay);
+      return { overlay: overlay, box: box, titleEl: titleEl, bodyEl: bodyEl, closeBtn: closeBtn, close: close };
+    }
+
     function openPreview(tpl, btn) {
-      panelBox.textContent = '';
-      var box = h('div', { class: 'inv-panel' }, h('strong', { text: 'Preview: ' + tpl.title }), h('p', { class: 'note', text: 'Rendering sample email…' }));
-      panelBox.appendChild(box);
-      runAction(btn, {
-        busyText: 'Loading…',
-        task: function () {
-          return json('/api/admin/invitations/preview?template=' + encodeURIComponent(tpl.id)).then(function (d) {
-            box.textContent = '';
-            box.appendChild(h('div', { class: 'inv-head' },
-              h('div', {}, h('strong', { text: d.subject }), h('div', { class: 'inv-id', text: tpl.id })),
-              h('button', { class: 'btn g s', type: 'button', text: 'Close', onclick: function () { panelBox.textContent = ''; } })));
-            var srcdoc = d.html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#020308;color:#f8fafc;font:15px/1.6 Plus Jakarta Sans,system-ui,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
-            box.appendChild(h('iframe', { class: 'inv-frame', sandbox: '', title: 'Preview ' + tpl.id, srcdoc: srcdoc }));
-            return d;
-          });
-        },
-        errorTitle: 'Preview Failed'
+      var pop = openInvPopup('EMAIL PREVIEW', 'Preview: ' + tpl.title, tpl.id, 820);
+      pop.bodyEl.appendChild(h('p', { class: 'note', text: 'Rendering sample email…' }));
+      if (btn) { btn.disabled = true; btn.textContent = 'Loading…'; }
+      json('/api/admin/invitations/preview?template=' + encodeURIComponent(tpl.id)).then(function (d) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Preview'; }
+        pop.titleEl.textContent = d.subject || ('Preview: ' + tpl.title);
+        pop.bodyEl.textContent = '';
+        var html = d.html ? String(d.html).replace(/src="\/images\//g, 'src="' + location.origin + '/images/') : '';
+        var srcdoc = html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#020308;color:#f8fafc;font:15px/1.6 Plus Jakarta Sans,system-ui,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
+        pop.bodyEl.appendChild(h('iframe', { class: 'inv-frame', sandbox: '', title: 'Preview ' + tpl.id, srcdoc: srcdoc, style: 'height:min(540px,62vh)' }));
+      }).catch(function (e) {
+        if (btn) { btn.disabled = false; btn.textContent = 'Preview'; }
+        if (e && e.auth) { pop.close(); handleAuthExpired(); return; }
+        pop.bodyEl.textContent = '';
+        pop.bodyEl.appendChild(h('p', { class: 'msg bad', text: 'Could not load preview: ' + (e && e.message ? e.message : 'Unknown error') }));
       });
     }
 
     function openSend(tpl) {
-      panelBox.textContent = '';
-      var modeSel = h('select', {},
+      var SENSITIVE = { orderPlaced: 1, paymentReceived: 1, paymentFailed: 1, packSent: 1, orderCompleted: 1, refundVerified: 1, refundIssued: 1, refundNotVerified: 1 };
+      var needsTypedConfirm = tpl.requiresTypedConfirm !== undefined ? !!tpl.requiresTypedConfirm : !!SENSITIVE[tpl.id];
+      var userCount = state && typeof state.allUsersCount === 'number' ? state.allUsersCount : 0;
+      var dailyLimit = (state && state.gmailDailyLimit) || 100;
+      var sentToday = (state && state.sentToday) || 0;
+      var pop = openInvPopup('SEND EMAIL', 'Send: ' + tpl.title, tpl.when, 560);
+
+      var modeSel = h('select', { 'aria-label': 'Target' },
         h('option', { value: 'single', text: 'Single email address' }),
-        h('option', { value: 'segment', text: 'Customer segment' }));
+        h('option', { value: 'all_users', text: 'All users (' + userCount + ')' }));
       var emailInp = h('input', { type: 'email', placeholder: 'recipient@example.com' });
-      var segSel = h('select', {}, (state.segments || []).map(function (s) { return h('option', { value: s.id, text: s.label }); }));
       var resendChk = h('input', { type: 'checkbox' });
-      var msg = h('p', { class: 'msg' });
+      var msg = h('p', { class: 'msg', role: 'status' });
       var singleWrap = h('div', {}, h('label', { text: 'Recipient email' }), emailInp);
-      var segWrap = h('div', { style: 'display:none' }, h('label', { text: 'Recipient segment' }), segSel);
-      modeSel.addEventListener('change', function () {
-        var isSeg = modeSel.value === 'segment';
-        singleWrap.style.display = isSeg ? 'none' : 'block';
-        segWrap.style.display = isSeg ? 'block' : 'none';
-      });
+      var warnBox = needsTypedConfirm
+        ? h('p', { class: 'msg bad', style: 'margin:8px 0 0', text: 'Warning: Order, payment, download, and refund emails normally go only to the customer concerned. Sending to All users will require typing SEND ALL.' })
+        : null;
+      var allUsersInfo = h('div', { style: 'display:none;margin-top:10px' },
+        h('p', { class: 'note', style: 'margin:0', text: userCount + ' user' + (userCount === 1 ? '' : 's') + ' will each receive a separate personalized email, so nobody sees others\' addresses.' }),
+        h('p', { class: 'note', style: 'margin:6px 0 0;color:#cbd5e1', text: 'Gmail script limit: ' + dailyLimit + ' a day' + (sentToday ? ' (sent today: ' + sentToday + ').' : '.') + ' Anyone not sent will be shown after.' }),
+        warnBox);
+
+      function syncMode() {
+        var isAll = modeSel.value === 'all_users';
+        singleWrap.style.display = isAll ? 'none' : 'block';
+        allUsersInfo.style.display = isAll ? 'block' : 'none';
+      }
+      modeSel.addEventListener('change', syncMode);
+      syncMode();
+
       var sendNowBtn = h('button', { class: 'btn', type: 'button', text: 'Send now' });
       sendNowBtn.addEventListener('click', function () {
-        var isSeg = modeSel.value === 'segment';
-        var targetLabel = isSeg ? segSel.options[segSel.selectedIndex].textContent : emailInp.value.trim();
-        if (!targetLabel) {
-          msg.textContent = 'Enter a recipient or choose a segment.'; msg.className = 'msg bad';
-          noticePopup('error', 'Missing Recipient', 'Enter a recipient or choose a segment.');
+        var isAll = modeSel.value === 'all_users';
+        var singleEmail = emailInp.value.trim();
+        if (!isAll && !singleEmail) {
+          msg.textContent = 'Enter a recipient email address.'; msg.className = 'msg bad';
+          noticePopup('error', 'Missing Recipient', 'Enter a recipient email address.');
           return;
         }
+        if (isAll && userCount <= 0) {
+          msg.textContent = 'No signed-in users found.'; msg.className = 'msg bad';
+          noticePopup('error', 'No Users Found', 'There are 0 signed-in users to email.');
+          return;
+        }
+        var confirmCfg = isAll
+          ? {
+            title: 'Confirm Send: ' + tpl.title,
+            text: 'Email: ' + tpl.title + '\nRecipients: ' + userCount + ' ' + (userCount === 1 ? 'person' : 'people') + ' (separate email to each person).'
+              + (needsTypedConfirm ? '\n\nWARNING: This is an order, payment, download, or refund email. Every signed-in user will receive it.' : '')
+              + (userCount > dailyLimit ? '\n\nNote: Your Gmail script allows ' + dailyLimit + ' recipients a day, so anyone beyond that limit will not be sent.' : ''),
+            promptLabel: needsTypedConfirm ? ('Type SEND ALL to confirm sending to ' + userCount + ' ' + (userCount === 1 ? 'person' : 'people')) : '',
+            promptPlaceholder: needsTypedConfirm ? 'SEND ALL' : '',
+            danger: needsTypedConfirm,
+            yesText: 'Yes',
+            cancelText: 'Cancel'
+          }
+          : {
+            title: 'Confirm Send: ' + tpl.title,
+            text: 'Email: ' + tpl.title + '\nRecipients: 1 person (' + singleEmail + ')',
+            yesText: 'Yes',
+            cancelText: 'Cancel'
+          };
         runAction(sendNowBtn, {
-          confirm: { title: 'Send Invitation / Reminder', text: 'Send "' + tpl.title + '" to ' + targetLabel + '?', yesText: 'Yes, send' },
-          busyText: 'Sending…',
-          task: function () {
-            msg.textContent = 'Sending…'; msg.className = 'msg';
+          confirm: confirmCfg,
+          busyText: 'Sending...',
+          lockBtns: [pop.closeBtn, modeSel, emailInp, resendChk],
+          task: function (choice) {
+            if (isAll && needsTypedConfirm && String((choice && choice.value) || '').trim() !== 'SEND ALL') {
+              throw new Error('You must type SEND ALL to confirm sending this email to all users. No emails were sent.');
+            }
+            msg.textContent = isAll ? ('Sending separate emails to ' + userCount + ' people...') : 'Sending...';
+            msg.className = 'msg';
             return json('/api/admin/invitations/send', {
-              template: tpl.id, mode: modeSel.value, email: emailInp.value.trim(), segment: segSel.value, forceResend: resendChk.checked
+              template: tpl.id,
+              mode: isAll ? 'all_users' : 'single',
+              email: isAll ? '' : singleEmail,
+              forceResend: resendChk.checked,
+              confirmPhrase: (isAll && needsTypedConfirm) ? String((choice && choice.value) || '').trim() : ''
             }).then(function (res) {
               state.history = res.history || state.history;
-              var counts = { sent: 0, 'dry-run': 0, failed: 0, skipped: 0 };
-              (res.results || []).forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
-              var summary = 'Done: ' + counts.sent + ' sent, ' + counts['dry-run'] + ' dry-run, ' + counts.skipped + ' skipped (already sent), ' + counts.failed + ' failed.';
+              var s = res.summary || {};
+              var list = res.results || [];
+              var sentN = typeof s.sent === 'number' ? s.sent : list.filter(function (r) { return r.status === 'sent'; }).length;
+              var dryN = typeof s.dryRun === 'number' ? s.dryRun : list.filter(function (r) { return r.status === 'dry-run'; }).length;
+              var skipN = typeof s.skipped === 'number' ? s.skipped : list.filter(function (r) { return r.status === 'skipped'; }).length;
+              var failN = typeof s.failed === 'number' ? s.failed : list.filter(function (r) { return r.status === 'failed'; }).length;
+              var notSent = Array.isArray(res.notSent) ? res.notSent : list.filter(function (r) { return r.status !== 'sent' && r.status !== 'dry-run'; });
+              if (state) state.sentToday = (state.sentToday || 0) + sentN;
               renderHistory(histFilter);
-              if (counts.failed) {
-                var reasons = (res.results || []).filter(function (r) { return r.status === 'failed' && r.error; }).map(function (r) { return (r.email || '') + ': ' + r.error; }).slice(0, 3).join('\n');
-                throw new Error(summary + (reasons ? '\n' + reasons : ''));
+
+              var lines = ['Email: ' + tpl.title, 'Sent: ' + sentN, 'Failed: ' + failN];
+              if (dryN) lines.push('Dry-run (local test): ' + dryN);
+              if (skipN) lines.push('Skipped (already sent earlier): ' + skipN);
+              if (s.dailyLimitReached) lines.push('Gmail script limit (' + dailyLimit + '/day) was reached before everyone was emailed.');
+              if (notSent.length) {
+                lines.push('');
+                lines.push('Not sent (' + notSent.length + '):');
+                notSent.slice(0, 12).forEach(function (item) {
+                  var why = item.status === 'skipped' ? 'already sent earlier' : (item.error || item.reason || 'failed');
+                  lines.push('• ' + (item.recipient || '(unknown)') + ' — ' + why);
+                });
+                if (notSent.length > 12) lines.push('...and ' + (notSent.length - 12) + ' more (see Send History).');
               }
-              return summary;
+              var text = lines.join('\n');
+              pop.close();
+              if (notSent.length) {
+                throw new Error(text);
+              }
+              return text;
             });
           },
-          success: function (summary) { return { title: 'Emails Processed', text: summary }; },
-          errorTitle: 'Send Failed',
+          success: function (text) { return { title: 'Emails Sent', text: text }; },
+          errorTitle: 'Send Summary (Not All Sent)',
           msgEl: msg
         });
       });
-      var box = h('div', { class: 'inv-panel' },
-        h('div', { class: 'inv-head' },
-          h('div', {}, h('strong', { text: 'Send: ' + tpl.title }), h('div', { class: 'inv-id', text: tpl.when })),
-          h('button', { class: 'btn g s', type: 'button', text: 'Close', onclick: function () { panelBox.textContent = ''; } })),
-        h('label', { text: 'Target' }), modeSel, singleWrap, segWrap,
-        h('label', { class: 'chk', style: 'margin-top:12px' }, resendChk, 'Resend explicitly even if sent before'),
-        h('div', { class: 'row', style: 'margin-top:14px' }, sendNowBtn),
-        msg);
-      panelBox.appendChild(box);
+
+      pop.bodyEl.appendChild(h('label', { text: 'Target', style: 'margin-top:0' }));
+      pop.bodyEl.appendChild(modeSel);
+      pop.bodyEl.appendChild(singleWrap);
+      pop.bodyEl.appendChild(allUsersInfo);
+      pop.bodyEl.appendChild(h('label', { class: 'chk', style: 'margin-top:14px' }, resendChk, 'Resend explicitly even if sent before'));
+      pop.bodyEl.appendChild(h('div', { class: 'row', style: 'margin-top:16px' }, sendNowBtn));
+      pop.bodyEl.appendChild(msg);
+      emailInp.focus();
     }
 
     json('/api/admin/invitations').then(function (d) {
