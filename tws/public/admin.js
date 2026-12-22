@@ -7,27 +7,175 @@
     for (var i = 2; i < arguments.length; i++) { var c = arguments[i]; if (c === null || c === undefined) continue; if (Array.isArray(c)) c.forEach(function (x) { el.appendChild(typeof x === 'string' ? document.createTextNode(x) : x); }); else el.appendChild(typeof c === 'string' ? document.createTextNode(c) : c); }
     return el; }
   var cents = function (n) { return '$' + (n / 100).toFixed(2); }, when = function (d) { return d ? new Date(d).toLocaleString() : ''; };
-  function api(url, body) {
-    var o = { headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' } }; if (body) { o.method = 'POST'; o.body = JSON.stringify(body); }
-    return fetch(url, o).then(function (r) { if (r.status === 401) { var e = new Error('401'); e.auth = true; throw e; } return r; });
+  var authPrompting = false;
+  var modalQueue = Promise.resolve();
+  function showModal(opts) {
+    var p = modalQueue.then(function () {
+      return new Promise(function (resolve) {
+        var isConfirm = opts.kind === 'confirm';
+        var accent = opts.kind === 'error' ? 'rgba(248,113,113,.55)' : opts.kind === 'success' ? 'rgba(52,211,153,.55)' : 'rgba(139,92,246,.48)';
+        var pillColor = opts.kind === 'error' ? '#f87171' : opts.kind === 'success' ? '#34d399' : '#a78bfa';
+        var pillBg = opts.kind === 'error' ? 'rgba(127,29,29,.28)' : opts.kind === 'success' ? 'rgba(6,78,59,.28)' : 'rgba(124,58,237,.18)';
+        var pillLabel = opts.kind === 'error' ? 'ERROR' : opts.kind === 'success' ? 'SUCCESS' : 'CONFIRM ACTION';
+        var overlay = h('div', {
+          role: 'dialog',
+          'aria-modal': 'true',
+          'aria-label': opts.title || pillLabel,
+          style: 'position:fixed;inset:0;z-index:9999;background:rgba(2,3,8,.76);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px'
+        });
+        var box = h('div', {
+          style: 'background:linear-gradient(155deg,rgba(15,21,46,.97) 0%,rgba(20,11,42,.98) 54%,rgba(4,6,13,.99) 100%);border:1px solid ' + accent + ';border-radius:20px;padding:26px 28px;width:min(460px,100%);box-shadow:0 24px 64px rgba(0,0,0,.72),inset 0 1px 0 rgba(255,255,255,.08);color:#f8fafc'
+        });
+        box.appendChild(h('span', {
+          text: pillLabel,
+          style: 'display:inline-block;padding:3px 10px;border-radius:999px;font-size:.72rem;font-weight:800;letter-spacing:.09em;color:' + pillColor + ';background:' + pillBg + ';border:1px solid ' + accent
+        }));
+        box.appendChild(h('h2', { text: opts.title || (isConfirm ? 'Confirm action' : pillLabel), style: 'margin:12px 0 8px;font-size:1.3rem;color:#fff' }));
+        if (opts.text) box.appendChild(h('p', { text: opts.text, style: 'margin:0 0 14px;color:#cbd5e1;font-size:.95rem;line-height:1.55;white-space:pre-line' }));
+        var promptInp = null, cbInp = null;
+        if (isConfirm && opts.promptLabel) {
+          promptInp = h('input', { type: 'text', value: opts.promptValue || '', placeholder: opts.promptPlaceholder || '', style: 'margin:4px 0 12px' });
+          box.appendChild(h('label', { text: opts.promptLabel, style: 'margin-top:6px' }));
+          box.appendChild(promptInp);
+        }
+        if (isConfirm && opts.checkboxLabel) {
+          cbInp = h('input', { type: 'checkbox' });
+          cbInp.checked = !!opts.checkboxDefault;
+          box.appendChild(h('label', { class: 'chk', style: 'margin:8px 0 12px;color:#cbd5e1;font-weight:600' }, cbInp, opts.checkboxLabel));
+        }
+        var closed = false;
+        function close(res) {
+          if (closed) return;
+          closed = true;
+          document.removeEventListener('keydown', onKey);
+          if (overlay.parentNode) overlay.parentNode.removeChild(overlay);
+          resolve(res);
+        }
+        function onKey(ev) {
+          if (ev.key === 'Escape') { ev.preventDefault(); close(isConfirm ? { ok: false, value: null, checked: false } : true); }
+        }
+        document.addEventListener('keydown', onKey);
+        overlay.addEventListener('click', function (ev) {
+          if (ev.target === overlay) close(isConfirm ? { ok: false, value: null, checked: false } : true);
+        });
+        var btns = h('div', { class: 'row', style: 'justify-content:flex-end;margin-top:18px;gap:10px' });
+        if (isConfirm) {
+          var cancelBtn = h('button', { type: 'button', class: 'btn g', text: opts.cancelText || 'Cancel', onclick: function () { close({ ok: false, value: null, checked: false }); } });
+          var yesBtn = h('button', { type: 'button', class: opts.danger ? 'btn d' : 'btn', text: opts.yesText || 'Yes', onclick: function () { close({ ok: true, value: promptInp ? promptInp.value : '', checked: cbInp ? cbInp.checked : false }); } });
+          btns.appendChild(cancelBtn);
+          btns.appendChild(yesBtn);
+          box.appendChild(btns);
+          overlay.appendChild(box);
+          document.body.appendChild(overlay);
+          (promptInp || yesBtn).focus();
+        } else {
+          var okBtn = h('button', { type: 'button', class: 'btn', text: opts.okText || 'OK', onclick: function () { close(true); } });
+          btns.appendChild(okBtn);
+          box.appendChild(btns);
+          overlay.appendChild(box);
+          document.body.appendChild(overlay);
+          okBtn.focus();
+        }
+      });
+    });
+    modalQueue = p.catch(function () {});
+    return p;
   }
-  var json = function (url, body) { return api(url, body).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Error'); return d; }); }); };
+  var confirmPopup = function (opts) {
+    var cfg = typeof opts === 'string' ? { text: opts } : (opts || {});
+    return showModal(Object.assign({ kind: 'confirm' }, cfg));
+  };
+  var noticePopup = function (kind, title, text) {
+    return showModal({ kind: kind, title: title, text: text });
+  };
+  function handleAuthExpired() {
+    clearTimeout(timer);
+    tok = null;
+    try { sessionStorage.removeItem(SKEY); } catch (x) {}
+    if (authPrompting) return;
+    authPrompting = true;
+    noticePopup('error', 'Login Expired', 'Your login session has expired or the token is no longer valid. Please sign in again.').then(function () {
+      authPrompting = false;
+      login('Your session expired. Please sign in again.');
+    });
+  }
+  function api(url, body) {
+    var o = { headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' } };
+    if (body) { o.method = 'POST'; o.body = JSON.stringify(body); }
+    return fetch(url, o).then(function (r) {
+      if (r.status === 401) { var e = new Error('Login expired. Please sign in again.'); e.auth = true; throw e; }
+      return r;
+    });
+  }
+  function json(url, body) {
+    return api(url, body).then(function (r) {
+      return r.text().then(function (txt) {
+        var d = null;
+        try { d = txt ? JSON.parse(txt) : {}; } catch (x) { d = null; }
+        if (!r.ok) throw new Error((d && d.error) || ('Request failed (HTTP ' + r.status + ')'));
+        if (d === null) throw new Error('Server returned an unexpected response.');
+        return d;
+      });
+    });
+  }
+  function runAction(btn, opts) {
+    var proceed = opts.confirm ? confirmPopup(opts.confirm) : Promise.resolve({ ok: true, value: '', checked: false });
+    return proceed.then(function (choice) {
+      if (!choice || !choice.ok) return null;
+      var origText = btn ? btn.textContent : '';
+      if (btn) {
+        btn.disabled = true;
+        if (opts.busyText) btn.textContent = opts.busyText;
+      }
+      var setAll = function (on) {
+        if (Array.isArray(opts.lockBtns)) opts.lockBtns.forEach(function (b) { if (b) b.disabled = on; });
+      };
+      setAll(true);
+      return Promise.resolve().then(function () { return opts.task(choice); }).then(function (res) {
+        setAll(false);
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+        var suc = typeof opts.success === 'function' ? opts.success(res) : opts.success;
+        if (suc) {
+          var sObj = typeof suc === 'string' ? { title: 'Success', text: suc } : suc;
+          if (opts.msgEl) { opts.msgEl.textContent = sObj.text || sObj.title; opts.msgEl.className = 'msg ok'; }
+          return noticePopup('success', sObj.title || 'Success', sObj.text || '').then(function () { return res; });
+        }
+        return res;
+      }).catch(function (e) {
+        setAll(false);
+        if (btn) { btn.disabled = false; btn.textContent = origText; }
+        if (e && e.auth) { handleAuthExpired(); return null; }
+        var reason = (e && e.message) ? e.message : 'Something went wrong.';
+        if (opts.msgEl) { opts.msgEl.textContent = reason; opts.msgEl.className = 'msg bad'; }
+        return noticePopup('error', opts.errorTitle || 'Action Failed', reason).then(function () { return null; });
+      });
+    });
+  }
   function table(heads, rows) { return h('div', { class: 'tw' }, h('table', {}, h('thead', {}, h('tr', {}, heads.map(function (x) { return h('th', { text: x }); }))), h('tbody', {}, rows))); }
   function td() { var a = [].slice.call(arguments); return h('tr', {}, a.map(function (c) { return h('td', {}, c == null ? '' : c); })); }
 
   function login(msg) {
     root.textContent = '';
     var inp = h('input', { type: 'password', id: 'tok', name: 'admin-access-token', autocomplete: 'new-password', 'aria-label': 'Admin token' }), m = h('p', { class: 'msg bad', role: 'alert', text: msg || '' });
-    root.appendChild(h('div', { class: 'login' }, h('form', { onsubmit: function (e) { e.preventDefault(); tok = inp.value.trim(); try { sessionStorage.setItem(SKEY, tok); } catch (x) {} start(); } },
+    var subBtn = h('button', { class: 'btn', type: 'submit', text: 'Sign in' });
+    root.appendChild(h('div', { class: 'login' }, h('form', { onsubmit: function (e) {
+      e.preventDefault();
+      var val = inp.value.trim();
+      if (!val) { m.textContent = 'Please enter a token.'; return; }
+      tok = val;
+      try { sessionStorage.setItem(SKEY, tok); } catch (x) {}
+      subBtn.disabled = true; subBtn.textContent = 'Signing in…';
+      start(function () { subBtn.disabled = false; subBtn.textContent = 'Sign in'; });
+    } },
       h('h1', { text: NATH ? "Nathan's dashboard" : 'Admin sign in' }), h('p', { class: 'sub', text: NATH ? "Enter Nathan's token. The admin token also works here." : 'Enter the admin token shown when the server starts.' }), h('label', { for: 'tok', text: NATH ? 'Token' : 'Admin token' }), inp,
-      h('p', {}, h('button', { class: 'btn', type: 'submit', text: 'Sign in' })), m, h('p', { class: 'note' }, h('a', { href: '/', text: '← Back to the store' })))));
+      h('p', {}, subBtn), m, h('p', { class: 'note' }, h('a', { href: '/', text: '← Back to the store' })))));
   }
-  function start() {
+  function start(onDone) {
     if (NATH) {
-      json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function (e) { if (e.auth) { try { sessionStorage.removeItem(SKEY); } catch (x) {} login(tok ? 'Wrong token.' : ''); } else login(e.message); });
+      json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function (e) { if (onDone) onDone(); if (e.auth) { if (!onDone) { handleAuthExpired(); return; } try { sessionStorage.removeItem(SKEY); } catch (x) {} tok = null; login('Wrong token.'); } else login(e.message); });
       return;
     }
-    json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (e.auth) { try { sessionStorage.removeItem(SKEY); } catch (x) {} login(tok ? 'Wrong token.' : ''); } else login(e.message); });
+    json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (onDone) onDone(); if (e.auth) { if (!onDone) { handleAuthExpired(); return; } try { sessionStorage.removeItem(SKEY); } catch (x) {} tok = null; login('Wrong token.'); } else login(e.message); });
   }
   var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
   var NATHAN_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
@@ -103,7 +251,7 @@
           return td('#' + x.id, cust, prod, dc.fromCell, h('div', {}, dc.toCell, subStatusBadge(x)), cents(x.amount), h('span', { class: 'st ' + st, text: st.replace('_', ' ') }), when(x.placed_at));
         }))
         : h('p', { class: 'note', text: 'No orders yet.' }));
-      clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function () {}); }, 15000);
+      clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); }); }, 15000);
       return;
     }
     var o = data.orders, t = o.totals;
@@ -120,21 +268,51 @@
       var prod = h('div', {}, its.map(function (i) { return h('div', {}, i.name + ' ×' + (i.quantity || 1)); }));
       return td('#' + x.id, cust, prod, dc.fromCell, dc.toCell, cents(x.amount), h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') }), when(x.paid_at || x.created_at));
     })));
-    clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function () {}); }, 15000);
+    clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); }); }, 15000);
   }
 
   function orders(m) {
     m.appendChild(h('h1', { text: 'Orders' }));
     m.appendChild(h('p', { class: 'sub', text: 'Customer orders with live subscription start and end dates from Stripe payment confirmation.' }));
     var msg = h('p', { class: 'msg', role: 'status' }), q = h('input', { type: 'search', placeholder: 'Search by customer, email, product, order # or status', 'aria-label': 'Search orders', style: 'max-width:380px' });
-    var exp = NATH ? null : h('button', { class: 'btn g', text: 'Export CSV', onclick: function () {
-      api('/api/admin/export.csv').then(function (r) { return r.blob(); }).then(function (b) { var a = document.createElement('a'); a.href = URL.createObjectURL(b); a.download = 'orders.csv'; a.click(); }); } });
+    var exp = NATH ? null : h('button', { class: 'btn g', type: 'button', text: 'Export CSV', onclick: function () {
+      runAction(exp, {
+        busyText: 'Exporting…',
+        task: function () {
+          return api('/api/admin/export.csv').then(function (r) {
+            if (!r.ok) throw new Error('Export failed (HTTP ' + r.status + ')');
+            return r.blob();
+          }).then(function (b) {
+            var url = URL.createObjectURL(b);
+            var a = document.createElement('a'); a.href = url; a.download = 'orders.csv';
+            document.body.appendChild(a); a.click();
+            setTimeout(function () { URL.revokeObjectURL(url); a.remove(); }, 500);
+          });
+        },
+        errorTitle: 'Export Failed',
+        msgEl: msg
+      });
+    } });
     m.appendChild(h('div', { class: 'row', style: 'margin:14px 0' }, q, exp)); m.appendChild(msg);
     var holder = h('div'); m.appendChild(holder);
-    function act(id, action) {
-      var note = action === 'reject' ? (prompt('Optional note to keep with this order:') || '') : '';
-      if (action === 'approve' && !confirm('Refund this order in full through Stripe?')) return;
-      json('/api/admin/refund', { id: id, action: action, note: note }).then(reload).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
+    function act(btn, lockBtns, id, action) {
+      var confirmCfg = action === 'approve'
+        ? { title: 'Approve Refund', text: 'Refund order #' + id + ' in full through Stripe?', yesText: 'Yes, refund' }
+        : { title: 'Reject Refund Request', text: 'Decline the refund request for order #' + id + '?', promptLabel: 'Optional note to keep with this order', promptPlaceholder: 'Optional note', yesText: 'Yes, reject' };
+      runAction(btn, {
+        confirm: confirmCfg,
+        busyText: action === 'approve' ? 'Refunding…' : 'Rejecting…',
+        lockBtns: lockBtns,
+        task: function (choice) {
+          return json('/api/admin/refund', { id: id, action: action, note: choice.value || '' }).then(reload);
+        },
+        success: {
+          title: action === 'approve' ? 'Refund Approved' : 'Refund Rejected',
+          text: action === 'approve' ? 'Order #' + id + ' was refunded through Stripe.' : 'Refund request for order #' + id + ' was declined.'
+        },
+        errorTitle: 'Refund Action Failed',
+        msgEl: msg
+      });
     }
     function reload() {
       return NATH
@@ -160,8 +338,28 @@
         var dc = orderDateColCells(o);
         var cname = o.customer_name || o.name || '—';
         var a = h('div', { class: 'row' });
-        if (!NATH && st === 'refund_requested') { a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' })); a.appendChild(h('button', { class: 'btn s', text: 'Approve', onclick: function () { act(o.id, 'approve'); } })); a.appendChild(h('button', { class: 'btn g s', text: 'Reject', onclick: function () { act(o.id, 'reject'); } })); }
-        if (!NATH && (st === 'paid' || st === 'refund_requested') && o.email) a.appendChild(h('button', { class: 'btn g s', text: 'Resend receipt', onclick: function () { json('/api/admin/resend', { id: o.id }).then(function () { msg.textContent = 'Receipt sent (see Emails tab).'; msg.className = 'msg ok'; }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); } }));
+        if (!NATH && st === 'refund_requested') {
+          var appBtn = h('button', { class: 'btn s', type: 'button', text: 'Approve' });
+          var rejBtn = h('button', { class: 'btn g s', type: 'button', text: 'Reject' });
+          appBtn.addEventListener('click', function () { act(appBtn, [appBtn, rejBtn], o.id, 'approve'); });
+          rejBtn.addEventListener('click', function () { act(rejBtn, [appBtn, rejBtn], o.id, 'reject'); });
+          a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' }));
+          a.appendChild(appBtn); a.appendChild(rejBtn);
+        }
+        if (!NATH && (st === 'paid' || st === 'refund_requested') && o.email) {
+          var rsBtn = h('button', { class: 'btn g s', type: 'button', text: 'Resend receipt' });
+          rsBtn.addEventListener('click', function () {
+            runAction(rsBtn, {
+              confirm: { title: 'Resend Receipt', text: 'Send the receipt email again to ' + o.email + '?', yesText: 'Yes, send' },
+              busyText: 'Sending…',
+              task: function () { return json('/api/admin/resend', { id: o.id }); },
+              success: { title: 'Receipt Sent', text: 'Receipt sent (see Emails tab).' },
+              errorTitle: 'Resend Failed',
+              msgEl: msg
+            });
+          });
+          a.appendChild(rsBtn);
+        }
         if (NATH) a.appendChild(h('span', { class: 'note', text: o.downloaded_at ? 'Downloaded' : o.pack_sent_at ? 'Pack sent' : '—' }));
         var link = (!NATH && o.payment_intent && data.orders) ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
         return td(
@@ -195,12 +393,33 @@
       (NATH ? json('/api/nathan/data').then(function (d) { return d.reviews || []; }) : json('/api/admin/reviews')).then(function (l) {
         holder.textContent = '';
         holder.appendChild(l.length ? table(['Date', 'Name', 'Stars', 'Review', 'Product', 'Shown', ''], l.map(function (r) {
-          var set = function (action) { json(NATH ? '/api/nathan/reviews' : '/api/admin/reviews', { id: r.id, action: action }).then(load).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); };
-          var acts = h('div', { class: 'row' }, h('button', { class: 'btn g s', text: r.hidden ? 'Show' : 'Hide', onclick: function () { set(r.hidden ? 'show' : 'hide'); } }));
-          if (!NATH) acts.appendChild(h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete this review for good?')) set('delete'); } }));
+          var togBtn = h('button', { class: 'btn g s', type: 'button', text: r.hidden ? 'Show' : 'Hide' });
+          var delBtn = NATH ? null : h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+          var lockList = [togBtn, delBtn];
+          var set = function (btn, action) {
+            var confirmCfg = action === 'delete'
+              ? { title: 'Delete Review', text: 'Delete this review for good?', danger: true, yesText: 'Yes, delete' }
+              : { title: (action === 'show' ? 'Show' : 'Hide') + ' Review', text: (action === 'show' ? 'Show' : 'Hide') + ' this review on the Reviews page?', yesText: 'Yes' };
+            runAction(btn, {
+              confirm: confirmCfg,
+              busyText: action === 'delete' ? 'Deleting…' : 'Saving…',
+              lockBtns: lockList,
+              task: function () { return json(NATH ? '/api/nathan/reviews' : '/api/admin/reviews', { id: r.id, action: action }).then(load); },
+              success: {
+                title: action === 'delete' ? 'Review Deleted' : 'Review Updated',
+                text: action === 'delete' ? 'The review has been deleted.' : ('The review is now ' + (action === 'show' ? 'shown.' : 'hidden.'))
+              },
+              errorTitle: 'Review Action Failed',
+              msgEl: msg
+            });
+          };
+          togBtn.addEventListener('click', function () { set(togBtn, r.hidden ? 'show' : 'hide'); });
+          if (delBtn) delBtn.addEventListener('click', function () { set(delBtn, 'delete'); });
+          var acts = h('div', { class: 'row' }, togBtn);
+          if (delBtn) acts.appendChild(delBtn);
           return td(when(r.created_at), r.name, '★'.repeat(r.rating) + '☆'.repeat(5 - r.rating), r.text, r.product, r.hidden ? 'Hidden' : 'Yes', acts);
         })) : h('p', { class: 'note', text: 'No reviews yet.' }));
-      });
+      }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { msg.textContent = e.message; msg.className = 'msg bad'; } });
     }
     load();
   }
@@ -212,18 +431,46 @@
     json('/api/admin/users').then(function (a) {
       if (!a.length) { holder.appendChild(h('p', { class: 'note', text: 'Nobody has signed in yet. Google sign-in appears on the website once GOOGLE_CLIENT_ID is set in .env (see GOOGLE-LOGIN-SETUP.txt).' })); return; }
       holder.appendChild(table(['Name', 'Email', 'Joined', 'Last sign-in', 'Orders', 'Welcome email', ''], a.map(function (u) {
+        var welBtn = h('button', { class: 'btn g s', type: 'button', text: 'Send welcome again' });
+        var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+        welBtn.addEventListener('click', function () {
+          runAction(welBtn, {
+            confirm: { title: 'Resend Welcome Email', text: 'Send the welcome email again to ' + u.email + '?', yesText: 'Yes, send' },
+            busyText: 'Sending…',
+            lockBtns: [welBtn, delBtn],
+            task: function () {
+              return json('/api/admin/users', { action: 'welcome', id: u.id }).then(function (r) {
+                if (!r.sent) throw new Error('The email could not be delivered. See the Emails tab for the reason.');
+                return r;
+              });
+            },
+            success: { title: 'Welcome Email Sent', text: 'Welcome email sent to ' + u.email + '.' },
+            errorTitle: 'Email Not Delivered',
+            msgEl: msg
+          }).then(function (res) { if (res) view2(); });
+        });
+        delBtn.addEventListener('click', function () {
+          runAction(delBtn, {
+            confirm: { title: 'Delete User', text: 'Delete ' + u.email + '? Their orders stay in Orders.', danger: true, yesText: 'Yes, delete' },
+            busyText: 'Deleting…',
+            lockBtns: [welBtn, delBtn],
+            task: function () { return json('/api/admin/users', { action: 'delete', id: u.id }); },
+            success: { title: 'User Deleted', text: u.email + ' has been deleted.' },
+            errorTitle: 'Delete Failed',
+            msgEl: msg
+          }).then(function (res) { if (res) view2(); });
+        });
         return td(h('div', { style: 'display:flex;align-items:center;gap:8px' }, u.picture ? h('img', { src: u.picture, alt: '', width: 26, height: 26, referrerpolicy: 'no-referrer', style: 'border-radius:50%' }) : null, u.name), u.email, when(u.created_at), when(u.last_login), String(u.orders),
           h('span', { class: 'st ' + (u.welcome_ok ? 'paid' : 'refund_requested'), text: u.welcome_ok ? 'Sent' : u.welcomed_at ? 'Not delivered' : 'Not sent' }),
-          h('div', { class: 'row' }, h('button', { class: 'btn g s', text: 'Send welcome again', onclick: function () { json('/api/admin/users', { action: 'welcome', id: u.id }).then(function (r) { msg.textContent = r.sent ? 'Welcome email sent.' : 'The email could not be delivered. See the Emails tab for the reason.'; msg.className = 'msg ' + (r.sent ? 'ok' : 'bad'); view2(); }); } }),
-            h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete ' + u.email + '? Their orders stay in Orders.')) json('/api/admin/users', { action: 'delete', id: u.id }).then(view2); } })));
+          h('div', { class: 'row' }, welBtn, delBtn));
       })));
-    });
+    }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { msg.textContent = e.message; msg.className = 'msg bad'; } });
   }
 
   function messages(m) {
     m.appendChild(h('h1', { text: 'Messages' })); m.appendChild(h('p', { class: 'sub', text: 'Contact form messages and live session sign-ups.' }));
     var holder = h('div', {}, h('p', { text: 'Loading…' })); m.appendChild(holder);
-    json('/api/admin/inbox').then(function (a) { holder.textContent = ''; holder.appendChild(table(['Date', 'Type', 'Name', 'Email', 'Message'], a.map(function (x) { return td(when(x.created_at), x.kind === 'live' ? 'Live session' : 'Contact', x.name, h('a', { href: 'mailto:' + x.email, text: x.email }), x.message); }))); });
+    json('/api/admin/inbox').then(function (a) { holder.textContent = ''; holder.appendChild(table(['Date', 'Type', 'Name', 'Email', 'Message'], a.map(function (x) { return td(when(x.created_at), x.kind === 'live' ? 'Live session' : 'Contact', x.name, h('a', { href: 'mailto:' + x.email, text: x.email }), x.message); }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { holder.textContent = ''; holder.appendChild(h('p', { class: 'msg bad', text: e.message })); } });
   }
 
   var sEdit = null;
@@ -231,7 +478,7 @@
     var box = h('div', { class: 'card', id: 'stream-settings-card', style: 'margin:0 0 22px' });
     var two = function (n) { return (n < 10 ? '0' : '') + n; };
     var localInput = function (iso) { var d = new Date(iso); return isNaN(d) ? '' : d.getFullYear() + '-' + two(d.getMonth() + 1) + '-' + two(d.getDate()) + 'T' + two(d.getHours()) + ':' + two(d.getMinutes()); };
-    function load() { json('/api/admin/stream').then(draw).catch(function (e) { box.textContent = ''; box.appendChild(h('p', { class: 'msg bad', text: 'Live stream controls are not installed on the server yet. Run: node install-live.js  (' + e.message + ')' })); }); }
+    function load() { json('/api/admin/stream').then(draw).catch(function (e) { if (e && e.auth) { handleAuthExpired(); return; } box.textContent = ''; box.appendChild(h('p', { class: 'msg bad', text: 'Live stream controls are not installed on the server yet. Run: node install-live.js  (' + e.message + ')' })); }); }
     if (ref) ref.reload = load;
     function draw(d) {
       var s = d.settings; box.textContent = '';
@@ -252,18 +499,35 @@
       }
       provider.addEventListener('change', sync); access.addEventListener('change', sync); sync();
       var payload = function () { return { provider: provider.value, access: provider.value === 'youtube' ? 'public' : access.value, youtubeId: yt.value, muxPlaybackId: mx.value, title: title.value, description: desc.value, startsAt: startsAt.value ? new Date(startsAt.value).toISOString() : '' }; };
-      var go = function (action, ask) { if (ask && !confirm(ask)) return; msg.className = 'msg'; msg.textContent = ''; json('/api/admin/stream', Object.assign({ action: action }, payload())).then(function (r) { draw(r); }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; }); };
+      var saveBtn = h('button', { class: 'btn g', type: 'button', text: 'Save settings' });
+      var startBtn = h('button', { class: 'btn g', type: 'button', text: 'Show "Starting soon"' });
+      var liveBtn = h('button', { class: 'btn', type: 'button', text: s.status === 'live' ? 'Update live stream' : 'Go live' });
+      var endBtn = h('button', { class: 'btn d', type: 'button', text: 'End session' });
+      var offBtn = h('button', { class: 'btn g', type: 'button', text: 'Hide (no session)' });
+      var streamBtns = [saveBtn, startBtn, liveBtn, endBtn, offBtn];
+      var go = function (btn, action, askTitle, askText, okText, danger) {
+        runAction(btn, {
+          confirm: { title: askTitle, text: askText, danger: !!danger, yesText: 'Yes' },
+          busyText: 'Saving…',
+          lockBtns: streamBtns,
+          task: function () { return json('/api/admin/stream', Object.assign({ action: action }, payload())).then(function (r) { draw(r); return r; }); },
+          success: { title: 'Stream Updated', text: okText },
+          errorTitle: 'Stream Update Failed',
+          msgEl: msg
+        });
+      };
+      saveBtn.addEventListener('click', function () { go(saveBtn, 'save', 'Save Stream Settings', 'Save these website live stream settings?', 'Live stream settings saved.'); });
+      startBtn.addEventListener('click', function () { go(startBtn, 'starting', 'Show "Starting Soon"', 'Switch the Live page player to "Starting soon"?', 'Live page now shows "Starting soon".'); });
+      liveBtn.addEventListener('click', function () { go(liveBtn, 'live', s.status === 'live' ? 'Update Live Stream' : 'Go Live', s.status === 'live' ? 'Save and push changes to the live stream player?' : 'Set the website player status to LIVE now?', s.status === 'live' ? 'Live stream updated.' : 'Website player is now LIVE.'); });
+      endBtn.addEventListener('click', function () { go(endBtn, 'end', 'End Live Session', 'End the session? Viewers will see "This session has ended".', 'Live session marked as ended.', true); });
+      offBtn.addEventListener('click', function () { go(offBtn, 'off', 'Hide Live Player', 'Hide the player (no active session) on the Live page?', 'Live player hidden.'); });
       box.appendChild(h('h2', { style: 'margin-top:0', text: 'Live stream (website player)' }));
       box.appendChild(h('p', { class: 'sub' }, 'Status: ', h('span', { class: 'st ' + (s.status === 'live' || s.status === 'starting' ? 'paid' : 'expired'), text: label }), ' The player appears on your ', h('a', { href: '/live.html', target: '_blank', rel: 'noopener', text: 'Live page' }), '. Your client starts the broadcast in OBS; here you only paste the video ID and press Go live.'));
       box.appendChild(h('div', { class: 'form' },
         h('div', { class: 'grid2', style: 'grid-template-columns:repeat(auto-fit,minmax(210px,1fr))' }, h('div', {}, h('label', { text: 'Stream comes from' }), provider), acRow, ytRow, mxRow, h('div', {}, h('label', { text: 'Title' }), title), h('div', {}, h('label', { text: 'Starts at (for the countdown, optional)' }), startsAt)),
         warn, h('label', { text: 'Description' }), desc,
         h('div', { class: 'row', style: 'margin-top:14px' },
-          h('button', { class: 'btn g', text: 'Save settings', onclick: function () { go('save'); } }),
-          h('button', { class: 'btn g', text: 'Show "Starting soon"', onclick: function () { go('starting'); } }),
-          h('button', { class: 'btn', text: s.status === 'live' ? 'Update live stream' : 'Go live', onclick: function () { go('live'); } }),
-          h('button', { class: 'btn d', text: 'End session', onclick: function () { go('end', 'End the session? Viewers will see "This session has ended".'); } }),
-          h('button', { class: 'btn g', text: 'Hide (no session)', onclick: function () { go('off'); } }),
+          saveBtn, startBtn, liveBtn, endBtn, offBtn,
           h('a', { class: 'btn g', href: '/live.html', target: '_blank', rel: 'noopener', text: 'Preview page' })), msg,
         h('p', { class: 'note', text: 'Never paste an OBS stream key here. Tip: put your Live page address (https://your-site/live.html) in the "Join link" of a scheduled session below, so reminder emails send people to the player.' })));
       yt.setAttribute('data-tws-yt-id', '1');
@@ -282,6 +546,7 @@
       if (!document.body.contains(box) && box._loadedOnce) { window.removeEventListener('message', onMsg); return; }
       box._loadedOnce = true;
       json('/api/youtube/status').then(draw).catch(function (e) {
+        if (e && e.auth) { handleAuthExpired(); return; }
         box.textContent = '';
         box.appendChild(h('p', { class: 'msg bad', text: 'Could not load YouTube OAuth status: ' + e.message }));
       });
@@ -311,74 +576,125 @@
         msg.textContent = 'Last OAuth error: ' + d.lastError;
       }
       box.appendChild(h('p', { class: 'note', style: 'word-break:break-all' }, 'Redirect URI: ', h('code', { text: d.redirectUri || (location.origin + '/api/youtube/callback') })));
-      var acts = h('div', { class: 'row', style: 'margin-top:12px;flex-wrap:wrap' },
-        h('button', { class: 'btn', id: 'connect-youtube-btn', text: d.connected ? 'Reconnect YouTube' : 'Connect YouTube', onclick: function () {
-          msg.className = 'msg'; msg.textContent = '';
-          json('/api/youtube/auth?from=' + encodeURIComponent(location.pathname)).then(function (r) {
-            var pop = window.open(r.authUrl, 'twsYouTubeOAuth', 'width=540,height=700,resizable=yes,scrollbars=yes');
-            if (!pop) window.location.href = r.authUrl;
-            else {
-              msg.className = 'msg ok';
-              msg.textContent = 'Finish signing in inside the Google authorization window.';
-            }
-          }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
-        } }));
+      var conBtn = h('button', { class: 'btn', type: 'button', id: 'connect-youtube-btn', text: d.connected ? 'Reconnect YouTube' : 'Connect YouTube' });
+      conBtn.addEventListener('click', function () {
+        runAction(conBtn, {
+          busyText: 'Opening…',
+          task: function () {
+            msg.className = 'msg'; msg.textContent = '';
+            return json('/api/youtube/auth?from=' + encodeURIComponent(location.pathname)).then(function (r) {
+              var pop = window.open(r.authUrl, 'twsYouTubeOAuth', 'width=540,height=700,resizable=yes,scrollbars=yes');
+              if (!pop) window.location.href = r.authUrl;
+              else {
+                msg.className = 'msg ok';
+                msg.textContent = 'Finish signing in inside the Google authorization window.';
+              }
+              return r;
+            });
+          },
+          errorTitle: 'YouTube Auth Failed',
+          msgEl: msg
+        });
+      });
+      var acts = h('div', { class: 'row', style: 'margin-top:12px;flex-wrap:wrap' }, conBtn);
       if (d.connected) {
-        acts.appendChild(h('button', { class: 'btn g', text: 'Refresh channel', onclick: function () {
-          msg.className = 'msg'; msg.textContent = '';
-          json('/api/youtube/channel').then(function (r) { draw(r); }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
-        } }));
-        acts.appendChild(h('button', { class: 'btn g', text: 'Load YouTube broadcasts', onclick: function () {
-          msg.className = 'msg'; msg.textContent = ''; broadcastsBox.textContent = '';
-          json('/api/youtube/broadcasts').then(function (r) {
-            if (!r.items || !r.items.length) { broadcastsBox.appendChild(h('p', { class: 'note', text: 'No live or upcoming YouTube broadcasts found on this channel yet.' })); return; }
-            broadcastsBox.appendChild(table(['Broadcast', 'Status', 'Scheduled', ''], r.items.map(function (b) {
-              return td(
-                h('div', {}, h('strong', { text: b.title }), h('div', { class: 'note', text: b.id })),
-                b.lifeCycleStatus || b.privacyStatus || '—',
-                b.scheduledStartTime ? when(b.scheduledStartTime) : '—',
-                h('button', { class: 'btn g s', text: 'Use video ID', onclick: function () {
-                  var inp = document.querySelector('[data-tws-yt-id="1"]');
-                  var tInp = document.querySelector('[data-tws-stream-title="1"]');
-                  if (inp) { inp.value = b.id; inp.focus(); }
-                  if (tInp && !tInp.value && b.title) tInp.value = b.title.slice(0, 100);
-                  msg.className = 'msg ok'; msg.textContent = 'Filled video ID ' + b.id + ' into the website player below.';
-                } })
-              );
-            })));
-          }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
-        } }));
-        acts.appendChild(h('button', { class: 'btn g', text: 'Check live now', onclick: function () {
-          msg.className = 'msg'; msg.textContent = 'Checking YouTube for an active broadcast…';
-          json('/api/youtube/sync', {}).then(function (r) {
-            draw(r.status);
-            if (onSync) onSync();
-            var st = (r.stream && r.stream.settings) || {};
-            var msgEl = box.querySelector('p.msg');
-            if (msgEl) {
-              msgEl.className = 'msg ok';
-              msgEl.textContent = st.status === 'live' && st.youtubeId
-                ? 'Live broadcast active (' + st.youtubeId + ') — website player updated automatically.'
-                : st.status === 'starting' && st.youtubeId
-                  ? 'Broadcast starting (' + st.youtubeId + ') — Live page shows Starting soon.'
-                  : 'Checked YouTube: no active live broadcast right now.';
-            }
-          }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
-        } }));
-        acts.appendChild(h('button', { class: 'btn d', text: 'Disconnect', onclick: function () {
-          if (!confirm('Disconnect your YouTube account from TWS?')) return;
-          json('/api/youtube/disconnect', {}).then(function (r) { draw(r.status); }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
-        } }));
+        var refBtn = h('button', { class: 'btn g', type: 'button', text: 'Refresh channel' });
+        refBtn.addEventListener('click', function () {
+          runAction(refBtn, {
+            busyText: 'Refreshing…',
+            task: function () { return json('/api/youtube/channel').then(function (r) { draw(r); return r; }); },
+            errorTitle: 'Refresh Failed',
+            msgEl: msg
+          });
+        });
+        var brdBtn = h('button', { class: 'btn g', type: 'button', text: 'Load YouTube broadcasts' });
+        brdBtn.addEventListener('click', function () {
+          runAction(brdBtn, {
+            busyText: 'Loading…',
+            task: function () {
+              msg.className = 'msg'; msg.textContent = ''; broadcastsBox.textContent = '';
+              return json('/api/youtube/broadcasts').then(function (r) {
+                if (!r.items || !r.items.length) { broadcastsBox.appendChild(h('p', { class: 'note', text: 'No live or upcoming YouTube broadcasts found on this channel yet.' })); return r; }
+                broadcastsBox.appendChild(table(['Broadcast', 'Status', 'Scheduled', ''], r.items.map(function (b) {
+                  return td(
+                    h('div', {}, h('strong', { text: b.title }), h('div', { class: 'note', text: b.id })),
+                    b.lifeCycleStatus || b.privacyStatus || '—',
+                    b.scheduledStartTime ? when(b.scheduledStartTime) : '—',
+                    h('button', { class: 'btn g s', type: 'button', text: 'Use video ID', onclick: function () {
+                      var inp = document.querySelector('[data-tws-yt-id="1"]');
+                      var tInp = document.querySelector('[data-tws-stream-title="1"]');
+                      if (inp) { inp.value = b.id; inp.focus(); }
+                      if (tInp && !tInp.value && b.title) tInp.value = b.title.slice(0, 100);
+                      msg.className = 'msg ok'; msg.textContent = 'Filled video ID ' + b.id + ' into the website player below.';
+                    } })
+                  );
+                })));
+                return r;
+              });
+            },
+            errorTitle: 'Broadcasts Failed',
+            msgEl: msg
+          });
+        });
+        var chkBtn = h('button', { class: 'btn g', type: 'button', text: 'Check live now' });
+        chkBtn.addEventListener('click', function () {
+          runAction(chkBtn, {
+            busyText: 'Checking…',
+            task: function () {
+              msg.className = 'msg'; msg.textContent = 'Checking YouTube for an active broadcast…';
+              return json('/api/youtube/sync', {}).then(function (r) {
+                draw(r.status);
+                if (onSync) onSync();
+                var st = (r.stream && r.stream.settings) || {};
+                var msgEl = box.querySelector('p.msg');
+                var txt = st.status === 'live' && st.youtubeId
+                  ? 'Live broadcast active (' + st.youtubeId + ') — website player updated automatically.'
+                  : st.status === 'starting' && st.youtubeId
+                    ? 'Broadcast starting (' + st.youtubeId + ') — Live page shows Starting soon.'
+                    : 'Checked YouTube: no active live broadcast right now.';
+                if (msgEl) { msgEl.className = 'msg ok'; msgEl.textContent = txt; }
+                return txt;
+              });
+            },
+            success: function (txt) { return { title: 'YouTube Checked', text: txt }; },
+            errorTitle: 'Check Failed',
+            msgEl: msg
+          });
+        });
+        var disBtn = h('button', { class: 'btn d', type: 'button', text: 'Disconnect' });
+        disBtn.addEventListener('click', function () {
+          runAction(disBtn, {
+            confirm: { title: 'Disconnect YouTube', text: 'Disconnect your YouTube account from TWS?', danger: true, yesText: 'Yes, disconnect' },
+            busyText: 'Disconnecting…',
+            task: function () { return json('/api/youtube/disconnect', {}).then(function (r) { draw(r.status); return r; }); },
+            success: { title: 'YouTube Disconnected', text: 'Your YouTube account has been disconnected.' },
+            errorTitle: 'Disconnect Failed',
+            msgEl: msg
+          });
+        });
+        acts.appendChild(refBtn); acts.appendChild(brdBtn); acts.appendChild(chkBtn); acts.appendChild(disBtn);
       }
       box.appendChild(acts);
       if (d.connected) {
         var autoCb = h('input', { type: 'checkbox' });
         autoCb.checked = d.autoDetect !== false;
         autoCb.addEventListener('change', function () {
-          json('/api/admin/stream', { action: 'save', autoDetect: autoCb.checked }).then(function () {
-            load();
-            if (onSync) onSync();
-          }).catch(function (e) { msg.className = 'msg bad'; msg.textContent = e.message; });
+          var nextVal = autoCb.checked;
+          runAction(autoCb, {
+            confirm: { title: 'Update Auto-Detect Setting', text: (nextVal ? 'Enable' : 'Pause') + ' automatic YouTube OBS broadcast detection?', yesText: 'Yes, save' },
+            task: function () {
+              return json('/api/admin/stream', { action: 'save', autoDetect: nextVal }).then(function (res) {
+                load();
+                if (onSync) onSync();
+                return res;
+              });
+            },
+            success: { title: 'Setting Saved', text: nextVal ? 'Auto-detect live OBS broadcasts is enabled.' : 'Auto-detect paused.' },
+            errorTitle: 'Save Failed',
+            msgEl: msg
+          }).then(function (res) {
+            if (!res) autoCb.checked = !nextVal;
+          });
         });
         var syncMeta = d.autoSync || {};
         var syncNote = d.autoDetect === false
@@ -405,17 +721,37 @@
     var msg = h('p', { class: 'msg', role: 'status' }), list = [], holder = h('div');
     var filt = h('select', { 'aria-label': 'Filter refund requests' }, [['requested', 'Waiting for review'], ['verified', 'Verified'], ['revoked', 'Not verified'], ['all', 'All']].map(function (f) { return h('option', { value: f[0], text: f[1] }); }));
     m.appendChild(h('div', { class: 'row', style: 'margin:14px 0' }, filt)); m.appendChild(msg); m.appendChild(holder);
-    function openProof(x) {
-      fetch('/api/admin/refund-proof/' + x.id, { headers: { Authorization: 'Bearer ' + tok } }).then(function (r) { if (!r.ok) throw new Error('No proof file for this refund.'); return r.blob(); }).then(function (b) { window.open(URL.createObjectURL(b), '_blank'); }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
+    function openProof(btn, x) {
+      runAction(btn, {
+        busyText: 'Opening…',
+        task: function () {
+          return api('/api/admin/refund-proof/' + x.id).then(function (r) {
+            if (!r.ok) throw new Error('No proof file for this refund.');
+            return r.blob();
+          }).then(function (b) { window.open(URL.createObjectURL(b), '_blank'); });
+        },
+        errorTitle: 'Could Not Open Proof',
+        msgEl: msg
+      });
     }
-    function act(x, action) {
-      var note = '';
-      if (action === 'approve') { if (!confirm('Verify this refund for order #' + x.id + '? Stripe will refund $' + (x.amount / 100).toFixed(2) + ' to the customer.')) return; }
-      else { note = prompt('Reason to show the customer (optional):'); if (note === null) return; }
-      json('/api/admin/refund', { id: x.id, action: action, note: note || '' }).then(function () {
-        msg.textContent = action === 'approve' ? 'Verified. The customer has been emailed.' : 'Revoked. The customer has been emailed.'; msg.className = 'msg ok';
-        return load();
-      }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
+    function act(btn, lockBtns, x, action) {
+      var confirmCfg = action === 'approve'
+        ? { title: 'Verify & Refund', text: 'Verify this refund for order #' + x.id + '? Stripe will refund $' + (x.amount / 100).toFixed(2) + ' to the customer.', yesText: 'Yes, verify & refund' }
+        : { title: 'Revoke Refund Request', text: 'Decline the refund request for order #' + x.id + ' and email the customer?', promptLabel: 'Reason to show the customer (optional)', promptPlaceholder: 'Optional reason', yesText: 'Yes, revoke' };
+      runAction(btn, {
+        confirm: confirmCfg,
+        busyText: action === 'approve' ? 'Refunding…' : 'Rejecting…'.replace('Rejecting', 'Revoking'),
+        lockBtns: lockBtns,
+        task: function (choice) {
+          return json('/api/admin/refund', { id: x.id, action: action, note: choice.value || '' }).then(load);
+        },
+        success: {
+          title: action === 'approve' ? 'Refund Verified' : 'Refund Revoked',
+          text: action === 'approve' ? 'Verified. The customer has been emailed.' : 'Revoked. The customer has been emailed.'
+        },
+        errorTitle: action === 'approve' ? 'Refund Failed' : 'Revoke Failed',
+        msgEl: msg
+      });
     }
     function draw() {
       var f = filt.value, rows = list.filter(function (x) { return f === 'all' || x.status === f; });
@@ -425,17 +761,23 @@
       holder.appendChild(table(['Requested', 'Order', 'Customer', 'Amount', 'Paid on', 'Reason', 'Zip goes to', 'Proof', 'Status', 'Actions'], rows.map(function (x) {
         var st = LABEL[x.status] || LABEL.none, acts = h('div', { class: 'row' });
         if (x.status === 'requested') {
-          acts.appendChild(h('button', { class: 'btn s', text: 'Verify', onclick: function () { act(x, 'approve'); } }));
-          acts.appendChild(h('button', { class: 'btn g s', text: 'Revoke', onclick: function () { act(x, 'reject'); } }));
+          var vBtn = h('button', { class: 'btn s', type: 'button', text: 'Verify' });
+          var rBtn = h('button', { class: 'btn g s', type: 'button', text: 'Revoke' });
+          vBtn.addEventListener('click', function () { act(vBtn, [vBtn, rBtn], x, 'approve'); });
+          rBtn.addEventListener('click', function () { act(rBtn, [vBtn, rBtn], x, 'reject'); });
+          acts.appendChild(vBtn);
+          acts.appendChild(rBtn);
         }
+        var proofBtn = x.proof ? h('button', { class: 'btn g s', type: 'button', text: 'Open PDF' }) : null;
+        if (proofBtn) proofBtn.addEventListener('click', function () { openProof(proofBtn, x); });
         return td(when(x.requested_at), h('div', {}, '#' + x.id, h('div', { class: 'note', text: x.product })), h('div', {}, x.name || '', x.name ? h('br') : '', x.email),
           '$' + (x.amount / 100).toFixed(2), x.payment_date || '', h('div', { text: x.reason || '—' }),
           x.delivery_email || 'Order email',
-          x.proof ? h('button', { class: 'btn g s', text: 'Open PDF', onclick: function () { openProof(x); } }) : h('span', { class: 'note', text: 'None' }),
+          proofBtn || h('span', { class: 'note', text: 'None' }),
           h('div', {}, h('span', { class: 'st ' + st[1], text: st[0] }), x.decision_note ? h('div', { class: 'note', text: x.decision_note }) : ''), acts);
       })));
     }
-    function load() { return json('/api/admin/refunds').then(function (d) { list = d; draw(); }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; }); }
+    function load() { return json('/api/admin/refunds').then(function (d) { list = d; draw(); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { msg.textContent = e.message; msg.className = 'msg bad'; } }); }
     filt.addEventListener('change', draw); load();
   }
 
@@ -473,7 +815,7 @@
       d.sessions.forEach(function (s) { sel.appendChild(h('option', { value: s.id, text: s.title + ' · ' + when(s.start) })); });
       sel.appendChild(h('option', { value: 'none', text: 'Waiting for next session' }));
       draw();
-    }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
+    }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { msg.textContent = e.message; msg.className = 'msg bad'; } });
   }
 
   function csvCell(v) { v = String(v == null ? '' : v); if (/^[=+\-@\t\r]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; }
@@ -503,7 +845,7 @@
   function membersCard(compact) {
     var box = h('div', { class: 'card', style: 'margin-top:14px' }), body = h('div', { class: 'note', text: 'Loading the list…' });
     box.appendChild(compact ? h('div', { class: 'k', text: 'Live session registrations' }) : h('h2', { text: 'Registered members', style: 'margin:0 0 4px' })); box.appendChild(body);
-    loadMembers().then(function (d) { draw(d); }).catch(function (e) { body.textContent = e.auth ? 'Please sign in again.' : 'Could not load the list: ' + e.message; });
+    loadMembers().then(function (d) { draw(d); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else body.textContent = 'Could not load the list: ' + e.message; });
     function draw(d) {
       body.textContent = ''; body.className = '';
       var nx = nextOf(d), sel = nx ? 's:' + nx.id : 'all', q = '';
@@ -578,48 +920,137 @@
     var join = h('input', { placeholder: 'https://… (private: only emailed to people who registered)', value: x ? x.joinUrl || '' : '' });
     var open = h('input', { type: 'checkbox' }); open.checked = x ? x.open !== false : true; var msg = h('p', { class: 'msg', role: 'alert' });
     m.appendChild(h('h2', { text: x ? 'Edit session' : 'Schedule a session' }));
+    var saveSessBtn = h('button', { class: 'btn', type: 'button', text: x ? 'Save changes' : 'Schedule session' });
+    saveSessBtn.addEventListener('click', function () {
+      if (!date.value || !time.value) {
+        msg.textContent = 'Choose a date and a start time.'; msg.className = 'msg bad';
+        noticePopup('error', 'Missing Date or Time', 'Choose a date and a start time.');
+        return;
+      }
+      runAction(saveSessBtn, {
+        confirm: { title: x ? 'Save Session Changes' : 'Schedule Session', text: x ? 'Save changes to this live session?' : 'Schedule this live session?', yesText: x ? 'Yes, save' : 'Yes, schedule' },
+        busyText: 'Saving…',
+        task: function () {
+          return json('/api/admin/sessions', { id: x ? x.id : null, title: title.value, start: new Date(date.value + 'T' + time.value).toISOString(), tz: tzName, durationMin: dur.value, capacity: cap.value, description: desc.value, joinUrl: join.value, open: open.checked });
+        },
+        success: { title: x ? 'Session Saved' : 'Session Scheduled', text: x ? 'Live session changes saved.' : 'Live session scheduled.' },
+        errorTitle: 'Save Failed',
+        msgEl: msg
+      }).then(function (res) { if (res) { sEdit = null; view2(); } });
+    });
     m.appendChild(h('div', { class: 'form' },
       h('div', { class: 'grid2' }, h('div', {}, h('label', { text: 'Title' }), title), h('div', {}, h('label', { text: 'Date' }), date), h('div', {}, h('label', { text: 'Start time' }), time), h('div', {}, h('label', { text: 'Length (minutes)' }), dur), h('div', {}, h('label', { text: 'Spots (optional)' }), cap)),
       h('p', { class: 'note', text: 'Times use this computer\'s time zone (' + tzName + '). The website shows each visitor their own local time.' }),
       h('label', { text: 'Description' }), desc, h('label', { text: 'Join link' }), join,
       h('label', { class: 'chk', style: 'margin-top:12px' }, open, 'Registration is open'),
-      h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'btn', text: x ? 'Save changes' : 'Schedule session', onclick: function () {
-        if (!date.value || !time.value) { msg.textContent = 'Choose a date and a start time.'; return; }
-        json('/api/admin/sessions', { id: x ? x.id : null, title: title.value, start: new Date(date.value + 'T' + time.value).toISOString(), tz: tzName, durationMin: dur.value, capacity: cap.value, description: desc.value, joinUrl: join.value, open: open.checked })
-          .then(function () { sEdit = null; view2(); }).catch(function (e) { msg.textContent = e.message; }); } }),
-        x ? h('button', { class: 'btn g', text: 'Cancel editing', onclick: function () { sEdit = null; view2(); } }) : null), msg));
+      h('div', { class: 'row', style: 'margin-top:14px' }, saveSessBtn,
+        x ? h('button', { class: 'btn g', type: 'button', text: 'Cancel editing', onclick: function () { sEdit = null; view2(); } }) : null), msg));
     var regsBox = h('div'), holder = h('div'); m.appendChild(h('h2', { text: 'Your sessions' })); m.appendChild(holder); m.appendChild(regsBox);
     function showRegs(s) {
       regsBox.textContent = ''; regsBox.appendChild(h('h2', { text: 'Registered for: ' + s.title + ' (' + s.registrants.length + ')' }));
-      if (s.registrants.length) regsBox.appendChild(h('p', {}, h('button', { class: 'btn g s', text: 'Copy all emails', onclick: function (e) { var t = s.registrants.map(function (r) { return r.email; }).join(', '); if (navigator.clipboard) navigator.clipboard.writeText(t); e.target.textContent = 'Copied'; } })));
+      if (s.registrants.length) regsBox.appendChild(h('p', {}, h('button', { class: 'btn g s', type: 'button', text: 'Copy all emails', onclick: function (e) { var t = s.registrants.map(function (r) { return r.email; }).join(', '); if (navigator.clipboard) navigator.clipboard.writeText(t); e.target.textContent = 'Copied'; } })));
       regsBox.appendChild(table(['Registered', 'Name', 'Email', 'Why they want to join'], s.registrants.map(function (r) { return td(when(r.created_at), r.name, r.email, r.message); })));
     }
     json('/api/admin/sessions').then(function (d) {
       if (d.interest) holder.appendChild(h('p', { class: 'note', text: d.interest + ' people left their details when no session was scheduled. See them in Messages.' }));
       holder.appendChild(table(['When', 'Session', 'Status', 'Registered', ''], d.items.map(function (s) {
         var label = { upcoming: 'Upcoming', live: 'Live now', ended: 'Ended', cancelled: 'Cancelled' }[s.state], cls = s.state === 'upcoming' || s.state === 'live' ? 'paid' : 'expired';
+        var remBtn = (s.state === 'upcoming' || s.state === 'live') ? h('button', { class: 'btn s', type: 'button', text: 'Email reminder' }) : null;
+        var canBtn = s.state !== 'ended' ? h('button', { class: 'btn g s', type: 'button', text: s.cancelled ? 'Restore' : 'Cancel' }) : null;
+        var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+        var lockList = [remBtn, canBtn, delBtn];
+        if (remBtn) remBtn.addEventListener('click', function () {
+          if (!s.registrants.length) { noticePopup('error', 'No Registrants', 'Nobody has registered yet.'); return; }
+          runAction(remBtn, {
+            confirm: { title: 'Send Reminder Emails', text: 'Email the reminder' + (s.joinUrl ? ' with the join link' : ' (no join link set yet)') + ' to ' + s.registrants.length + ' people?', yesText: 'Yes, send' },
+            busyText: 'Sending…',
+            lockBtns: lockList,
+            task: function () { return json('/api/admin/sessions', { action: 'remind', id: s.id }); },
+            success: function (r) { return { title: 'Reminders Sent', text: 'Sent to ' + r.sent + ' people.' }; },
+            errorTitle: 'Reminder Failed'
+          });
+        });
+        if (canBtn) canBtn.addEventListener('click', function () {
+          var canCancelEmail = !s.cancelled && s.registrants.length;
+          runAction(canBtn, {
+            confirm: {
+              title: s.cancelled ? 'Restore Session' : 'Cancel Session',
+              text: s.cancelled ? 'Restore "' + s.title + '" so visitors can register again?' : 'Cancel "' + s.title + '"?',
+              checkboxLabel: canCancelEmail ? ('Also email the ' + s.registrants.length + ' registered people that it is cancelled') : '',
+              danger: !s.cancelled,
+              yesText: s.cancelled ? 'Yes, restore' : 'Yes, cancel session'
+            },
+            busyText: s.cancelled ? 'Restoring…' : 'Cancelling…',
+            lockBtns: lockList,
+            task: function (choice) { return json('/api/admin/sessions', { action: 'cancel', id: s.id, notify: !!choice.checked }); },
+            success: { title: s.cancelled ? 'Session Restored' : 'Session Cancelled', text: s.cancelled ? 'The session has been restored.' : 'The session has been cancelled.' },
+            errorTitle: 'Update Failed'
+          }).then(function (res) { if (res) view2(); });
+        });
+        delBtn.addEventListener('click', function () {
+          runAction(delBtn, {
+            confirm: { title: 'Delete Session', text: 'Delete "' + s.title + '" permanently?', danger: true, yesText: 'Yes, delete' },
+            busyText: 'Deleting…',
+            lockBtns: lockList,
+            task: function () { return json('/api/admin/sessions', { action: 'delete', id: s.id }); },
+            success: { title: 'Session Deleted', text: 'The session has been deleted.' },
+            errorTitle: 'Delete Failed'
+          }).then(function (res) { if (res) view2(); });
+        });
         return td(s.when, h('div', {}, h('strong', { text: s.title }), s.description ? h('div', { class: 'note', text: s.description }) : null), h('span', { class: 'st ' + cls, text: label }),
           s.registrants.length + (s.capacity ? ' of ' + s.capacity : ''),
-          h('div', { class: 'row' }, h('button', { class: 'btn g s', text: 'Registrants', onclick: function () { showRegs(s); } }), h('button', { class: 'btn g s', text: 'Edit', onclick: function () { sEdit = s; view2(); window.scrollTo(0, 0); } }),
-            s.state === 'upcoming' || s.state === 'live' ? h('button', { class: 'btn s', text: 'Email reminder', onclick: function () { if (!s.registrants.length) { alert('Nobody has registered yet.'); return; } if (confirm('Email the reminder' + (s.joinUrl ? ' with the join link' : ' (no join link set yet)') + ' to ' + s.registrants.length + ' people?')) json('/api/admin/sessions', { action: 'remind', id: s.id }).then(function (r) { alert('Sent to ' + r.sent + ' people.'); }); } }) : null,
-            s.state !== 'ended' ? h('button', { class: 'btn g s', text: s.cancelled ? 'Restore' : 'Cancel', onclick: function () { var n = !s.cancelled && s.registrants.length && confirm('Also email the ' + s.registrants.length + ' registered people that it is cancelled?'); json('/api/admin/sessions', { action: 'cancel', id: s.id, notify: !!n }).then(view2); } }) : null,
-            h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete this session?')) json('/api/admin/sessions', { action: 'delete', id: s.id }).then(view2); } })));
+          h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Registrants', onclick: function () { showRegs(s); } }), h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { sEdit = s; view2(); window.scrollTo(0, 0); } }),
+            remBtn, canBtn, delBtn));
       })));
-    });
+    }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
   }
 
   function codes(m) {
     m.appendChild(h('h1', { text: 'Discount codes' })); m.appendChild(h('p', { class: 'sub', text: 'Customers enter a code in the cart. A percent is taken off every item.' }));
     var msg = h('p', { class: 'msg', role: 'status' }), c = h('input', { placeholder: 'LAUNCH10', maxlength: 30 }), p = h('input', { type: 'number', min: 1, max: 90, placeholder: '10' }), u = h('input', { type: 'number', min: 1, placeholder: 'No limit' }), e = h('input', { type: 'date' });
+    var createCodeBtn = h('button', { class: 'btn', type: 'button', text: 'Create code' });
+    createCodeBtn.addEventListener('click', function () {
+      runAction(createCodeBtn, {
+        confirm: { title: 'Create Discount Code', text: 'Create discount code "' + (c.value.trim().toUpperCase() || '(unnamed)') + '"?', yesText: 'Yes, create' },
+        busyText: 'Creating…',
+        task: function () { return json('/api/admin/codes', { code: c.value, percent: p.value, maxUses: u.value, expires: e.value }); },
+        success: { title: 'Code Created', text: 'Discount code saved.' },
+        errorTitle: 'Create Failed',
+        msgEl: msg
+      }).then(function (res) { if (res) { tab = 'codes'; view2(); } });
+    });
     m.appendChild(h('div', { class: 'form' }, h('div', { class: 'grid2' }, h('div', {}, h('label', { text: 'Code' }), c), h('div', {}, h('label', { text: 'Percent off (1–90)' }), p), h('div', {}, h('label', { text: 'Max uses' }), u), h('div', {}, h('label', { text: 'Expires (optional)' }), e)),
-      h('p', {}, h('button', { class: 'btn', text: 'Create code', onclick: function () { json('/api/admin/codes', { code: c.value, percent: p.value, maxUses: u.value, expires: e.value }).then(function () { tab = 'codes'; view2(); }).catch(function (x) { msg.textContent = x.message; msg.className = 'msg bad'; }); } })), msg));
+      h('p', {}, createCodeBtn), msg));
     var holder = h('div', { style: 'margin-top:18px' }); m.appendChild(holder);
     function view2() { var mm = document.getElementById('view'); mm.textContent = ''; codes(mm); }
     json('/api/admin/codes').then(function (a) { holder.appendChild(table(['Code', 'Percent', 'Used', 'Limit', 'Expires', 'Status', ''], a.map(function (x) {
+      var togBtn = h('button', { class: 'btn g s', type: 'button', text: x.active ? 'Turn off' : 'Turn on' });
+      var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+      togBtn.addEventListener('click', function () {
+        runAction(togBtn, {
+          confirm: { title: (x.active ? 'Turn Off' : 'Turn On') + ' Code', text: (x.active ? 'Turn off' : 'Turn on') + ' discount code ' + x.code + '?', yesText: 'Yes' },
+          busyText: 'Updating…',
+          lockBtns: [togBtn, delBtn],
+          task: function () { return json('/api/admin/codes', { action: 'toggle', code: x.code }); },
+          success: { title: 'Code Updated', text: 'Discount code ' + x.code + ' is now ' + (x.active ? 'off.' : 'active.') },
+          errorTitle: 'Update Failed',
+          msgEl: msg
+        }).then(function (res) { if (res) view2(); });
+      });
+      delBtn.addEventListener('click', function () {
+        runAction(delBtn, {
+          confirm: { title: 'Delete Code', text: 'Delete code ' + x.code + '?', danger: true, yesText: 'Yes, delete' },
+          busyText: 'Deleting…',
+          lockBtns: [togBtn, delBtn],
+          task: function () { return json('/api/admin/codes', { action: 'delete', code: x.code }); },
+          success: { title: 'Code Deleted', text: 'Discount code ' + x.code + ' deleted.' },
+          errorTitle: 'Delete Failed',
+          msgEl: msg
+        }).then(function (res) { if (res) view2(); });
+      });
       return td(x.code, x.percent + '%', String(x.used || 0), x.max_uses ? String(x.max_uses) : '—', x.expires_at ? when(x.expires_at) : '—', h('span', { class: 'st ' + (x.active ? 'paid' : 'expired'), text: x.active ? 'Active' : 'Off' }),
-        h('div', { class: 'row' }, h('button', { class: 'btn g s', text: x.active ? 'Turn off' : 'Turn on', onclick: function () { json('/api/admin/codes', { action: 'toggle', code: x.code }).then(view2); } }),
-          h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete code ' + x.code + '?')) json('/api/admin/codes', { action: 'delete', code: x.code }).then(view2); } })));
-    }))); });
+        h('div', { class: 'row' }, togBtn, delBtn));
+    }))); }).catch(function (err) { if (err && err.auth) handleAuthExpired(); else { msg.textContent = err.message; msg.className = 'msg bad'; } });
   }
 
   function blog(m) {
@@ -630,20 +1061,40 @@
       var ex = h('input', { value: p.excerpt, maxlength: 220, placeholder: 'Short summary (optional)' }), body = h('textarea', { rows: 16 }); body.value = p.body;
       var pub = h('input', { type: 'checkbox' }); pub.checked = p.published !== false; var msg = h('p', { class: 'msg', role: 'alert' });
       m.appendChild(h('h1', { text: p.id ? 'Edit article' : 'New article' }));
+      var saveBlogBtn = h('button', { class: 'btn', type: 'button', text: 'Save article' });
+      saveBlogBtn.addEventListener('click', function () {
+        runAction(saveBlogBtn, {
+          confirm: { title: p.id ? 'Save Article' : 'Publish Article', text: p.id ? 'Save changes to this article?' : 'Save this new article?', yesText: 'Yes, save' },
+          busyText: 'Saving…',
+          task: function () { return json('/api/admin/posts', { id: p.id, title: t.value, category: cat.value, excerpt: ex.value, body: body.value, published: pub.checked }); },
+          success: { title: 'Article Saved', text: 'Blog article saved.' },
+          errorTitle: 'Save Failed',
+          msgEl: msg
+        }).then(function (res) { if (res) { editing = null; view2(); } });
+      });
       m.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Category' }), cat, h('label', { text: 'Summary' }), ex, h('label', { text: 'Text' }), body,
         h('p', { class: 'note', text: 'Leave a blank line between paragraphs. Start a line with ## to make a heading. Do not include performance claims or advice.' }),
         h('label', { class: 'chk' }, pub, 'Published (visible on the website)'),
-        h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'btn', text: 'Save article', onclick: function () {
-          json('/api/admin/posts', { id: p.id, title: t.value, category: cat.value, excerpt: ex.value, body: body.value, published: pub.checked }).then(function () { editing = null; view2(); }).catch(function (x) { msg.textContent = x.message; }); } }),
-          h('button', { class: 'btn g', text: 'Cancel', onclick: function () { editing = null; view2(); } })), msg));
+        h('div', { class: 'row', style: 'margin-top:14px' }, saveBlogBtn,
+          h('button', { class: 'btn g', type: 'button', text: 'Cancel', onclick: function () { editing = null; view2(); } })), msg));
       return;
     }
-    m.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', { text: 'Blog' }), h('p', { class: 'sub', text: 'Articles shown on the website blog.' })), h('button', { class: 'btn', text: 'New article', onclick: function () { editing = false; view2(); } })));
+    m.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', { text: 'Blog' }), h('p', { class: 'sub', text: 'Articles shown on the website blog.' })), h('button', { class: 'btn', type: 'button', text: 'New article', onclick: function () { editing = false; view2(); } })));
     var holder = h('div'); m.appendChild(holder);
     json('/api/admin/posts').then(function (a) { holder.appendChild(table(['Title', 'Category', 'Date', 'Status', ''], a.map(function (x) {
+      var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+      delBtn.addEventListener('click', function () {
+        runAction(delBtn, {
+          confirm: { title: 'Delete Article', text: 'Delete "' + x.title + '"?', danger: true, yesText: 'Yes, delete' },
+          busyText: 'Deleting…',
+          task: function () { return json('/api/admin/posts', { action: 'delete', id: x.id }); },
+          success: { title: 'Article Deleted', text: 'The article has been deleted.' },
+          errorTitle: 'Delete Failed'
+        }).then(function (res) { if (res) view2(); });
+      });
       return td(h('a', { href: '/blog/' + x.slug, target: '_blank', text: x.title }), x.category, when(x.date), h('span', { class: 'st ' + (x.published ? 'paid' : 'expired'), text: x.published ? 'Published' : 'Draft' }),
-        h('div', { class: 'row' }, h('button', { class: 'btn g s', text: 'Edit', onclick: function () { editing = x; view2(); } }), h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete this article?')) json('/api/admin/posts', { action: 'delete', id: x.id }).then(view2); } })));
-    }))); });
+        h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { editing = x; view2(); } }), delBtn));
+    }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
   }
 
   var sinfo = { ttsAvailable: false, maxVideoMb: 1000 };
@@ -652,7 +1103,10 @@
     return new Promise(function (res, rej) {
       var x = new XMLHttpRequest(); x.open('PUT', '/api/admin/upload?kind=' + kind + '&name=' + encodeURIComponent(file.name)); x.setRequestHeader('Authorization', 'Bearer ' + tok);
       x.upload.onprogress = function (e) { if (e.lengthComputable) onp(Math.round(e.loaded * 100 / e.total)); };
-      x.onload = function () { var d = {}; try { d = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? res(d) : rej(new Error(d.error || 'Upload failed.')); };
+      x.onload = function () {
+        if (x.status === 401) { var ae = new Error('Login expired. Please sign in again.'); ae.auth = true; rej(ae); return; }
+        var d = {}; try { d = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? res(d) : rej(new Error(d.error || 'Upload failed.'));
+      };
       x.onerror = function () { rej(new Error('Upload failed. Is the server still running?')); }; x.send(file);
     });
   }
@@ -660,13 +1114,23 @@
     var view2 = function () { var mm = document.getElementById('view'); mm.textContent = ''; strategies(mm); };
     if (editing !== null) return strategyEditor(m, editing, view2);
     m.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', { text: 'Strategies' }), h('p', { class: 'sub', text: 'Publish video lessons with English captions, PDFs and audio. They appear in the Strategies section of the website.' })),
-      h('button', { class: 'btn', text: 'New strategy', onclick: function () { editing = false; view2(); } })));
+      h('button', { class: 'btn', type: 'button', text: 'New strategy', onclick: function () { editing = false; view2(); } })));
     var holder = h('div'); m.appendChild(holder);
     json('/api/admin/strategies').then(function (d) { sinfo = d; holder.appendChild(table(['Title', 'Category', 'Files', 'Status', ''], d.items.map(function (x) {
       var f = x.files, chips = ['video', 'captions', 'audio', 'pdf'].filter(function (k) { return f[k]; }).map(function (k) { return k === 'captions' ? 'English captions' : k.toUpperCase() === 'PDF' ? 'PDF' : k[0].toUpperCase() + k.slice(1); }).join(', ');
+      var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+      delBtn.addEventListener('click', function () {
+        runAction(delBtn, {
+          confirm: { title: 'Delete Strategy', text: 'Delete "' + x.title + '" and its files?', danger: true, yesText: 'Yes, delete' },
+          busyText: 'Deleting…',
+          task: function () { return json('/api/admin/strategies', { action: 'delete', id: x.id }); },
+          success: { title: 'Strategy Deleted', text: 'The strategy has been deleted.' },
+          errorTitle: 'Delete Failed'
+        }).then(function (res) { if (res) view2(); });
+      });
       return td(x.published ? h('a', { href: '/strategies/' + x.slug, target: '_blank', text: x.title }) : x.title, x.category, chips || 'Text only', h('span', { class: 'st ' + (x.published ? 'paid' : 'expired'), text: x.published ? 'Published' : 'Draft' }),
-        h('div', { class: 'row' }, h('button', { class: 'btn g s', text: 'Edit', onclick: function () { editing = x; view2(); } }), h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete this strategy and its files?')) json('/api/admin/strategies', { action: 'delete', id: x.id }).then(view2); } })));
-    }))); });
+        h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { editing = x; view2(); } }), delBtn));
+    }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
   }
   function strategyEditor(m, s0, back) {
     var s = s0 ? JSON.parse(JSON.stringify(s0)) : { title: '', category: 'Strategy', summary: '', body: '', published: true, aiAudio: false, files: { pdf: null, video: null, audio: null, captions: null, image: null } };
@@ -676,18 +1140,62 @@
     var audioNote = h('p', { class: 'note' });
     function fileRow(kind, label, accept, help, extra) {
       var info = h('span', { class: 'note' }), bar = h('div', { class: 'note' }), fi = h('input', { type: 'file', accept: accept });
-      var rm = h('button', { class: 'btn d s', type: 'button', text: 'Remove', onclick: function () { s.files[kind] = null; show(); } });
+      var rm = h('button', { class: 'btn d s', type: 'button', text: 'Remove' });
+      rm.addEventListener('click', function () {
+        runAction(rm, {
+          confirm: { title: 'Remove File', text: 'Remove "' + (s.files[kind] ? s.files[kind].name : 'this file') + '" from this strategy?', danger: true, yesText: 'Yes, remove' },
+          task: function () { s.files[kind] = null; show(); },
+          success: { title: 'File Removed', text: 'Click Save strategy to apply this change.' }
+        });
+      });
       function show() { var f = s.files[kind]; info.textContent = f ? f.name + ' (' + mb(f.size) + ')' : 'No file yet'; rm.style.display = f ? '' : 'none'; }
-      fi.addEventListener('change', function () { var f = fi.files[0]; if (!f) return; bar.style.color = ''; upload(kind, f, function (p) { bar.textContent = 'Uploading… ' + p + '%'; }).then(function (r) { s.files[kind] = r; bar.textContent = 'Uploaded.'; if (kind === 'audio') ai.checked = ai.checked; show(); }).catch(function (e) { bar.textContent = e.message; bar.style.color = 'var(--bad)'; }); });
+      fi.addEventListener('change', function () {
+        var f = fi.files[0]; if (!f) return;
+        bar.style.color = ''; fi.disabled = true; rm.disabled = true;
+        upload(kind, f, function (p) { bar.textContent = 'Uploading… ' + p + '%'; }).then(function (r) {
+          fi.disabled = false; rm.disabled = false;
+          s.files[kind] = r; bar.textContent = 'Uploaded.'; show();
+          noticePopup('success', 'Upload Complete', '"' + f.name + '" uploaded.');
+        }).catch(function (e) {
+          fi.disabled = false; rm.disabled = false;
+          if (e && e.auth) { handleAuthExpired(); return; }
+          bar.textContent = e.message; bar.style.color = 'var(--bad)';
+          noticePopup('error', 'Upload Failed', e.message);
+        });
+      });
       show(); var row = h('div', { class: 'filerow' }, h('label', { style: 'margin-top:0', text: label }), fi, h('div', { class: 'row', style: 'margin-top:6px' }, info, rm), bar, h('p', { class: 'note', text: help }), extra || null);
       row.refresh = show; return row;
     }
-    var gen = h('button', { class: 'btn g s', type: 'button', text: 'Generate AI audio from the text above', onclick: function () {
+    var gen = h('button', { class: 'btn g s', type: 'button', text: 'Generate AI audio from the text above' });
+    gen.addEventListener('click', function () {
       audioNote.textContent = 'Generating voice… this can take a minute.'; audioNote.style.color = '';
-      json('/api/admin/strategies', { action: 'tts', text: body.value }).then(function (r) { s.files.audio = r; ai.checked = true; audioRow.refresh(); audioNote.textContent = 'AI audio created.'; }).catch(function (e) { audioNote.textContent = e.message; audioNote.style.color = 'var(--bad)'; }); } });
+      runAction(gen, {
+        confirm: { title: 'Generate AI Audio', text: 'Generate AI voice narration from the text above?', yesText: 'Yes, generate' },
+        busyText: 'Generating…',
+        task: function () {
+          return json('/api/admin/strategies', { action: 'tts', text: body.value }).then(function (r) {
+            s.files.audio = r; ai.checked = true; audioRow.refresh(); audioNote.textContent = 'AI audio created.'; return r;
+          });
+        },
+        success: { title: 'AI Audio Created', text: 'AI audio narration has been generated and attached.' },
+        errorTitle: 'Audio Generation Failed'
+      }).catch(function () {});
+    });
     var audioExtra = h('div', { style: 'margin-top:8px' }, h('label', { class: 'chk', style: 'margin:0 0 8px' }, ai, 'This audio is an AI voice (the website will say so)'), sinfo.ttsAvailable ? gen : h('p', { class: 'note', text: 'To generate a voice here, add OPENAI_API_KEY to the .env file and restart. Or upload an audio file made with any AI voice tool.' }), audioNote);
     var audioRow = fileRow('audio', 'AI audio narration (MP3, M4A, WAV or OGG)', '.mp3,.m4a,.wav,.ogg,audio/*', 'Optional. If you skip it, visitors can still press Listen to hear the text read by their browser.', audioExtra);
     m.appendChild(h('h1', { text: s.id ? 'Edit strategy' : 'New strategy' }));
+    var saveStratBtn = h('button', { class: 'btn', type: 'button', text: 'Save strategy' });
+    saveStratBtn.addEventListener('click', function () {
+      var f = {}; ['pdf', 'video', 'audio', 'captions', 'image'].forEach(function (k) { f[k] = s.files[k] ? s.files[k].id : ''; });
+      runAction(saveStratBtn, {
+        confirm: { title: s.id ? 'Save Strategy' : 'Create Strategy', text: s.id ? 'Save changes to this strategy?' : 'Save this new strategy?', yesText: 'Yes, save' },
+        busyText: 'Saving…',
+        task: function () { return json('/api/admin/strategies', { id: s.id, title: t.value, category: cat.value, summary: sum.value, body: body.value, published: pub.checked, aiAudio: ai.checked && !!f.audio, files: f }); },
+        success: { title: 'Strategy Saved', text: 'Your strategy has been saved.' },
+        errorTitle: 'Save Failed',
+        msgEl: msg
+      }).then(function (res) { if (res) { editing = null; back(); } });
+    });
     m.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Category' }), cat, h('label', { text: 'Summary' }), sum,
       h('label', { text: 'Text / transcript' }), body, h('p', { class: 'note', text: 'Shown under the video as the transcript. Blank line between paragraphs; start a line with ## for a heading. Educational wording only, no profit promises or advice.' }),
       h('h2', { text: 'Files' }),
@@ -697,10 +1205,8 @@
       fileRow('pdf', 'PDF document', '.pdf,application/pdf', 'Visitors can open or download it.'),
       fileRow('image', 'Cover image (optional, JPG, PNG or WebP)', '.jpg,.jpeg,.png,.webp', 'If you skip it, a default image is used.'),
       h('label', { class: 'chk', style: 'margin-top:16px' }, pub, 'Published (visible on the website)'),
-      h('div', { class: 'row', style: 'margin-top:14px' }, h('button', { class: 'btn', text: 'Save strategy', onclick: function () {
-        var f = {}; ['pdf', 'video', 'audio', 'captions', 'image'].forEach(function (k) { f[k] = s.files[k] ? s.files[k].id : ''; });
-        json('/api/admin/strategies', { id: s.id, title: t.value, category: cat.value, summary: sum.value, body: body.value, published: pub.checked, aiAudio: ai.checked && !!f.audio, files: f }).then(function () { editing = null; back(); }).catch(function (x) { msg.textContent = x.message; }); } }),
-        h('button', { class: 'btn g', text: 'Cancel', onclick: function () { editing = null; back(); } })), msg));
+      h('div', { class: 'row', style: 'margin-top:14px' }, saveStratBtn,
+        h('button', { class: 'btn g', type: 'button', text: 'Cancel', onclick: function () { editing = null; back(); } })), msg));
   }
 
   function assistant(m) {
@@ -714,44 +1220,115 @@
       var t = h('input', { maxlength: 120, placeholder: 'e.g. How to apply the risk worksheet' }), txt = h('textarea', { rows: 5, maxlength: 4000, placeholder: 'What the assistant should know. Plain facts, no profit promises.' });
       var prod = h('select', {}, [h('option', { value: '', text: 'Whole website (any page)' })].concat(d.products.map(function (p) { return h('option', { value: p.id, text: p.name }); })));
       var bo = h('input', { type: 'checkbox' }), msg = h('p', { class: 'msg', role: 'alert' }), editId = null, title = h('h2', { text: 'Add a note' });
+      var saveNoteBtn = h('button', { class: 'btn', type: 'button', text: 'Save note' });
+      saveNoteBtn.addEventListener('click', function () {
+        runAction(saveNoteBtn, {
+          confirm: { title: editId ? 'Update Note' : 'Save Note', text: editId ? 'Save changes to this note?' : 'Save this note to the assistant knowledge base?', yesText: 'Yes, save' },
+          busyText: 'Saving…',
+          task: function () { return json('/api/admin/assistant', { id: editId, title: t.value, text: txt.value, productId: prod.value, buyersOnly: bo.checked }); },
+          success: { title: 'Note Saved', text: 'Assistant note saved.' },
+          errorTitle: 'Save Failed',
+          msgEl: msg
+        }).then(function (res) { if (res) view2(); });
+      });
       holder.appendChild(title);
       holder.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Note' }), txt, h('label', { text: 'About' }), prod,
         h('label', { class: 'chk', style: 'margin-top:10px' }, bo, 'Only tell buyers of this guide (needs a guide selected)'),
-        h('div', { class: 'row', style: 'margin-top:12px' }, h('button', { class: 'btn', text: 'Save note', onclick: function () {
-          json('/api/admin/assistant', { id: editId, title: t.value, text: txt.value, productId: prod.value, buyersOnly: bo.checked }).then(view2).catch(function (e) { msg.textContent = e.message; }); } })), msg));
+        h('div', { class: 'row', style: 'margin-top:12px' }, saveNoteBtn), msg));
       holder.appendChild(h('h2', { text: 'Notes the assistant knows' }));
       holder.appendChild(table(['Title', 'About', 'Who sees it', ''], d.kb.map(function (k) {
         var pn = (d.products.filter(function (p) { return p.id === k.productId; })[0] || {}).name;
+        var delNoteBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+        delNoteBtn.addEventListener('click', function () {
+          runAction(delNoteBtn, {
+            confirm: { title: 'Delete Note', text: 'Delete "' + k.title + '"?', danger: true, yesText: 'Yes, delete' },
+            busyText: 'Deleting…',
+            task: function () { return json('/api/admin/assistant', { action: 'delete', id: k.id }); },
+            success: { title: 'Note Deleted', text: 'The note has been deleted.' },
+            errorTitle: 'Delete Failed'
+          }).then(function (res) { if (res) view2(); });
+        });
         return td(h('div', {}, h('strong', { text: k.title }), h('div', { class: 'note', text: k.text.slice(0, 120) })), pn || 'Whole website', k.buyersOnly ? 'Buyers only' : 'Everyone',
-          h('div', { class: 'row' }, h('button', { class: 'btn g s', text: 'Edit', onclick: function () { editId = k.id; t.value = k.title; txt.value = k.text; prod.value = k.productId || ''; bo.checked = !!k.buyersOnly; title.textContent = 'Edit note'; window.scrollTo(0, 0); } }),
-            h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete this note?')) json('/api/admin/assistant', { action: 'delete', id: k.id }).then(view2); } })));
+          h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { editId = k.id; t.value = k.title; txt.value = k.text; prod.value = k.productId || ''; bo.checked = !!k.buyersOnly; title.textContent = 'Edit note'; window.scrollTo(0, 0); } }),
+            delNoteBtn));
       })));
       // ---- documents: teach the assistant from files and pasted text ----
       var dT = h('input', { maxlength: 120, placeholder: 'Name for this material (optional)' }), dF = h('input', { type: 'file', accept: '.pdf,.txt,.md,.csv,.json' });
       var dP = h('select', {}, [h('option', { value: '', text: 'Whole website (any question)' })].concat(d.products.map(function (p) { return h('option', { value: p.id, text: 'About: ' + p.name }); })));
       var dB = h('input', { type: 'checkbox' }), dX = h('textarea', { rows: 6, placeholder: 'Or paste text here. For question and answer lists, start lines with Q: and A:' }), dM = h('p', { class: 'msg', role: 'alert' });
-      function done(r) { dM.textContent = 'Added "' + r.doc.title + '" (' + r.doc.chunks + ' sections). The assistant can use it now.'; dM.className = 'msg ok'; setTimeout(view2, 1200); }
-      function fail(e) { dM.textContent = e.message; dM.className = 'msg bad'; }
+      var addFileBtn = h('button', { class: 'btn', type: 'button', text: 'Add file' });
+      var addTextBtn = h('button', { class: 'btn g', type: 'button', text: 'Add pasted text' });
+      addFileBtn.addEventListener('click', function () {
+        var f = dF.files[0];
+        if (!f) { dM.textContent = 'Choose a file first.'; dM.className = 'msg bad'; noticePopup('error', 'No File Selected', 'Choose a file first.'); return; }
+        runAction(addFileBtn, {
+          confirm: { title: 'Add Document File', text: 'Upload "' + f.name + '" so the assistant can read it?', yesText: 'Yes, upload' },
+          busyText: 'Uploading…',
+          lockBtns: [addFileBtn, addTextBtn],
+          task: function () {
+            dM.className = 'msg'; dM.textContent = 'Uploading and reading…';
+            return new Promise(function (res, rej) {
+              var x = new XMLHttpRequest(); x.open('PUT', '/api/admin/assistant/upload?name=' + encodeURIComponent(f.name) + '&title=' + encodeURIComponent(dT.value) + '&productId=' + encodeURIComponent(dP.value) + '&buyersOnly=' + (dB.checked ? '1' : '0')); x.setRequestHeader('Authorization', 'Bearer ' + tok);
+              x.onload = function () {
+                if (x.status === 401) { var ae = new Error('Login expired. Please sign in again.'); ae.auth = true; rej(ae); return; }
+                var r = {}; try { r = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? res(r) : rej(new Error(r.error || 'Upload failed.'));
+              };
+              x.onerror = function () { rej(new Error('Upload failed. Is the server still running?')); }; x.send(f);
+            });
+          },
+          success: function (r) { return { title: 'Document Added', text: 'Added "' + r.doc.title + '" (' + r.doc.chunks + ' sections). The assistant can use it now.' }; },
+          errorTitle: 'Upload Failed',
+          msgEl: dM
+        }).then(function (res) { if (res) view2(); });
+      });
+      addTextBtn.addEventListener('click', function () {
+        runAction(addTextBtn, {
+          confirm: { title: 'Add Pasted Text', text: 'Add this pasted text to the assistant knowledge base?', yesText: 'Yes, add' },
+          busyText: 'Reading…',
+          lockBtns: [addFileBtn, addTextBtn],
+          task: function () {
+            dM.className = 'msg'; dM.textContent = 'Reading…';
+            return json('/api/admin/assistant', { action: 'adddoc', title: dT.value, text: dX.value, productId: dP.value, buyersOnly: dB.checked });
+          },
+          success: function (r) { return { title: 'Document Added', text: 'Added "' + r.doc.title + '" (' + r.doc.chunks + ' sections). The assistant can use it now.' }; },
+          errorTitle: 'Add Failed',
+          msgEl: dM
+        }).then(function (res) { if (res) view2(); });
+      });
       holder.appendChild(h('h2', { text: 'Teach it from your documents' }));
       holder.appendChild(h('p', { class: 'note', text: 'Add PDFs, text, Markdown, CSV or JSON files, or paste text. The assistant reads them and uses them to answer. Choose a guide and tick "buyers only" to keep paid content for people who bought it. CSV: columns question,answer. Text: lines starting Q: and A:.' }));
       holder.appendChild(h('div', { class: 'form' }, h('label', { text: 'Name' }), dT, h('label', { text: 'File (PDF, TXT, MD, CSV or JSON, up to 30 MB)' }), dF, h('label', { text: 'Or paste text' }), dX, h('label', { text: 'About' }), dP,
         h('label', { class: 'chk', style: 'margin-top:10px' }, dB, 'Only tell buyers of the chosen guide'),
-        h('div', { class: 'row', style: 'margin-top:12px' },
-          h('button', { class: 'btn', text: 'Add file', onclick: function () {
-            var f = dF.files[0]; if (!f) { fail(new Error('Choose a file first.')); return; } dM.className = 'msg'; dM.textContent = 'Uploading and reading…';
-            var x = new XMLHttpRequest(); x.open('PUT', '/api/admin/assistant/upload?name=' + encodeURIComponent(f.name) + '&title=' + encodeURIComponent(dT.value) + '&productId=' + encodeURIComponent(dP.value) + '&buyersOnly=' + (dB.checked ? '1' : '0')); x.setRequestHeader('Authorization', 'Bearer ' + tok);
-            x.onload = function () { var r = {}; try { r = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? done(r) : fail(new Error(r.error || 'Upload failed.')); }; x.onerror = function () { fail(new Error('Upload failed. Is the server still running?')); }; x.send(f); } }),
-          h('button', { class: 'btn g', text: 'Add pasted text', onclick: function () { dM.className = 'msg'; dM.textContent = 'Reading…'; json('/api/admin/assistant', { action: 'adddoc', title: dT.value, text: dX.value, productId: dP.value, buyersOnly: dB.checked }).then(done).catch(fail); } })), dM));
+        h('div', { class: 'row', style: 'margin-top:12px' }, addFileBtn, addTextBtn), dM));
       holder.appendChild(h('h2', { text: 'Documents the assistant has read' }));
       holder.appendChild(table(['Name', 'From', 'Who sees it', 'Size', ''], (d.docs || []).map(function (x) {
         var pn = (d.products.filter(function (p) { return p.id === x.productId; })[0] || {}).name;
-        return td(x.title, x.name || 'Pasted text', x.buyersOnly ? 'Buyers of ' + pn : pn ? 'Everyone (about ' + pn + ')' : 'Everyone', x.chunks + ' sections · ' + Math.round(x.chars / 1000) + ' KB of text',
-          h('button', { class: 'btn d s', text: 'Delete', onclick: function () { if (confirm('Delete "' + x.title + '"? The assistant will forget it.')) json('/api/admin/assistant', { action: 'deldoc', id: x.id }).then(view2); } }));
+        var delDocBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+        delDocBtn.addEventListener('click', function () {
+          runAction(delDocBtn, {
+            confirm: { title: 'Delete Document', text: 'Delete "' + x.title + '"? The assistant will forget it.', danger: true, yesText: 'Yes, delete' },
+            busyText: 'Deleting…',
+            task: function () { return json('/api/admin/assistant', { action: 'deldoc', id: x.id }); },
+            success: { title: 'Document Deleted', text: 'The document has been removed.' },
+            errorTitle: 'Delete Failed'
+          }).then(function (res) { if (res) view2(); });
+        });
+        return td(x.title, x.name || 'Pasted text', x.buyersOnly ? 'Buyers of ' + pn : pn ? 'Everyone (about ' + pn + ')' : 'Everyone', x.chunks + ' sections · ' + Math.round(x.chars / 1000) + ' KB of text', delDocBtn);
       })));
-      holder.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;margin-top:26px' }, h('h2', { style: 'margin:0', text: 'What visitors asked' }), d.log.length ? h('button', { class: 'btn g s', text: 'Clear list', onclick: function () { json('/api/admin/assistant', { action: 'clearlog' }).then(view2); } }) : null));
+      var clearLogBtn = d.log.length ? h('button', { class: 'btn g s', type: 'button', text: 'Clear list' }) : null;
+      if (clearLogBtn) clearLogBtn.addEventListener('click', function () {
+        runAction(clearLogBtn, {
+          confirm: { title: 'Clear Question Log', text: 'Clear the list of visitor questions?', danger: true, yesText: 'Yes, clear' },
+          busyText: 'Clearing…',
+          task: function () { return json('/api/admin/assistant', { action: 'clearlog' }); },
+          success: { title: 'Log Cleared', text: 'Visitor question list cleared.' },
+          errorTitle: 'Clear Failed'
+        }).then(function (res) { if (res) view2(); });
+      });
+      holder.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;margin-top:26px' }, h('h2', { style: 'margin:0', text: 'What visitors asked' }), clearLogBtn));
       holder.appendChild(h('p', { class: 'note', text: 'Questions marked "Not answered" were outside the site or not found. Add a note above if they are real questions.' }));
       holder.appendChild(table(['When', 'Question', 'Result', 'Buyer'], d.log.map(function (x) { return td(when(x.at), x.q, h('span', { class: 'st ' + (x.mode === 'refused' ? 'refund_requested' : 'paid'), text: x.mode === 'refused' ? 'Not answered' : x.mode === 'advice' ? 'Advice declined' : x.mode === 'ai' ? 'AI answer' : x.mode === 'search' ? 'Search answer' : 'Chat' }), x.owned ? 'Yes' : ''); })));
-    });
+    }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
   }
 
   function stripeTab(m) {
@@ -761,11 +1338,15 @@
     var prodBox = h('div', { class: 'card', style: 'margin-bottom:18px' }, h('p', { text: 'Loading…' }));
     m.appendChild(top); m.appendChild(h('h2', { text: 'Products on your website' })); m.appendChild(prodBox); m.appendChild(h('h2', { text: 'Payment history (from Stripe)' })); m.appendChild(hist);
     function row(ok, text, fix) { return h('div', { style: 'padding:8px 0;border-bottom:1px solid var(--line)' }, h('span', { class: 'st ' + (ok === true ? 'paid' : ok === false ? 'refund_requested' : 'expired'), text: ok === true ? '✓ ' : ok === false ? '! ' : '• ' }), text, fix ? h('div', { class: 'note', text: fix }) : null); }
-    function check() {
+    function check(triggerBtn) {
       top.textContent = ''; top.appendChild(h('p', { text: 'Checking the connection…' }));
-      json('/api/admin/stripe').then(function (d) {
+      return json('/api/admin/stripe').then(function (d) {
         top.textContent = '';
-        top.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Connection' }), h('button', { class: 'btn g s', text: 'Check again', onclick: check })));
+        var chkBtn = h('button', { class: 'btn g s', type: 'button', text: 'Check again' });
+        chkBtn.addEventListener('click', function () {
+          runAction(chkBtn, { busyText: 'Checking…', task: function () { return check(chkBtn); }, errorTitle: 'Stripe Check Failed' });
+        });
+        top.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Connection' }), chkBtn));
         if (d.error) top.appendChild(row(false, 'Not connected: ' + (d.errorSay || d.error), d.errorFix || 'Open the .env file, put the secret key from Stripe (Developers → API keys) after STRIPE_SECRET_KEY=, then restart the server.'));
         else if (d.account) top.appendChild(row(true, 'Connected to Stripe' + (d.account.name ? ' account "' + d.account.name + '"' : '') + ' (' + d.account.id + (d.account.country ? ', ' + d.account.country : '') + ')'));
         else top.appendChild(row(true, 'Connected to Stripe.'));
@@ -779,11 +1360,11 @@
         (d.warnings || []).forEach(function (w) { top.appendChild(row(false, w)); });
         if (d.lastCheckoutError) top.appendChild(row(false, 'The last customer checkout failed: ' + d.lastCheckoutError.say, d.lastCheckoutError.fix + ' (' + when(d.lastCheckoutError.at) + ')'));
         if (d.account && d.account.country === 'IN') top.appendChild(row(d.india ? true : null, d.india ? 'India export mode is on (billing address is collected).' : 'Your Stripe account is in India.', d.india ? '' : 'Payments from customers outside India need export details. Add STRIPE_INDIA_EXPORT=1 to .env and restart. See STRIPE-SETUP.txt.'));
-      }).catch(function (e) { top.textContent = e.message; });
+      }).catch(function (e) { if (e && e.auth) { handleAuthExpired(); return; } top.textContent = e.message; if (triggerBtn) throw e; });
     }
-    function history() {
+    function history(triggerBtn) {
       hist.textContent = ''; hist.appendChild(h('p', { text: 'Loading…' }));
-      json('/api/admin/stripe/payments').then(function (d) {
+      return json('/api/admin/stripe/payments').then(function (d) {
         hist.textContent = '';
         hist.appendChild(h('p', { class: 'note', text: 'The latest 40 payments in your Stripe account (' + (d.mode === 'live' ? 'live' : 'test') + ' mode). "Not on this site" means Stripe has the payment but the website has no matching order.' }));
         hist.appendChild(table(['Date', 'Email', 'Amount', 'Status', 'Website order', ''], d.items.map(function (p) {
@@ -792,14 +1373,31 @@
             p.orderId ? '#' + p.orderId : h('span', { class: 'st refund_requested', text: p.paid ? 'Not on this site' : '' }),
             h('a', { href: 'https://dashboard.stripe.com/' + (d.mode === 'live' ? '' : 'test/') + 'payments/' + (p.paymentIntent || p.id), target: '_blank', rel: 'noopener', text: 'Open in Stripe ↗' }));
         })));
-        hist.appendChild(h('p', {}, h('button', { class: 'btn g s', text: 'Refresh', onclick: history })));
-      }).catch(function (e) { hist.textContent = ''; hist.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+        var refHistBtn = h('button', { class: 'btn g s', type: 'button', text: 'Refresh' });
+        refHistBtn.addEventListener('click', function () {
+          runAction(refHistBtn, { busyText: 'Refreshing…', task: function () { return history(refHistBtn); }, errorTitle: 'Refresh Failed' });
+        });
+        hist.appendChild(h('p', {}, refHistBtn));
+      }).catch(function (e) { if (e && e.auth) { handleAuthExpired(); return; } hist.textContent = ''; hist.appendChild(h('p', { class: 'msg bad', text: e.message })); if (triggerBtn) throw e; });
     }
     function products(sync) {
       prodBox.textContent = ''; prodBox.appendChild(h('p', { text: sync ? 'Reading your products from Stripe…' : 'Loading…' }));
-      json(sync ? '/api/admin/catalog/sync' : '/api/admin/catalog', sync ? {} : undefined).then(function (d) {
+      return json(sync ? '/api/admin/catalog/sync' : '/api/admin/catalog', sync ? {} : undefined).then(function (d) {
         prodBox.textContent = '';
-        prodBox.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Products managed in Stripe' }), h('button', { class: 'btn g s', text: 'Sync now', onclick: function () { products(true); } })));
+        var syncBtn = h('button', { class: 'btn g s', type: 'button', text: 'Sync now' });
+        syncBtn.addEventListener('click', function () {
+          runAction(syncBtn, {
+            confirm: { title: 'Sync Stripe Products', text: 'Sync your product catalogue from Stripe now?', yesText: 'Yes, sync' },
+            busyText: 'Syncing…',
+            task: function () { return products(true); },
+            success: function (res) {
+              if (res && res.ok === false) throw new Error(res.error || 'Could not read products from Stripe.');
+              return { title: 'Catalog Synced', text: (res && res.enabled === false) ? 'Stripe catalog sync is switched off (using products.json).' : ('Synced ' + ((res && res.stripeCount) || 0) + ' product(s) from Stripe.') };
+            },
+            errorTitle: 'Sync Failed'
+          });
+        });
+        prodBox.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('strong', { text: 'Products managed in Stripe' }), syncBtn));
         if (!d.enabled) { prodBox.appendChild(row(null, 'Stripe product sync is switched off (STRIPE_CATALOG=off). The website uses products.json.')); }
         else if (d.ok === false) prodBox.appendChild(row(false, 'Could not read products from Stripe: ' + d.error, (d.errorFix || '') + ' The website keeps using the last known list.'));
         else if (d.ok === true) prodBox.appendChild(row(true, 'Synced with Stripe ' + when(d.at) + '. ' + d.stripeCount + ' product(s) found in Stripe. Checked again every ' + Math.round(d.everySeconds / 60) + ' minutes and whenever Stripe sends a webhook.'));
@@ -812,7 +1410,8 @@
             x.stripe_id ? h('a', { href: 'https://dashboard.stripe.com/' + (d.mode === 'live' ? '' : 'test/') + 'products/' + x.stripe_id, target: '_blank', rel: 'noopener', text: 'Open in Stripe ↗' }) : '');
         })));
         prodBox.appendChild(h('p', { class: 'note', text: 'Edit name, description, price, image and "archived" in the Stripe Dashboard (Product catalogue). Archive a product to hide it; never delete one that has been sold. See STRIPE-SETUP.txt section 9.' }));
-      }).catch(function (e) { prodBox.textContent = ''; prodBox.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+        return d;
+      }).catch(function (e) { if (e && e.auth) { handleAuthExpired(); return; } prodBox.textContent = ''; prodBox.appendChild(h('p', { class: 'msg bad', text: e.message })); if (sync) throw e; });
     }
     check(); products(); history();
   }
@@ -820,7 +1419,7 @@
   function emails(m) {
     m.appendChild(h('h1', { text: 'Emails' })); m.appendChild(h('p', { class: 'sub', text: 'Every email the store tries to send: receipts, refunds, sign-up confirmations and order links.' }));
     var holder = h('div', {}, h('p', { text: 'Loading…' })); m.appendChild(holder);
-    json('/api/admin/outbox').then(function (a) { holder.textContent = ''; holder.appendChild(table(['Date', 'To', 'Subject', 'Result'], a.map(function (x) { return td(when(x.created_at), x.to, x.subject, h('span', { class: 'st ' + (x.sent ? 'paid' : 'refund_requested'), text: x.sent ? 'Sent' : (x.error || 'Not sent') })); }))); });
+    json('/api/admin/outbox').then(function (a) { holder.textContent = ''; holder.appendChild(table(['Date', 'To', 'Subject', 'Result'], a.map(function (x) { return td(when(x.created_at), x.to, x.subject, h('span', { class: 'st ' + (x.sent ? 'paid' : 'refund_requested'), text: x.sent ? 'Sent' : (x.error || 'Not sent') })); }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { holder.textContent = ''; holder.appendChild(h('p', { class: 'msg bad', text: e.message })); } });
   }
 
   function invitationsTab(m) {
@@ -852,18 +1451,25 @@
       })));
     }
 
-    function openPreview(tpl) {
+    function openPreview(tpl, btn) {
       panelBox.textContent = '';
       var box = h('div', { class: 'inv-panel' }, h('strong', { text: 'Preview: ' + tpl.title }), h('p', { class: 'note', text: 'Rendering sample email…' }));
       panelBox.appendChild(box);
-      json('/api/admin/invitations/preview?template=' + encodeURIComponent(tpl.id)).then(function (d) {
-        box.textContent = '';
-        box.appendChild(h('div', { class: 'inv-head' },
-          h('div', {}, h('strong', { text: d.subject }), h('div', { class: 'inv-id', text: tpl.id })),
-          h('button', { class: 'btn g s', text: 'Close', onclick: function () { panelBox.textContent = ''; } })));
-        var srcdoc = d.html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#020308;color:#f8fafc;font:15px/1.6 Plus Jakarta Sans,system-ui,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
-        box.appendChild(h('iframe', { class: 'inv-frame', sandbox: '', title: 'Preview ' + tpl.id, srcdoc: srcdoc }));
-      }).catch(function (e) { box.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+      runAction(btn, {
+        busyText: 'Loading…',
+        task: function () {
+          return json('/api/admin/invitations/preview?template=' + encodeURIComponent(tpl.id)).then(function (d) {
+            box.textContent = '';
+            box.appendChild(h('div', { class: 'inv-head' },
+              h('div', {}, h('strong', { text: d.subject }), h('div', { class: 'inv-id', text: tpl.id })),
+              h('button', { class: 'btn g s', type: 'button', text: 'Close', onclick: function () { panelBox.textContent = ''; } })));
+            var srcdoc = d.html || ('<!doctype html><html><body style="margin:0;padding:24px;background:#020308;color:#f8fafc;font:15px/1.6 Plus Jakarta Sans,system-ui,sans-serif"><pre style="white-space:pre-wrap;font-family:inherit;margin:0">' + String(d.text || '').replace(/[&<>]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]; }) + '</pre></body></html>');
+            box.appendChild(h('iframe', { class: 'inv-frame', sandbox: '', title: 'Preview ' + tpl.id, srcdoc: srcdoc }));
+            return d;
+          });
+        },
+        errorTitle: 'Preview Failed'
+      });
     }
 
     function openSend(tpl) {
@@ -882,30 +1488,47 @@
         singleWrap.style.display = isSeg ? 'none' : 'block';
         segWrap.style.display = isSeg ? 'block' : 'none';
       });
-      var box = h('div', { class: 'inv-panel' },
-        h('div', { class: 'inv-head' },
-          h('div', {}, h('strong', { text: 'Send: ' + tpl.title }), h('div', { class: 'inv-id', text: tpl.when })),
-          h('button', { class: 'btn g s', text: 'Close', onclick: function () { panelBox.textContent = ''; } })),
-        h('label', { text: 'Target' }), modeSel, singleWrap, segWrap,
-        h('label', { class: 'chk', style: 'margin-top:12px' }, resendChk, 'Resend explicitly even if sent before'),
-        h('div', { class: 'row', style: 'margin-top:14px' },
-          h('button', { class: 'btn', text: 'Send now', onclick: function () {
-            var isSeg = modeSel.value === 'segment';
-            var targetLabel = isSeg ? segSel.options[segSel.selectedIndex].textContent : emailInp.value.trim();
-            if (!targetLabel) { msg.textContent = 'Enter a recipient or choose a segment.'; msg.className = 'msg bad'; return; }
-            if (!window.confirm('Send "' + tpl.title + '" to ' + targetLabel + '?')) return;
+      var sendNowBtn = h('button', { class: 'btn', type: 'button', text: 'Send now' });
+      sendNowBtn.addEventListener('click', function () {
+        var isSeg = modeSel.value === 'segment';
+        var targetLabel = isSeg ? segSel.options[segSel.selectedIndex].textContent : emailInp.value.trim();
+        if (!targetLabel) {
+          msg.textContent = 'Enter a recipient or choose a segment.'; msg.className = 'msg bad';
+          noticePopup('error', 'Missing Recipient', 'Enter a recipient or choose a segment.');
+          return;
+        }
+        runAction(sendNowBtn, {
+          confirm: { title: 'Send Invitation / Reminder', text: 'Send "' + tpl.title + '" to ' + targetLabel + '?', yesText: 'Yes, send' },
+          busyText: 'Sending…',
+          task: function () {
             msg.textContent = 'Sending…'; msg.className = 'msg';
-            json('/api/admin/invitations/send', {
+            return json('/api/admin/invitations/send', {
               template: tpl.id, mode: modeSel.value, email: emailInp.value.trim(), segment: segSel.value, forceResend: resendChk.checked
             }).then(function (res) {
               state.history = res.history || state.history;
               var counts = { sent: 0, 'dry-run': 0, failed: 0, skipped: 0 };
               (res.results || []).forEach(function (r) { counts[r.status] = (counts[r.status] || 0) + 1; });
-              msg.textContent = 'Done: ' + counts.sent + ' sent, ' + counts['dry-run'] + ' dry-run, ' + counts.skipped + ' skipped (already sent), ' + counts.failed + ' failed.';
-              msg.className = counts.failed ? 'msg bad' : 'msg ok';
+              var summary = 'Done: ' + counts.sent + ' sent, ' + counts['dry-run'] + ' dry-run, ' + counts.skipped + ' skipped (already sent), ' + counts.failed + ' failed.';
               renderHistory(histFilter);
-            }).catch(function (e) { msg.textContent = e.message; msg.className = 'msg bad'; });
-          } })),
+              if (counts.failed) {
+                var reasons = (res.results || []).filter(function (r) { return r.status === 'failed' && r.error; }).map(function (r) { return (r.email || '') + ': ' + r.error; }).slice(0, 3).join('\n');
+                throw new Error(summary + (reasons ? '\n' + reasons : ''));
+              }
+              return summary;
+            });
+          },
+          success: function (summary) { return { title: 'Emails Processed', text: summary }; },
+          errorTitle: 'Send Failed',
+          msgEl: msg
+        });
+      });
+      var box = h('div', { class: 'inv-panel' },
+        h('div', { class: 'inv-head' },
+          h('div', {}, h('strong', { text: 'Send: ' + tpl.title }), h('div', { class: 'inv-id', text: tpl.when })),
+          h('button', { class: 'btn g s', type: 'button', text: 'Close', onclick: function () { panelBox.textContent = ''; } })),
+        h('label', { text: 'Target' }), modeSel, singleWrap, segWrap,
+        h('label', { class: 'chk', style: 'margin-top:12px' }, resendChk, 'Resend explicitly even if sent before'),
+        h('div', { class: 'row', style: 'margin-top:14px' }, sendNowBtn),
         msg);
       panelBox.appendChild(box);
     }
@@ -915,18 +1538,20 @@
       infoBar.textContent = 'Public link domain: ' + d.publicSiteUrl + (d.publicSiteConfigured ? '' : ' (set PUBLIC_SITE_URL in .env to customize)');
       cardsBox.textContent = '';
       (d.templates || []).forEach(function (tpl) {
+        var pvBtn = h('button', { class: 'btn g s', type: 'button', text: 'Preview' });
+        pvBtn.addEventListener('click', function () { openPreview(tpl, pvBtn); });
         cardsBox.appendChild(h('div', { class: 'card inv-card' },
           h('div', {},
             h('div', { class: 'inv-head' }, h('div', { class: 'inv-title', text: tpl.title }), h('span', { class: 'note', text: tpl.kind })),
             h('div', { class: 'inv-id', text: tpl.id }),
             h('div', { class: 'note', style: 'margin-top:8px', text: tpl.when })),
           h('div', { class: 'row' },
-            h('button', { class: 'btn g s', text: 'Preview', onclick: function () { openPreview(tpl); } }),
-            h('button', { class: 'btn s', text: 'Send', onclick: function () { openSend(tpl); } }),
-            h('button', { class: 'btn g s', text: 'History', onclick: function () { renderHistory(tpl.id); } }))));
+            pvBtn,
+            h('button', { class: 'btn s', type: 'button', text: 'Send', onclick: function () { openSend(tpl); } }),
+            h('button', { class: 'btn g s', type: 'button', text: 'History', onclick: function () { renderHistory(tpl.id); } }))));
       });
       renderHistory('');
-    }).catch(function (e) { cardsBox.textContent = ''; cardsBox.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+    }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { cardsBox.textContent = ''; cardsBox.appendChild(h('p', { class: 'msg bad', text: e.message })); } });
   }
 
   function partnerTab(m) {
@@ -960,17 +1585,21 @@
 
     var genBtn = h('button', { class: 'btn', type: 'button', text: 'Generate API Key', onclick: function () {
       var lbl = nameInp.value.trim();
-      if (!lbl) { createMsg.textContent = 'Enter a key name first.'; createMsg.className = 'msg bad'; return; }
-      genBtn.disabled = true;
-      createMsg.textContent = 'Generating key…'; createMsg.className = 'msg';
-      json('/api/admin/partner-keys', { label: lbl }).then(function (res) {
-        genBtn.disabled = false;
-        createMsg.textContent = 'Created key "' + res.key.label + '".'; createMsg.className = 'msg ok';
-        showOnceKey(res);
-        loadKeys();
-      }).catch(function (e) {
-        genBtn.disabled = false;
-        createMsg.textContent = e.message; createMsg.className = 'msg bad';
+      if (!lbl) { createMsg.textContent = 'Enter a key name first.'; createMsg.className = 'msg bad'; noticePopup('error', 'Missing Key Name', 'Enter a key name first.'); return; }
+      runAction(genBtn, {
+        confirm: { title: 'Generate Partner API Key', text: 'Create a new Partner API key named "' + lbl + '"?', yesText: 'Yes, generate' },
+        busyText: 'Generating…',
+        task: function () {
+          createMsg.textContent = 'Generating key…'; createMsg.className = 'msg';
+          return json('/api/admin/partner-keys', { label: lbl }).then(function (res) {
+            showOnceKey(res);
+            loadKeys();
+            return res;
+          });
+        },
+        success: function (res) { return { title: 'API Key Generated', text: 'Created key "' + res.key.label + '". Copy the plaintext key shown on the page before leaving.' }; },
+        errorTitle: 'Key Generation Failed',
+        msgEl: createMsg
       });
     } });
 
@@ -983,12 +1612,27 @@
     m.appendChild(keysHolder);
     m.appendChild(logsHolder);
 
-    function keyAction(k, action) {
-      if (action === 'revoke' && !confirm('Permanently revoke "' + k.label + '" (' + k.prefix + ')? It cannot be reactivated.')) return;
-      json('/api/admin/partner-keys/' + encodeURIComponent(k.id) + '/' + action, {}).then(function () {
-        createMsg.textContent = 'Key "' + k.label + '" updated (' + action + ').'; createMsg.className = 'msg ok';
-        loadKeys();
-      }).catch(function (e) { createMsg.textContent = e.message; createMsg.className = 'msg bad'; });
+    function keyAction(btn, lockBtns, k, action) {
+      var verb = action === 'revoke' ? 'Revoke' : action === 'deactivate' ? 'Deactivate' : 'Reactivate';
+      var confirmText = action === 'revoke'
+        ? ('Permanently revoke "' + k.label + '" (' + k.prefix + ')? It cannot be reactivated.')
+        : action === 'deactivate'
+          ? ('Deactivate "' + k.label + '" (' + k.prefix + ')? Requests using this key will be rejected until reactivated.')
+          : ('Reactivate "' + k.label + '" (' + k.prefix + ')?');
+      runAction(btn, {
+        confirm: { title: verb + ' Partner API Key', text: confirmText, danger: action === 'revoke' || action === 'deactivate', yesText: 'Yes, ' + verb.toLowerCase() },
+        busyText: action === 'revoke' ? 'Revoking…' : 'Updating…',
+        lockBtns: lockBtns,
+        task: function () {
+          return json('/api/admin/partner-keys/' + encodeURIComponent(k.id) + '/' + action, {}).then(function (res) {
+            loadKeys();
+            return res;
+          });
+        },
+        success: { title: 'API Key Updated', text: 'Key "' + k.label + '" updated (' + action + ').' },
+        errorTitle: 'Key Update Failed',
+        msgEl: createMsg
+      });
     }
 
     function loadKeys() {
@@ -1005,9 +1649,12 @@
             var stCls = k.revoked ? 'refunded' : (k.active ? 'paid' : 'pending');
             var acts = h('div', { class: 'row' });
             if (!k.revoked) {
-              if (k.active) acts.appendChild(h('button', { class: 'btn g s', type: 'button', text: 'Deactivate', onclick: function () { keyAction(k, 'deactivate'); } }));
-              else acts.appendChild(h('button', { class: 'btn s', type: 'button', text: 'Reactivate', onclick: function () { keyAction(k, 'activate'); } }));
-              acts.appendChild(h('button', { class: 'btn d s', type: 'button', text: 'Revoke', onclick: function () { keyAction(k, 'revoke'); } }));
+              var togBtn = k.active ? h('button', { class: 'btn g s', type: 'button', text: 'Deactivate' }) : h('button', { class: 'btn s', type: 'button', text: 'Reactivate' });
+              var revBtn = h('button', { class: 'btn d s', type: 'button', text: 'Revoke' });
+              togBtn.addEventListener('click', function () { keyAction(togBtn, [togBtn, revBtn], k, k.active ? 'deactivate' : 'activate'); });
+              revBtn.addEventListener('click', function () { keyAction(revBtn, [togBtn, revBtn], k, 'revoke'); });
+              acts.appendChild(togBtn);
+              acts.appendChild(revBtn);
             } else {
               acts.appendChild(h('span', { class: 'note', text: 'Revoked ' + (when(k.revoked_at) || '') }));
             }
@@ -1026,6 +1673,7 @@
           })));
         }
       }).catch(function (e) {
+        if (e && e.auth) { handleAuthExpired(); return; }
         keysHolder.textContent = '';
         keysHolder.appendChild(h('p', { class: 'msg bad', text: e.message }));
       });
