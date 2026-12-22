@@ -891,7 +891,9 @@ const sessEnd = x => new Date(new Date(sessStart(x) || 0).getTime() + (x.duratio
 const regsOf = x => db.inbox.filter(m => m.kind === 'live' && m.sessionId === x.id);
 const activeSession = () => db.sessions.filter(x => !x.cancelled && sessStart(x) && sessEnd(x) > new Date()).sort((a, b) => sessStart(a).localeCompare(sessStart(b)))[0] || null;
 const validTz = tz => { try { new Intl.DateTimeFormat('en-US', { timeZone: tz }); return true; } catch { return false; } };
-const whenText = x => new Date(x.start).toLocaleString('en-US', { timeZone: validTz(x.tz) ? x.tz : 'UTC', weekday: 'long', month: 'long', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit', timeZoneName: 'short' });
+const { formatDualSessionTimes } = require('./tws-emails/reminders');
+const whenParts = x => formatDualSessionTimes(sessStart(x));
+const whenText = x => whenParts(x).inline;
 const spotsLeft = x => x.capacity ? Math.max(0, x.capacity - regsOf(x).length) : null;
 const sessOpen = x => !!x && x.open !== false && (spotsLeft(x) === null || spotsLeft(x) > 0);
 const liveText = () => {
@@ -921,7 +923,7 @@ app.post('/api/inbox', async (req, res, next) => {
     const msgRec = { id: await nextId(), kind: b.kind, name, email, message, created_at: now(), sessionId: sess ? sess.id : null };
     if (pg) await pg.insertInboxMessage(msgRec);
     db.inbox.push(msgRec); save();
-    const liveMsg = sess ? 'Thanks ' + name + ', your spot for "' + sess.title + '" is saved.\nWhen: ' + whenText(sess) + '\nWe will email the link before it starts.' : 'Thanks ' + name + ', you are on the list. We will email you when the next live session is scheduled.';
+    const liveMsg = sess ? 'Thanks ' + name + ', your spot for "' + sess.title + '" is saved.\n\nSession: ' + sess.title + '\n' + whenParts(sess).block + '\n\nWe will email the link before it starts.' : 'Thanks ' + name + ', you are on the list. We will email you when the next live session is scheduled.';
     mail(email, b.kind === 'live' ? (sess ? 'Your spot: ' + sess.title : 'You are on the live session list') : 'We received your message',
       (b.kind === 'live' ? liveMsg : 'Thanks ' + name + ', we received your message and will reply soon.') + '\n\nTrader WorkStation\n').catch(() => { });
     res.json({ ok: true });
@@ -1310,13 +1312,13 @@ app.post('/api/admin/sessions', nathan, async (req, res, next) => {
     if (b.action === 'cancel') {
       const x = find(); if (!x) return err(res, 404, 'Session not found');
       x.cancelled = !x.cancelled; if (pg) await pg.upsertSession(x); else save();
-      if (x.cancelled && b.notify) for (const m of regsOf(x)) await mail(m.email, 'Live session cancelled: ' + x.title, 'The live session "' + x.title + '" (' + whenText(x) + ') has been cancelled. We will email you when a new date is set.\n\nTrader WorkStation\n');
+      if (x.cancelled && b.notify) for (const m of regsOf(x)) await mail(m.email, 'Live session cancelled: ' + x.title, 'The live session "' + x.title + '"\n' + whenParts(x).block + '\nhas been cancelled. We will email you when a new date is set.\n\nTrader WorkStation\n');
       return res.json({ ok: true });
     }
     if (b.action === 'remind') {
       const x = find(); if (!x) return err(res, 404, 'Session not found');
       const regs = regsOf(x);
-      for (const m of regs) await mail(m.email, 'Reminder: ' + x.title, 'Hi ' + m.name + ',\n\n"' + x.title + '" starts ' + whenText(x) + '.\n' + (x.joinUrl ? 'Join here: ' + x.joinUrl + '\n' : 'We will send the join link shortly.\n') + '\nTrader WorkStation\n');
+      for (const m of regs) await mail(m.email, 'Reminder: ' + x.title, 'Hi ' + m.name + ',\n\n"' + x.title + '" starts:\n' + whenParts(x).block + '\n\n' + (x.joinUrl ? 'Join here: ' + x.joinUrl + '\n' : 'We will send the join link shortly.\n') + '\nTrader WorkStation\n');
       x.reminded_at = now(); if (pg) await pg.upsertSession(x); else save(); return res.json({ ok: true, sent: regs.length });
     }
     const start = new Date(b.start); if (isNaN(start)) return err(res, 400, 'Choose a valid date and time.');

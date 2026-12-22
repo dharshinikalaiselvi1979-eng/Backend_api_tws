@@ -32,12 +32,36 @@ function dayOfHour() {
   return Number.isFinite(n) ? n : 8;
 }
 
-function formatTime(date, tz) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: safeTimezone(tz), hour: 'numeric', minute: '2-digit', timeZoneName: 'short' }).format(date);
-}
+const US_TIMEZONE = 'America/Chicago';
+const INDIA_TIMEZONE = 'Asia/Kolkata';
 
-function formatDay(date, tz) {
-  return new Intl.DateTimeFormat('en-US', { timeZone: safeTimezone(tz), weekday: 'long', day: 'numeric', month: 'long' }).format(date);
+function formatDualSessionTimes(dateInput) {
+  const start = dateInput instanceof Date ? dateInput : new Date(dateInput);
+  if (Number.isNaN(start.getTime())) {
+    return {
+      us: 'TBD',
+      india: 'TBD',
+      usTime: 'TBD',
+      indiaTime: 'TBD',
+      lines: ['US: TBD', 'India: TBD'],
+      block: 'US: TBD\nIndia: TBD',
+      inline: 'US: TBD | India: TBD',
+    };
+  }
+  const baseOpts = { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', hour12: true };
+  const us = new Intl.DateTimeFormat('en-US', { timeZone: US_TIMEZONE, ...baseOpts, timeZoneName: 'short' }).format(start);
+  const india = new Intl.DateTimeFormat('en-US', { timeZone: INDIA_TIMEZONE, ...baseOpts }).format(start) + ' IST';
+  const usTime = new Intl.DateTimeFormat('en-US', { timeZone: US_TIMEZONE, hour: 'numeric', minute: '2-digit', hour12: true, timeZoneName: 'short' }).format(start);
+  const indiaTime = new Intl.DateTimeFormat('en-US', { timeZone: INDIA_TIMEZONE, hour: 'numeric', minute: '2-digit', hour12: true }).format(start) + ' IST';
+  return {
+    us,
+    india,
+    usTime,
+    indiaTime,
+    lines: [`US: ${us}`, `India: ${india}`],
+    block: `US: ${us}\nIndia: ${india}`,
+    inline: `US: ${us} | India: ${india}`,
+  };
 }
 
 // Calendar date and hour of `date` as seen in time zone `tz`
@@ -55,9 +79,9 @@ function localParts(date, tz) {
 }
 
 // kind: 'day' (morning of the session) or 'soon' (30 minutes before)
-function buildReminder(kind, session, member, tz) {
+function buildReminder(kind, session, member, _tz) {
   const start = new Date(session.startsAt);
-  const time = formatTime(start, tz);
+  const times = formatDualSessionTimes(start);
   const first = firstName(member.name);
   const title = session.title || 'Live session';
   const join = session.joinUrl ? ['', `Join here: ${session.joinUrl}`] : [];
@@ -65,14 +89,14 @@ function buildReminder(kind, session, member, tz) {
 
   if (kind === 'day') {
     return {
-      subject: `Today: your live session is at ${time}`,
+      subject: `Today: your live session is at ${times.usTime} / ${times.indiaTime}`,
       text: [
         `Hi ${first},`,
         '',
-        `Today you have a live session at ${time}.`,
+        'Today you have a live session.',
         '',
         `Session: ${title}`,
-        `When: ${formatDay(start, tz)}, ${time}`,
+        ...times.lines,
         ...join,
         ...sign,
       ].join('\n'),
@@ -83,9 +107,10 @@ function buildReminder(kind, session, member, tz) {
     text: [
       `Hi ${first},`,
       '',
-      `Your live session starts in ${LEAD_MINUTES} minutes, at ${time}.`,
+      `Your live session starts in ${LEAD_MINUTES} minutes.`,
       '',
       `Session: ${title}`,
+      ...times.lines,
       ...join,
       '',
       'Tip: join a couple of minutes early so you do not miss the start.',
@@ -136,4 +161,4 @@ function startReminders(intervalMs = 60 * 1000) {
   return setInterval(run, intervalMs);
 }
 
-module.exports = { startReminders, tick, buildReminder };
+module.exports = { startReminders, tick, buildReminder, formatDualSessionTimes };

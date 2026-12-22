@@ -3,7 +3,7 @@ require('./load-env');
 
 const events = require('./events');
 const { render, NAMES } = require('./templates');
-const { startReminders, tick } = require('./reminders');
+const { startReminders, tick, formatDualSessionTimes } = require('./reminders');
 const { getUpcomingSessions, setDbProvider } = require('./sessions');
 const { setPgStore, hydrateSentLog } = require('./sent-log');
 
@@ -13,6 +13,7 @@ module.exports = {
   NAMES,
   startReminders,
   runRemindersOnce: tick,
+  formatDualSessionTimes,
   getUpcomingSessions,
   setDbProvider,
   setPgStore,

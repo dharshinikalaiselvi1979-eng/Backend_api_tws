@@ -117,8 +117,15 @@ async function run() {
         cleanPreviews = false;
         console.error('Missing PUBLIC_SITE_URL in welcome preview');
       }
+      if (tpl.id === 'liveSession-day' || tpl.id === 'liveSession-soon') {
+        const fullPrev = (prev.subject || '') + '\n' + blob;
+        if (!/US: .*(CST|CDT)/i.test(fullPrev) || !/India: .*IST/i.test(fullPrev) || /\bUTC\b/i.test(fullPrev)) {
+          cleanPreviews = false;
+          console.error('Missing dual US/India timezone or leaked UTC in preview:', tpl.id, fullPrev);
+        }
+      }
     }
-    ok(cleanPreviews, 'All 12 previews use PUBLIC_SITE_URL with zero localhost/sample-order/paid-link leaks');
+    ok(cleanPreviews, 'All 12 previews use PUBLIC_SITE_URL with zero localhost/UTC/sample-order/paid-link leaks and show US Central + India time');
 
     // Single send + duplicate block + explicit resend
     const send1 = await fetch(B2 + '/api/admin/invitations/send', {
@@ -161,9 +168,9 @@ async function run() {
       headers: admAuth,
       body: JSON.stringify({ template: 'liveSession-day', mode: 'segment', segment: regSeg && regSeg.id }),
     }).then((r) => r.json());
-    const segDelivered = sent.some((m) => m.to.includes('seg@example.com') && /Today: your live session/i.test(m.raw));
+    const segDelivered = sent.some((m) => m.to.includes('seg@example.com') && /Today: your live session/i.test(m.raw) && /US: .*(CST|CDT)/i.test(m.raw) && /India: .*IST/i.test(m.raw) && !/\bUTC\b/.test(m.raw));
     if (!regSeg || !segSend.ok || !segDelivered) console.log('DEBUG SEG:', { regSeg, segSend, sentToSeg: sent.filter((m) => m.to.includes('seg@example.com')) });
-    ok(Boolean(regSeg) && segSend.ok && segSend.results.length === 1 && segSend.results[0].recipient === 'seg@example.com' && segSend.results[0].status === 'sent' && segDelivered, 'Segment send delivers reminder to session registrants');
+    ok(Boolean(regSeg) && segSend.ok && segSend.results.length === 1 && segSend.results[0].recipient === 'seg@example.com' && segSend.results[0].status === 'sent' && segDelivered, 'Segment send delivers liveSession-day with US Central + India time and no UTC');
 
     // Dry-run status check
     process.env.DRY_RUN = 'true';
@@ -344,7 +351,49 @@ async function run() {
       fs.rmSync(bulkTmp, { recursive: true, force: true });
     }
 
-    // Automatic day-of and 30-min reminders use Admin joinUrl, never localhost, and fall back to PUBLIC_SITE_URL + /live.html
+    // Manual live reminder + cancellation + registration show US Central (CST/CDT) + India (IST) and zero UTC
+    process.env.DRY_RUN = 'false';
+    const dSessBefore = await fetch(B2 + '/api/admin/sessions', { headers: admAuth }).then((r) => r.json());
+    const segSess = dSessBefore.items.find((x) => x.title === 'Segment QA Session');
+    await fetch(B2 + '/api/admin/sessions', {
+      method: 'POST',
+      headers: admAuth,
+      body: JSON.stringify({ id: segSess.id, title: 'Dual TZ Manual Reminder', start: '2026-12-22T12:31:00.000Z', durationMin: 60, tz: 'UTC', joinUrl: 'https://zoom.us/j/manual-dual-tz' }),
+    });
+    const sentBeforeManual = sent.length;
+    const manRem = await fetch(B2 + '/api/admin/sessions', {
+      method: 'POST',
+      headers: admAuth,
+      body: JSON.stringify({ action: 'remind', id: segSess.id }),
+    }).then((r) => r.json());
+    const manMail = sent.slice(sentBeforeManual).find((m) => m.to.includes('seg@example.com'));
+    ok(manRem.ok && manMail
+      && manMail.raw.includes('US: Tue, Dec 22, 6:31 AM CST')
+      && manMail.raw.includes('India: Tue, Dec 22, 6:01 PM IST')
+      && manMail.raw.includes('https://zoom.us/j/manual-dual-tz')
+      && !/\bUTC\b/.test(manMail.raw),
+    'Manual reminder email shows US Central + India time, Admin joinUrl, and zero UTC');
+
+    // Invitations Send liveSession-soon shows US Central + India time and no UTC
+    await fetch(B2 + '/api/admin/sessions', {
+      method: 'POST',
+      headers: admAuth,
+      body: JSON.stringify({ title: 'Future 30m Dual TZ', start: '2027-07-15T12:31:00.000Z', durationMin: 60, tz: 'UTC', joinUrl: 'https://zoom.us/j/dst-future' }),
+    });
+    const sentBeforeSoon = sent.length;
+    const soonSend = await fetch(B2 + '/api/admin/invitations/send', {
+      method: 'POST',
+      headers: admAuth,
+      body: JSON.stringify({ template: 'liveSession-soon', mode: 'single', email: 'soon-dual@example.com' }),
+    }).then((r) => r.json());
+    const soonMail = sent.slice(sentBeforeSoon).find((m) => m.to.includes('soon-dual@example.com'));
+    ok(soonSend.ok && soonMail
+      && /US: .*(CST|CDT)/i.test(soonMail.raw)
+      && /India: .*IST/i.test(soonMail.raw)
+      && !/\bUTC\b/.test(soonMail.raw),
+    'Invitations Send liveSession-soon shows US Central + India time and zero UTC');
+
+    // Automatic day-of and 30-min reminders use Admin joinUrl, never localhost, show US Central + India time (with DST), and fall back to PUBLIC_SITE_URL + /live.html
     const twsEmailsMod = require(path.join(twsDir, 'tws-emails'));
     const prevBaseUrl = process.env.BASE_URL;
     const prevLiveJoin = process.env.LIVE_JOIN_URL;
@@ -358,12 +407,12 @@ async function run() {
     process.env.PUBLIC_SITE_URL = 'https://store.traderworkstation.example';
     delete process.env.LIVE_JOIN_URL;
     process.env.DAY_OF_REMINDER_HOUR = '0';
-    const fixedNow = new Date('2026-12-22T10:00:00.000Z');
+    const fixedNow = new Date('2026-12-22T12:11:00.000Z');
     const mockDb = {
       sessions: [
-        { id: 901, title: 'Admin Link Session', start: new Date(fixedNow.getTime() + 20 * 60000).toISOString(), tz: 'UTC', joinUrl: 'https://zoom.us/j/tws-admin-room', cancelled: false },
-        { id: 902, title: 'Fallback Public Session', start: new Date(fixedNow.getTime() + 180 * 60000).toISOString(), tz: 'UTC', joinUrl: '', cancelled: false },
-        { id: 903, title: 'Blocked Dev Link Session', start: new Date(fixedNow.getTime() + 240 * 60000).toISOString(), tz: 'UTC', joinUrl: 'http://localhost:3000/secret', cancelled: false },
+        { id: 901, title: 'Admin Link Session', start: '2026-12-22T12:31:00.000Z', tz: 'UTC', joinUrl: 'https://zoom.us/j/tws-admin-room', cancelled: false },
+        { id: 902, title: 'Fallback Public Session', start: '2026-12-22T14:30:00.000Z', tz: 'UTC', joinUrl: '', cancelled: false },
+        { id: 903, title: 'Blocked Dev Link Session', start: '2026-12-22T15:30:00.000Z', tz: 'UTC', joinUrl: 'http://localhost:3000/secret', cancelled: false },
       ],
       inbox: [
         { kind: 'live', sessionId: 901, name: 'Member A', email: 'm901@example.com' },
@@ -374,6 +423,9 @@ async function run() {
     const sentBeforeRem = sent.length;
     twsEmailsMod.setDbProvider(() => mockDb);
     try {
+      const dstCheck = twsEmailsMod.formatDualSessionTimes('2026-07-15T12:31:00.000Z');
+      ok(dstCheck.us === 'Wed, Jul 15, 7:31 AM CDT' && dstCheck.india === 'Wed, Jul 15, 6:01 PM IST',
+        'formatDualSessionTimes handles US Central Daylight Time (CDT) and India Standard Time (IST)');
       const upList = await twsEmailsMod.getUpcomingSessions();
       const s901 = upList.find((x) => x.id === '901');
       const s902 = upList.find((x) => x.id === '902');
@@ -388,9 +440,12 @@ async function run() {
       const r902 = remSent.find((m) => m.to.includes('m902@example.com'));
       const r903 = remSent.find((m) => m.to.includes('m903@example.com'));
       ok(r901 && r901.raw.includes('https://zoom.us/j/tws-admin-room')
+        && r901.raw.includes('US: Tue, Dec 22, 6:31 AM CST') && r901.raw.includes('India: Tue, Dec 22, 6:01 PM IST') && !/\bUTC\b/.test(r901.raw)
         && r902 && r902.raw.includes('https://store.traderworkstation.example/live.html') && !/localhost/i.test(r902.raw)
-        && r903 && r903.raw.includes('https://store.traderworkstation.example/live.html') && !/localhost/i.test(r903.raw),
-      'Automatic day-of and 30-minute reminders deliver Admin joinUrl or PUBLIC_SITE_URL + /live.html without localhost');
+        && /US: .*CST/i.test(r902.raw) && /India: .*IST/i.test(r902.raw) && !/\bUTC\b/.test(r902.raw)
+        && r903 && r903.raw.includes('https://store.traderworkstation.example/live.html') && !/localhost/i.test(r903.raw)
+        && /US: .*CST/i.test(r903.raw) && /India: .*IST/i.test(r903.raw) && !/\bUTC\b/.test(r903.raw),
+      'Automatic day-of and 30-minute reminders deliver Admin joinUrl or PUBLIC_SITE_URL + /live.html with US Central + India time and no localhost/UTC');
     } finally {
       process.env.BASE_URL = prevBaseUrl;
       if (prevLiveJoin !== undefined) process.env.LIVE_JOIN_URL = prevLiveJoin;
