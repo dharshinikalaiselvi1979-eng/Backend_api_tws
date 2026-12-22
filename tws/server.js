@@ -1511,7 +1511,7 @@ const matchManualOrder = (tpl, email) => {
     refundDate: shortDate((o.refund_request && o.refund_request.decided_at) || o.created_at),
     refundReference: o.refund_id || '',
     note: (o.refund_request && o.refund_request.decision_note) || o.admin_note || '',
-    orderUrl: o.status === 'paid' ? orderLink(o) : (site + '/dashboard.html'),
+    orderUrl: (o.status === 'paid' && o.session_id) ? (site + '/success.html?session_id=' + encodeURIComponent(o.session_id)) : (site + '/dashboard.html'),
   };
   if (o.status === 'paid') Object.assign(ordMeta, buildSubEmailMeta(o));
   return ordMeta;
@@ -1991,8 +1991,7 @@ function startServer() {
     console.log('\n  Trader WorkStation store');
     console.log('  Store:  http://localhost:' + PORT);
     console.log('  Admin:  http://localhost:' + PORT + '/admin.html');
-    console.log('  Token:  ' + ADMIN);
-    console.log("  Nathan's dashboard:  http://localhost:" + PORT + '/nathan.html   Token: ' + NATHAN);
+    console.log("  Nathan's dashboard:  http://localhost:" + PORT + '/nathan.html');
     console.log('  Stripe: ' + (live ? 'LIVE - real money' : 'test mode'));
     console.log('  Storage: ' + (pg ? 'Neon PostgreSQL (STORAGE_MODE=postgres)' : 'JSON (' + DATA + ')'));
     if (path.basename(ENV_PATH) !== '.env') console.log('  Env file: ' + path.basename(ENV_PATH) + '   Data dir: ' + DATA);

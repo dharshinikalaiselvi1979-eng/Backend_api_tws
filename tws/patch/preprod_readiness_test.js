@@ -561,7 +561,7 @@ async function run() {
     process.env.MAIL_WEBHOOK_URL = 'http://127.0.0.1:' + mailWebhookSrv.address().port + '/hook';
     process.env.MAIL_WEBHOOK_SECRET = 'wh_secret_top_secret';
     process.env.PUBLIC_SITE_URL = 'https://backend-api-tws-twva.onrender.com';
-    process.env.MAIL_REPLY_TO = 'nvallinger@traderworkstation.com';
+    process.env.MAIL_REPLY_TO = 'traderworkstation.com@gmail.com';
     process.env.SMTP_HOST = '127.0.0.1'; // must be bypassed when webhook is set
 
     try {
@@ -578,7 +578,7 @@ async function run() {
         && !smtpInbox.some(m => m.to.includes('one@example.com') || m.to.includes('two@example.com'))
         && firstHit.secret === 'wh_secret_top_secret'
         && firstHit.to === 'one@example.com, two@example.com'
-        && firstHit.replyTo === 'nvallinger@traderworkstation.com'
+        && firstHit.replyTo === 'traderworkstation.com@gmail.com'
         && !firstHit.html.includes('cid:')
         && firstHit.html.includes('https://backend-api-tws-twva.onrender.com/images/tws-logo.png')
         && Array.isArray(firstHit.attachments) && firstHit.attachments.length === 1

@@ -116,9 +116,9 @@ function formatDate(v) {
 
 function supportAddress(d) {
   if (d && d.extra && d.extra.publicOnly) {
-    return process.env.SUPPORT_EMAIL || 'support@traderworkstation.com';
+    return process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com';
   }
-  return process.env.SUPPORT_EMAIL || process.env.MAIL_REPLY_TO || process.env.SMTP_USER || 'support@traderworkstation.com';
+  return process.env.SUPPORT_EMAIL || process.env.MAIL_REPLY_TO || process.env.SMTP_USER || 'traderworkstation.com@gmail.com';
 }
 
 function resolveLogoSrc(d) {

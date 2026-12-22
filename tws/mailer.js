@@ -35,7 +35,7 @@ async function sendMail({ to, subject, text, html, replyTo, attachments }) {
     subject,
     text,
     html,
-    replyTo: replyTo || process.env.MAIL_REPLY_TO || undefined,
+    replyTo: replyTo || process.env.MAIL_REPLY_TO || process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com',
   });
 }
 

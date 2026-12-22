@@ -207,6 +207,7 @@ async function run() {
       orders: [
         {
           id: 101,
+          session_id: 'cs_u1_only_101',
           email: 'u1@example.com',
           customer_name: 'User One',
           amount: 9900,
@@ -239,35 +240,44 @@ async function run() {
     });
     await new Promise((r) => quotaHook.listen(0, '127.0.0.1', r));
     const bulkPort = 3494;
-    const bulkChild = spawn(process.execPath, [path.join(twsDir, 'server.js')], {
-      env: Object.assign({}, process.env, {
-        ENV_FILE: path.join(bulkTmp, '.env.mock'),
-        PORT: String(bulkPort),
-        STORAGE_MODE: 'json',
-        DATA_DIR: bulkData,
-        DL_DIR: path.join(bulkTmp, 'dl'),
-        EMAIL_LOG_FILE: path.join(bulkTmp, 'sent-log.json'),
-        ADMIN_TOKEN: 'adm_bulk_1',
-        NATHAN_TOKEN: 'nath_bulk_1',
-        STRIPE_SECRET_KEY: 'sk_test_bulk',
-        STRIPE_WEBHOOK_SECRET: 'whsec_bulk',
-        STRIPE_CATALOG: 'off',
-        YOUTUBE_AUTO_POLL: 'off',
-        ASSISTANT: 'off',
-        DRY_RUN: 'false',
-        MAIL_WEBHOOK_URL: 'http://127.0.0.1:' + quotaHook.address().port + '/exec',
-        MAIL_WEBHOOK_SECRET: 'wh_bulk_secret',
-        PUBLIC_SITE_URL: 'https://store.traderworkstation.example',
-      }),
-      cwd: twsDir,
-      stdio: 'ignore',
+    const bulkEnv = Object.assign({}, process.env, {
+      ENV_FILE: path.join(bulkTmp, '.env.mock'),
+      PORT: String(bulkPort),
+      STORAGE_MODE: 'json',
+      DATA_DIR: bulkData,
+      DL_DIR: path.join(bulkTmp, 'dl'),
+      EMAIL_LOG_FILE: path.join(bulkTmp, 'sent-log.json'),
+      ADMIN_TOKEN: 'adm_bulk_1',
+      NATHAN_TOKEN: 'nath_bulk_1',
+      STRIPE_SECRET_KEY: 'sk_test_bulk',
+      STRIPE_WEBHOOK_SECRET: 'whsec_bulk',
+      STRIPE_CATALOG: 'off',
+      YOUTUBE_AUTO_POLL: 'off',
+      ASSISTANT: 'off',
+      DRY_RUN: 'false',
+      MAIL_WEBHOOK_URL: 'http://127.0.0.1:' + quotaHook.address().port + '/exec',
+      MAIL_WEBHOOK_SECRET: 'wh_bulk_secret',
+      PUBLIC_SITE_URL: 'https://store.traderworkstation.example',
     });
+    delete bulkEnv.SUPPORT_EMAIL;
+    delete bulkEnv.MAIL_REPLY_TO;
+    const bulkChild = spawn(process.execPath, [path.join(twsDir, 'server.js')], {
+      env: bulkEnv,
+      cwd: twsDir,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let bulkLogs = '';
+    bulkChild.stdout.on('data', (c) => { bulkLogs += c.toString('utf8'); });
+    bulkChild.stderr.on('data', (c) => { bulkLogs += c.toString('utf8'); });
     try {
       const bulkBase = 'http://127.0.0.1:' + bulkPort;
       for (let i = 0; i < 60; i++) {
         try { const hz = await fetch(bulkBase + '/healthz'); if (hz.ok) break; } catch {}
         await new Promise((r) => setTimeout(r, 150));
       }
+      ok(bulkLogs.includes('/admin.html') && !bulkLogs.includes('adm_bulk_1') && !bulkLogs.includes('nath_bulk_1'),
+        'Server startup logs do not print Admin or Nathan tokens');
+
       const bulkMeta = await fetch(bulkBase + '/api/admin/invitations', { headers: { Authorization: 'Bearer adm_bulk_1' } }).then((r) => r.json());
       const welcomeTpl = bulkMeta.templates.find((t) => t.id === 'welcome');
       const signTpl = bulkMeta.templates.find((t) => t.id === 'signedIn');
@@ -279,26 +289,37 @@ async function run() {
         && orderTpl.requiresTypedConfirm === true,
       'Invitations metadata reports allUsersCount=5, allows All users on every card, and marks every non-welcome/non-live card as SEND ALL protected');
 
-      // 1) Privacy & accuracy check: send packSent to All users with SEND ALL
+      // 1) Privacy & accuracy check: send packSent AND orderPlaced to All users with SEND ALL
       const packAllOk = await fetch(bulkBase + '/api/admin/invitations/send', {
         method: 'POST',
         headers: { Authorization: 'Bearer adm_bulk_1', 'Content-Type': 'application/json' },
         body: JSON.stringify({ template: 'packSent', mode: 'all_users', confirmPhrase: 'SEND ALL' }),
       }).then((r) => r.json());
-      const mailU1 = bulkWebhooks.find((w) => w.to === 'u1@example.com');
+      const ordAllOk = await fetch(bulkBase + '/api/admin/invitations/send', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer adm_bulk_1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ template: 'orderPlaced', mode: 'all_users', confirmPhrase: 'SEND ALL' }),
+      }).then((r) => r.json());
+      const mailU1Pack = bulkWebhooks.find((w) => w.to === 'u1@example.com' && /Product Pack Is Ready/i.test(w.subject));
+      const mailU1Ord = bulkWebhooks.find((w) => w.to === 'u1@example.com' && /Order Has Been Received/i.test(w.subject));
       const nonBuyerMails = bulkWebhooks.filter((w) => w.to !== 'u1@example.com');
-      const u1Body = (mailU1 && (mailU1.html + '\n' + mailU1.text)) || '';
-      const nonBuyerIsolated = nonBuyerMails.length === 4 && nonBuyerMails.every((m) => {
+      const u1PackBody = (mailU1Pack && (mailU1Pack.html + '\n' + mailU1Pack.text)) || '';
+      const u1OrdBody = (mailU1Ord && (mailU1Ord.html + '\n' + mailU1Ord.text)) || '';
+      const nonBuyerIsolated = nonBuyerMails.length === 8 && nonBuyerMails.every((m) => {
         const b = (m.html || '') + '\n' + (m.text || '');
-        return !/TWS-101|\$99\.00|VWAP Pro|tok_u1_only_secret|TWS-1042|\$49\.00|activate\.html|\/download\//i.test(b)
-          && Array.isArray(m.attachments) && m.attachments.length === 0;
+        return !/TWS-101|\$99\.00|VWAP Pro|cs_u1_only_101|tok_u1_only_secret|TWS-1042|\$49\.00|activate\.html|\/download\//i.test(b)
+          && Array.isArray(m.attachments) && m.attachments.length === 0
+          && m.replyTo === 'traderworkstation.com@gmail.com'
+          && b.includes('traderworkstation.com@gmail.com');
       });
-      ok(packAllOk.ok
-        && packAllOk.summary.sent === 5
-        && mailU1 && u1Body.includes('#TWS-101') && u1Body.includes('VWAP Pro')
-        && Array.isArray(mailU1.attachments) && mailU1.attachments.length === 0
+      ok(packAllOk.ok && ordAllOk.ok
+        && packAllOk.summary.sent === 5 && ordAllOk.summary.sent === 5
+        && mailU1Pack && u1PackBody.includes('#TWS-101') && u1PackBody.includes('VWAP Pro') && u1PackBody.includes('cs_u1_only_101')
+        && mailU1Ord && u1OrdBody.includes('#TWS-101') && u1OrdBody.includes('$99.00') && u1OrdBody.includes('cs_u1_only_101')
+        && mailU1Ord.replyTo === 'traderworkstation.com@gmail.com'
+        && Array.isArray(mailU1Pack.attachments) && mailU1Pack.attachments.length === 0
         && nonBuyerIsolated,
-      'Buyer receives only their real order with no attachments; non-buyers receive zero order details, zero paid links, and zero sample data');
+      'Buyer order emails show exact amount ($99.00) and download/order link with traderworkstation.com@gmail.com support; non-buyers never see them');
 
       // 2) Quota stop check on welcome All users
       whQuotaCalls = 0;

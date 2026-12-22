@@ -602,9 +602,16 @@ async function run() {
       && cosmicRocketCss.includes('.tws-help-card'),
       'Non-Plans pages match Plans typography hierarchy, colorful Dashboard cards, and complete Day Mode purple/blue contrast parity');
     const contactHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'contact.html'), 'utf8');
-    ok(contactHtmlText.includes('mailto:nvallinger@traderworkstation.com')
-      && !contactHtmlText.includes('[SUPPORT EMAIL]'),
-      'Get in Touch page displays official clickable nvallinger@traderworkstation.com mailto link');
+    const privacyHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'privacy.html'), 'utf8');
+    const termsHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'terms.html'), 'utf8');
+    ok(contactHtmlText.includes('mailto:traderworkstation.com@gmail.com')
+      && privacyHtmlText.includes('mailto:traderworkstation.com@gmail.com')
+      && termsHtmlText.includes('mailto:traderworkstation.com@gmail.com')
+      && cosmicRocketJs.includes('mailto:traderworkstation.com@gmail.com')
+      && !contactHtmlText.includes('[SUPPORT EMAIL]')
+      && !privacyHtmlText.includes('[SUPPORT EMAIL]')
+      && !termsHtmlText.includes('[SUPPORT EMAIL]'),
+      'Contact, legal pages, and shared footer display clickable traderworkstation.com@gmail.com with zero [SUPPORT EMAIL] placeholders');
 
     // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');

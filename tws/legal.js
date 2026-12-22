@@ -13,7 +13,7 @@
     brandName:    'TraderWorkStation',                             // the name customers see
     address:      '[STREET ADDRESS, CITY], TX [ZIP]',              // mailing address where legal notices can be sent
     county:       '[COUNTY]',                                      // Texas county for court venue, e.g. Harris (write the name only)
-    email:        '[SUPPORT EMAIL]',                               // support + privacy-request email, e.g. support@yourdomain.com
+    email:        'traderworkstation.com@gmail.com',               // support + privacy-request email
     effective:    'November 25, 2026',                             // change this date each time you edit the legal pages
     hosting:      '[United States data center: St. Louis, New York or Seattle]', // where your Contabo server is, e.g. "a United States data center (St. Louis, Missouri)"
     aiProvider:   'Google (Gemini API)'                            // who powers the chat assistant

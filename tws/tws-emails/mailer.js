@@ -114,7 +114,7 @@ async function sendViaWebhook({ to, subject, text, html, replyTo, attachments })
     subject: String(subject || ''),
     text: String(text || ''),
     html: html ? replaceCidWithPublicUrl(html) : '',
-    replyTo: String(replyTo || process.env.MAIL_REPLY_TO || '').trim(),
+    replyTo: String(replyTo || process.env.MAIL_REPLY_TO || process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com').trim(),
     attachments: encodeWebhookAttachments(attachments),
   };
   let res;
@@ -161,7 +161,7 @@ async function sendMail({ to, subject, text, html, replyTo, attachments }) {
       text,
       html,
       attachments: buildAttachments(html, attachments),
-      replyTo: replyTo || process.env.MAIL_REPLY_TO || undefined,
+      replyTo: replyTo || process.env.MAIL_REPLY_TO || process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com',
     });
   }
 
@@ -184,7 +184,7 @@ async function sendMail({ to, subject, text, html, replyTo, attachments }) {
         text,
         html: resendHtml,
         attachments: resendAtt.length ? resendAtt : undefined,
-        reply_to: replyTo || process.env.MAIL_REPLY_TO || undefined,
+        reply_to: replyTo || process.env.MAIL_REPLY_TO || process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com',
       }),
     });
     if (!res.ok) {

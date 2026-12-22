@@ -407,7 +407,7 @@
         h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.'),
         h('div', { class: 'social-row', style: 'display:flex;gap:10px;align-items:center' }, socialLink(), youtubeLink())),
       col('Platform', [['/subscriptions.html', 'Subscription Plans'], ['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'My Subscriptions'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
-      col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['/faq.html', 'FAQ']]),
+      col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['mailto:traderworkstation.com@gmail.com', 'traderworkstation.com@gmail.com'], ['/faq.html', 'FAQ']]),
       col('Legal', [['/privacy.html', 'Privacy Policy'], ['/terms.html', 'Terms of Service'], ['/refund-policy.html', 'Refund Policy'], ['/risk-disclosure.html', 'Risk Disclosure']])),
       h('div', { class: 'footer-bottom' }, h('div', { text: '© 2026 Trader WorkStation. All rights reserved.' }), h('div', {}, h('div', { text: 'Trading involves substantial risk of loss. Educational use only, not financial advice.' }))))));
 
