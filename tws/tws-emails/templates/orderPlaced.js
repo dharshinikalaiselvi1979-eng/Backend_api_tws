@@ -2,8 +2,40 @@
 const S = require('./_shared');
 
 module.exports = function buildOrderPlaced(d) {
-  const o = d.order;
+  const o = d.order || {};
   const ordNo = S.formatOrderNo(o.id);
+  const hasOrder = Boolean(ordNo);
+  if (!hasOrder) {
+    const subject = 'Trader WorkStation – Your Orders';
+    const preheader = 'View your orders and purchases in your Trader WorkStation account.';
+    const intro = 'Thank you for being with Trader WorkStation. You can view your order history and purchases in your account at any time.';
+    const headerHtml = S.brandHeader(d, { badgeText: 'ORDERS', badgeTone: 'blue', accentColor: S.COLORS.blue });
+    const bodyHtml = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td style="padding-bottom:16px;">
+<h1 style="margin:0 0 8px 0;font-size:25px;line-height:1.25;font-weight:900;color:${S.COLORS.text};font-family:${S.FONT};">Your Trader WorkStation Orders</h1>
+<div style="font-size:15px;font-weight:700;color:${S.COLORS.text};margin-bottom:8px;font-family:${S.FONT};">Hello ${S.esc(d.customerName)},</div>
+<div style="font-size:14px;line-height:1.65;color:${S.COLORS.body};font-family:${S.FONT};">${S.esc(intro)}</div>
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.calloutBox({ title: 'ORDER HISTORY', text: 'Only orders placed with your email address appear in your account. Open your orders page below to check your purchases.', toneName: 'blue' })}
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.ctaButton({ label: 'VIEW YOUR ORDERS →', url: d.L.orders })}
+</td></tr>
+<tr><td style="font-size:14px;line-height:1.6;color:${S.COLORS.body};font-family:${S.FONT};">
+Thank you for visiting Trader WorkStation.<br>
+<strong style="color:${S.COLORS.text};">The Trader WorkStation Team</strong>
+</td></tr>
+</table>`;
+    const text = S.buildPlainText({
+      greeting: `Hello ${d.customerName},`,
+      intro: [intro],
+      sections: [{ heading: 'ORDER HISTORY', lines: ['Only orders placed with your email address appear in your account.'] }],
+      cta: { label: 'VIEW YOUR ORDERS', url: d.L.orders },
+      closing: ['Thank you for visiting Trader WorkStation.', 'The Trader WorkStation Team'],
+    });
+    return { subject, html: S.wrapDocument(d, { subject, preheader, headerHtml, bodyHtml }), text };
+  }
   const prod = o.product || 'Trader WorkStation Product';
   const ordDate = S.formatDate(o.date);
   const ordStatus = o.orderStatus || (o.isRenewal ? 'Subscription Extended' : 'Confirmed');

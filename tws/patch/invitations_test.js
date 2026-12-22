@@ -100,7 +100,7 @@ async function run() {
     ok(Array.isArray(dNath.templates) && dNath.templates.length === 12, 'All 12 active template cards accessible to Nathan role');
     ok(dAdm.publicSiteUrl === 'https://store.traderworkstation.example', 'Uses PUBLIC_SITE_URL and ignores tunnel/localhost');
 
-    // Preview every template: zero localhost, zero trycloudflare, zero personal gmail
+    // Preview every template: zero localhost, zero trycloudflare, zero personal gmail, zero sample order/device data, and zero paid download links
     let cleanPreviews = true;
     for (const tpl of dAdm.templates) {
       const prev = await fetch(B2 + '/api/admin/invitations/preview?template=' + encodeURIComponent(tpl.id), { headers: admAuth }).then((r) => r.json());
@@ -109,12 +109,16 @@ async function run() {
         cleanPreviews = false;
         console.error('Leak in preview:', tpl.id);
       }
+      if (/TWS-1042|\$49\.00|Institutional Order Flow Mastery|pi_sample_1042|re_sample_1042|Chrome on Windows|activate\.html|\/download\//i.test(blob)) {
+        cleanPreviews = false;
+        console.error('Sample data or paid file link leaked in preview:', tpl.id);
+      }
       if (tpl.id === 'welcome' && !blob.includes('https://store.traderworkstation.example')) {
         cleanPreviews = false;
         console.error('Missing PUBLIC_SITE_URL in welcome preview');
       }
     }
-    ok(cleanPreviews, 'All 12 previews use PUBLIC_SITE_URL with zero localhost/tunnel/personal email leaks');
+    ok(cleanPreviews, 'All 12 previews use PUBLIC_SITE_URL with zero localhost/sample-order/paid-link leaks');
 
     // Single send + duplicate block + explicit resend
     const send1 = await fetch(B2 + '/api/admin/invitations/send', {
@@ -177,16 +181,16 @@ async function run() {
     ok(tzPrev.status === 200, 'Live session preview safely falls back if SESSION_TIMEZONE is invalid');
     if (prevTz === undefined) delete process.env.SESSION_TIMEZONE; else process.env.SESSION_TIMEZONE = prevTz;
 
-    for (const sensitive of ['orderPlaced', 'paymentReceived', 'paymentFailed', 'packSent', 'orderCompleted', 'refundVerified', 'refundIssued', 'refundNotVerified']) {
+    for (const nonSafe of ['signedIn', 'orderPlaced', 'paymentReceived', 'paymentFailed', 'packSent', 'orderCompleted', 'refundVerified', 'refundIssued', 'refundNotVerified']) {
       const rAll = await fetch(B2 + '/api/admin/invitations/send', {
         method: 'POST',
         headers: admAuth,
-        body: JSON.stringify({ template: sensitive, mode: 'all_users' }),
+        body: JSON.stringify({ template: nonSafe, mode: 'all_users' }),
       });
-      ok(rAll.status === 400, 'All users requires SEND ALL confirmation phrase for: ' + sensitive);
+      ok(rAll.status === 400, 'All users requires SEND ALL confirmation phrase for: ' + nonSafe);
     }
 
-    // Verify All users (5 users): separate individual webhook calls + early stop on Gmail 100/day quota error + sent/failed summary
+    // Verify All users (5 users): separate individual webhook calls, recipient-only order isolation (zero cross-customer/sample/paid leaks), & Gmail 100/day quota stop
     const { spawn } = require('child_process');
     const bulkTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-inv-bulk-'));
     const bulkData = path.join(bulkTmp, 'data');
@@ -194,16 +198,30 @@ async function run() {
     fs.writeFileSync(path.join(bulkTmp, '.env.mock'), '');
     fs.writeFileSync(path.join(bulkData, 'store.json'), JSON.stringify({
       users: [
-        { id: 1, email: 'u1@example.com', name: 'User One' },
-        { id: 2, email: 'u2@example.com', name: 'User Two' },
-        { id: 3, email: 'u3@example.com', name: 'User Three' },
-        { id: 4, email: 'u4@example.com', name: 'User Four' },
-        { id: 5, email: 'u5@example.com', name: 'User Five' },
+        { id: 1, email: 'u1@example.com', name: 'User One', created_at: '2026-10-01T12:00:00.000Z' },
+        { id: 2, email: 'u2@example.com', name: 'User Two', created_at: '2026-10-02T12:00:00.000Z' },
+        { id: 3, email: 'u3@example.com', name: 'User Three', created_at: '2026-10-03T12:00:00.000Z' },
+        { id: 4, email: 'u4@example.com', name: 'User Four', created_at: '2026-10-04T12:00:00.000Z' },
+        { id: 5, email: 'u5@example.com', name: 'User Five', created_at: '2026-10-05T12:00:00.000Z' },
       ],
-      orders: [], reviews: [], codes: [], posts: [], strategies: [], inbox: [], outbox: [], sessions: [], registrations: [], logins: [],
+      orders: [
+        {
+          id: 101,
+          email: 'u1@example.com',
+          customer_name: 'User One',
+          amount: 9900,
+          status: 'paid',
+          token: 'tok_u1_only_secret',
+          items: [{ id: 'vwap-pro', name: 'VWAP Pro', quantity: 1 }],
+          created_at: '2026-12-01T10:00:00.000Z',
+          paid_at: '2026-12-01T10:05:00.000Z',
+        },
+      ],
+      reviews: [], codes: [], posts: [], strategies: [], inbox: [], outbox: [], sessions: [], registrations: [], logins: [],
     }));
     const bulkWebhooks = [];
     let whQuotaCalls = 0;
+    let simulateQuotaAt = 0;
     const quotaHook = http.createServer((req, res) => {
       let body = '';
       req.on('data', (c) => (body += c));
@@ -211,7 +229,7 @@ async function run() {
         whQuotaCalls++;
         const payload = JSON.parse(body || '{}');
         bulkWebhooks.push(payload);
-        if (whQuotaCalls >= 3) {
+        if (simulateQuotaAt > 0 && whQuotaCalls >= simulateQuotaAt) {
           res.statusCode = 200;
           return res.end('Error: Service invoked too many times for one day: email.');
         }
@@ -252,23 +270,39 @@ async function run() {
       }
       const bulkMeta = await fetch(bulkBase + '/api/admin/invitations', { headers: { Authorization: 'Bearer adm_bulk_1' } }).then((r) => r.json());
       const welcomeTpl = bulkMeta.templates.find((t) => t.id === 'welcome');
+      const signTpl = bulkMeta.templates.find((t) => t.id === 'signedIn');
       const orderTpl = bulkMeta.templates.find((t) => t.id === 'orderPlaced');
       ok(bulkMeta.allUsersCount === 5
         && bulkMeta.templates.every((t) => t.allowAllUsers === true)
         && welcomeTpl.requiresTypedConfirm === false
+        && signTpl.requiresTypedConfirm === true
         && orderTpl.requiresTypedConfirm === true,
-      'Invitations metadata reports allUsersCount=5, allows All users on every card, and marks order/payment/download/refund cards as SEND ALL protected');
+      'Invitations metadata reports allUsersCount=5, allows All users on every card, and marks every non-welcome/non-live card as SEND ALL protected');
 
-      // Confirm sensitive template succeeds when confirmPhrase === "SEND ALL"
-      const orderAllOk = await fetch(bulkBase + '/api/admin/invitations/send', {
+      // 1) Privacy & accuracy check: send packSent to All users with SEND ALL
+      const packAllOk = await fetch(bulkBase + '/api/admin/invitations/send', {
         method: 'POST',
         headers: { Authorization: 'Bearer adm_bulk_1', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ template: 'orderPlaced', mode: 'all_users', confirmPhrase: 'SEND ALL' }),
+        body: JSON.stringify({ template: 'packSent', mode: 'all_users', confirmPhrase: 'SEND ALL' }),
       }).then((r) => r.json());
-      // Note: quotaHook succeeds for calls 1..2, hits quota at 3..4, stops before 5
-      ok(orderAllOk.ok && orderAllOk.summary.sent === 2 && orderAllOk.summary.failed === 3 && orderAllOk.summary.dailyLimitReached === true && orderAllOk.notSent.length === 3, 'Order template All users works with SEND ALL and stops cleanly on Gmail daily quota');
+      const mailU1 = bulkWebhooks.find((w) => w.to === 'u1@example.com');
+      const nonBuyerMails = bulkWebhooks.filter((w) => w.to !== 'u1@example.com');
+      const u1Body = (mailU1 && (mailU1.html + '\n' + mailU1.text)) || '';
+      const nonBuyerIsolated = nonBuyerMails.length === 4 && nonBuyerMails.every((m) => {
+        const b = (m.html || '') + '\n' + (m.text || '');
+        return !/TWS-101|\$99\.00|VWAP Pro|tok_u1_only_secret|TWS-1042|\$49\.00|activate\.html|\/download\//i.test(b)
+          && Array.isArray(m.attachments) && m.attachments.length === 0;
+      });
+      ok(packAllOk.ok
+        && packAllOk.summary.sent === 5
+        && mailU1 && u1Body.includes('#TWS-101') && u1Body.includes('VWAP Pro')
+        && Array.isArray(mailU1.attachments) && mailU1.attachments.length === 0
+        && nonBuyerIsolated,
+      'Buyer receives only their real order with no attachments; non-buyers receive zero order details, zero paid links, and zero sample data');
 
+      // 2) Quota stop check on welcome All users
       whQuotaCalls = 0;
+      simulateQuotaAt = 3;
       bulkWebhooks.length = 0;
       const bulkRes = await fetch(bulkBase + '/api/admin/invitations/send', {
         method: 'POST',

@@ -1409,11 +1409,7 @@ const INV_META = {
   'liveSession-day': { title: 'Live Session Day-Of Reminder', when: 'Sent on the morning of a scheduled live session', kind: 'Reminder' },
   'liveSession-soon': { title: 'Live Session 30-Min Reminder', when: 'Sent 30 minutes before a live session starts', kind: 'Reminder' },
 };
-const SENSITIVE_ALL_USERS_TEMPLATES = new Set([
-  'orderPlaced', 'paymentReceived', 'paymentFailed',
-  'packSent', 'orderCompleted',
-  'refundVerified', 'refundIssued', 'refundNotVerified',
-]);
+const SAFE_ALL_USERS_TEMPLATES = new Set(['welcome', 'liveSession-day', 'liveSession-soon']);
 const GMAIL_DAILY_LIMIT = 100;
 const QUOTA_ERR_RE = /too many times|daily limit|quota|rate limit|limit exceeded|429/i;
 const invRegistry = () => {
@@ -1424,7 +1420,7 @@ const invRegistry = () => {
     when: 'Triggered by event',
     kind: 'Template',
     allowAllUsers: true,
-    requiresTypedConfirm: SENSITIVE_ALL_USERS_TEMPLATES.has(id),
+    requiresTypedConfirm: !SAFE_ALL_USERS_TEMPLATES.has(id),
   }, INV_META[id] || {}));
 };
 const resolveSegment = seg => {
@@ -1484,6 +1480,57 @@ app.get('/api/admin/invitations/preview', nathan, (req, res) => {
     res.json({ template: tpl, subject: rendered.subject, html: rendered.html || '', text: rendered.text || '' });
   } catch (e) { err(res, 400, e.message || 'Could not preview template.'); }
 });
+const matchManualOrder = (tpl, email) => {
+  const target = String(email || '').trim().toLowerCase();
+  if (!target) return {};
+  const mine = (db.orders || [])
+    .filter(o => o && o.email && o.email.toLowerCase() === target)
+    .slice()
+    .sort((a, b) => String(b.paid_at || b.created_at || '').localeCompare(String(a.paid_at || a.created_at || '')));
+  let o = null;
+  if (tpl === 'orderPlaced' || tpl === 'paymentReceived') o = mine.find(x => isPaidLike(x)) || null;
+  else if (tpl === 'packSent' || tpl === 'orderCompleted') o = mine.find(x => x.status === 'paid') || null;
+  else if (tpl === 'paymentFailed') o = mine.find(x => x.status === 'pending' || x.status === 'failed') || null;
+  else if (tpl === 'refundVerified') o = mine.find(x => x.status === 'refund_requested') || null;
+  else if (tpl === 'refundIssued') o = mine.find(x => x.status === 'refunded') || null;
+  else if (tpl === 'refundNotVerified') o = mine.find(x => x.refund_request && x.refund_request.decision === 'revoked') || null;
+  if (!o) return {};
+  const site = safePublicUrl() || 'https://traderworkstation.com';
+  const ordMeta = {
+    id: o.id,
+    product: orderProductSummary(o),
+    amount: money(o.amount),
+    date: shortDate(o.paid_at || o.created_at),
+    cardBrand: o.card_brand || '',
+    cardLast4: o.card_last4 || '',
+    transactionId: o.payment_intent || '',
+    receiptUrl: o.receipt_url || '',
+    deliveryDate: shortDate(o.pack_sent_at || o.paid_at || o.created_at),
+    downloadDate: shortDate(o.downloaded_at || o.paid_at || o.created_at),
+    requestDate: shortDate((o.refund_request && o.refund_request.requested_at) || o.paid_at || o.created_at),
+    refundDate: shortDate((o.refund_request && o.refund_request.decided_at) || o.created_at),
+    refundReference: o.refund_id || '',
+    note: (o.refund_request && o.refund_request.decision_note) || o.admin_note || '',
+    orderUrl: o.status === 'paid' ? orderLink(o) : (site + '/dashboard.html'),
+  };
+  if (o.status === 'paid') Object.assign(ordMeta, buildSubEmailMeta(o));
+  return ordMeta;
+};
+const nextActiveSession = () => {
+  const pub = safePublicUrl() || 'https://traderworkstation.com';
+  const upcoming = (db.sessions || [])
+    .filter(s => s && !s.cancelled && new Date(s.start || s.startsAt || 0).getTime() > Date.now())
+    .slice()
+    .sort((a, b) => new Date(a.start || a.startsAt).getTime() - new Date(b.start || b.startsAt).getTime());
+  const s = upcoming[0];
+  if (!s) return null;
+  return {
+    id: s.id,
+    title: s.title || 'Live session with Nathan',
+    startsAt: new Date(s.start || s.startsAt).toISOString(),
+    joinUrl: s.joinUrl || (pub + '/live.html'),
+  };
+};
 app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
   try {
     if (!twsEmails || !twsEmails.sendManualTemplate) return err(res, 503, 'Email system not ready.');
@@ -1491,8 +1538,8 @@ app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
     const b = req.body || {}, tpl = String(b.template || '');
     if (!invRegistry().some(t => t.id === tpl)) return err(res, 400, 'Unknown template.');
     const mode = b.mode === 'all_users' ? 'all_users' : (b.mode === 'segment' ? 'segment' : 'single');
-    if (mode !== 'single' && SENSITIVE_ALL_USERS_TEMPLATES.has(tpl) && String(b.confirmPhrase || '').trim() !== 'SEND ALL') {
-      return err(res, 400, 'Please type SEND ALL to send order, payment, download, or refund emails to all users.');
+    if (mode !== 'single' && !SAFE_ALL_USERS_TEMPLATES.has(tpl) && String(b.confirmPhrase || '').trim() !== 'SEND ALL') {
+      return err(res, 400, 'Please type SEND ALL to send this email template to all users.');
     }
     let recipients = [], segLabel = '';
     if (mode === 'all_users') {
@@ -1511,6 +1558,7 @@ app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
     }
     const results = [];
     let dailyLimitReached = false;
+    const liveSess = (tpl === 'liveSession-day' || tpl === 'liveSession-soon') ? nextActiveSession() : null;
     const batchSize = mode === 'single' ? 1 : 4;
     for (let i = 0; i < recipients.length; i += batchSize) {
       if (dailyLimitReached) {
@@ -1521,7 +1569,12 @@ app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
       }
       const chunk = recipients.slice(i, i + batchSize);
       const chunkOut = await Promise.all(chunk.map(async r => {
-        const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, forceResend: !!b.forceResend, segment: segLabel });
+        const uRec = db.users.find(u => u.email && u.email.toLowerCase() === r.email) || null;
+        const extra = tpl === 'welcome' && uRec && uRec.created_at
+          ? { registrationDate: shortDate(uRec.created_at) }
+          : (tpl === 'signedIn' && uRec && uRec.last_login ? { time: shortDate(uRec.last_login) } : {});
+        const order = matchManualOrder(tpl, r.email);
+        const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, order, session: liveSess, extra, forceResend: !!b.forceResend, segment: segLabel });
         return { recipient: r.email, status: out.status || (out.sent ? 'sent' : 'failed'), reason: out.reason || '', error: out.error || '' };
       }));
       for (const item of chunkOut) {

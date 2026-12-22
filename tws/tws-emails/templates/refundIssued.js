@@ -4,8 +4,38 @@ const S = require('./_shared');
 const REFUND_STEPS = ['Refund requested', 'Under review', 'Refund processed'];
 
 module.exports = function buildRefundIssued(d) {
-  const o = d.order;
+  const o = d.order || {};
   const ordNo = S.formatOrderNo(o.id);
+  if (!ordNo) {
+    const subject = 'Refund Information – Trader WorkStation';
+    const preheader = 'Check your refund status and billing history in your Trader WorkStation account.';
+    const intro = 'If a refund has been processed for an order on your account, you can verify its status on your Trader WorkStation orders page.';
+    const headerHtml = S.brandHeader(d, { badgeText: 'REFUND INFO', badgeTone: 'green', accentColor: S.COLORS.green });
+    const bodyHtml = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td style="padding-bottom:16px;">
+<h1 style="margin:0 0 8px 0;font-size:25px;line-height:1.25;font-weight:900;color:${S.COLORS.text};font-family:${S.FONT};">Refund Status &amp; Billing</h1>
+<div style="font-size:15px;font-weight:700;color:${S.COLORS.text};margin-bottom:8px;font-family:${S.FONT};">Hello ${S.esc(d.customerName)},</div>
+<div style="font-size:14px;line-height:1.65;color:${S.COLORS.body};font-family:${S.FONT};">${S.esc(intro)}</div>
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.calloutBox({ title: 'YOUR ORDERS PAGE', text: 'Only orders placed with your email address show refund status and billing details in your account.', toneName: 'blue' })}
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.ctaButton({ label: 'VIEW YOUR ORDERS →', url: d.L.orders })}
+</td></tr>
+<tr><td style="font-size:14px;line-height:1.6;color:${S.COLORS.body};font-family:${S.FONT};">
+Thank you.<br>
+<strong style="color:${S.COLORS.text};">The Trader WorkStation Team</strong>
+</td></tr>
+</table>`;
+    const text = S.buildPlainText({
+      greeting: `Hello ${d.customerName},`,
+      intro: [intro],
+      cta: { label: 'VIEW YOUR ORDERS', url: d.L.orders },
+      closing: ['Thank you.', 'The Trader WorkStation Team'],
+    });
+    return { subject, html: S.wrapDocument(d, { subject, preheader, headerHtml, bodyHtml }), text };
+  }
   const prod = o.product || 'Trader WorkStation Product';
   const refDate = S.formatDate(o.refundDate || o.date);
   const refCode = o.refundReference || o.refundId || '';

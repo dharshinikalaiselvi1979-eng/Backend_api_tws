@@ -65,29 +65,6 @@ function isLiveReminder(template) {
   return template === 'liveSession-day' || template === 'liveSession-soon';
 }
 
-function publicOrderSample(siteUrl) {
-  const site = String(siteUrl || 'https://traderworkstation.com').replace(/\/+$/, '');
-  return {
-    id: 'TWS-1042',
-    product: 'Institutional Order Flow Mastery',
-    amount: '$49.00',
-    orderStatus: 'Confirmed',
-    cardBrand: 'Visa',
-    cardLast4: '4242',
-    date: 'Dec 1, 2026',
-    transactionId: 'pi_sample_1042',
-    deliveryDate: 'Dec 1, 2026',
-    downloadDate: 'Dec 1, 2026',
-    requestDate: 'Dec 2, 2026',
-    refundStatus: 'Under review',
-    refundDate: 'Dec 3, 2026',
-    refundReference: 're_sample_1042',
-    reason: 'Duplicate subscription order requested within refund window',
-    orderUrl: site + '/find-orders.html',
-    isFirstOrder: true,
-  };
-}
-
 function buildManualPayload(template, user, opts = {}) {
   const publicSite = String(process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
   const safeSite = publicSite && !/^https?:\/\/(localhost|127\.0\.0\.1)|trycloudflare\.com|ngrok/i.test(publicSite)
@@ -108,21 +85,15 @@ function buildManualPayload(template, user, opts = {}) {
     return { subject: r.subject, text: r.text, html: null };
   }
 
-  const extra = Object.assign({
-    publicOnly: true,
-    time: 'Dec 7, 2026, 10:30 AM',
-    device: 'Chrome on Windows',
-    location: 'Recognized session',
-    registrationDate: 'Dec 1, 2026',
-  }, opts.extra || {});
+  const extra = Object.assign({ publicOnly: true }, opts.extra || {});
   if (opts.preview) extra.previewLogoUrl = '/images/tws-logo.png';
-  const sampleOrder = Object.assign(publicOrderSample(safeSite), opts.order || {});
-  return render(template, { user, order: sampleOrder, extra });
+  const order = opts.order && typeof opts.order === 'object' ? opts.order : {};
+  return render(template, { user, order, extra });
 }
 
 function renderPublicPreview(template, opts = {}) {
-  const user = { name: opts.name || 'Alex Trader', email: opts.email || 'member@traderworkstation.com' };
-  return buildManualPayload(template, user, Object.assign({}, opts, { preview: true }));
+  const user = { name: opts.name || 'Trader WorkStation Member', email: opts.email || 'member@traderworkstation.com' };
+  return buildManualPayload(template, user, Object.assign({}, opts, { preview: true, order: {} }));
 }
 
 async function sendManualTemplate({ template, to, name, order, session, extra, forceResend, segment }) {
@@ -133,7 +104,7 @@ async function sendManualTemplate({ template, to, name, order, session, extra, f
     return { skipped: true, reason: 'already_sent', status: 'skipped', recipient: cleanEmail };
   }
   const user = { name: name || cleanEmail.split('@')[0], email: cleanEmail };
-  const payload = buildManualPayload(template, user, { order, session, extra });
+  const payload = buildManualPayload(template, user, { order: order || {}, session, extra });
   try {
     const result = await sendMail({ to: cleanEmail, subject: payload.subject, html: payload.html || undefined, text: payload.text });
     const status = result && result.dryRun ? 'dry-run' : 'sent';

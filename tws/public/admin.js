@@ -1513,8 +1513,8 @@
     }
 
     function openSend(tpl) {
-      var SENSITIVE = { orderPlaced: 1, paymentReceived: 1, paymentFailed: 1, packSent: 1, orderCompleted: 1, refundVerified: 1, refundIssued: 1, refundNotVerified: 1 };
-      var needsTypedConfirm = tpl.requiresTypedConfirm !== undefined ? !!tpl.requiresTypedConfirm : !!SENSITIVE[tpl.id];
+      var SAFE_ALL = { welcome: 1, 'liveSession-day': 1, 'liveSession-soon': 1 };
+      var needsTypedConfirm = tpl.requiresTypedConfirm !== undefined ? !!tpl.requiresTypedConfirm : !SAFE_ALL[tpl.id];
       var userCount = state && typeof state.allUsersCount === 'number' ? state.allUsersCount : 0;
       var dailyLimit = (state && state.gmailDailyLimit) || 100;
       var sentToday = (state && state.sentToday) || 0;
@@ -1528,7 +1528,7 @@
       var msg = h('p', { class: 'msg', role: 'status' });
       var singleWrap = h('div', {}, h('label', { text: 'Recipient email' }), emailInp);
       var warnBox = needsTypedConfirm
-        ? h('p', { class: 'msg bad', style: 'margin:8px 0 0', text: 'Warning: Order, payment, download, and refund emails normally go only to the customer concerned. Sending to All users will require typing SEND ALL.' })
+        ? h('p', { class: 'msg bad', style: 'margin:8px 0 0', text: 'Warning: This is not a Welcome or Live Session email. Users without a matching order will only receive a general notice without order details or paid files, and you will need to type SEND ALL.' })
         : null;
       var allUsersInfo = h('div', { style: 'display:none;margin-top:10px' },
         h('p', { class: 'note', style: 'margin:0', text: userCount + ' user' + (userCount === 1 ? '' : 's') + ' will each receive a separate personalized email, so nobody sees others\' addresses.' }),
@@ -1561,7 +1561,7 @@
           ? {
             title: 'Confirm Send: ' + tpl.title,
             text: 'Email: ' + tpl.title + '\nRecipients: ' + userCount + ' ' + (userCount === 1 ? 'person' : 'people') + ' (separate email to each person).'
-              + (needsTypedConfirm ? '\n\nWARNING: This is an order, payment, download, or refund email. Every signed-in user will receive it.' : '')
+              + (needsTypedConfirm ? '\n\nWARNING: Every signed-in user will receive this email. Users without a matching order receive a general notice without order details or paid files.' : '')
               + (userCount > dailyLimit ? '\n\nNote: Your Gmail script allows ' + dailyLimit + ' recipients a day, so anyone beyond that limit will not be sent.' : ''),
             promptLabel: needsTypedConfirm ? ('Type SEND ALL to confirm sending to ' + userCount + ' ' + (userCount === 1 ? 'person' : 'people')) : '',
             promptPlaceholder: needsTypedConfirm ? 'SEND ALL' : '',

@@ -3,7 +3,8 @@ const S = require('./_shared');
 
 module.exports = function buildWelcome(d) {
   const u = d.user;
-  const regDate = S.formatDate(d.extra.registrationDate || u.created_at);
+  const regRaw = d.extra.registrationDate || u.created_at;
+  const regDate = regRaw ? S.formatDate(regRaw) : '';
   const subject = 'Welcome to Trader WorkStation – Your Trading Journey Starts Here';
   const preheader = 'Your account is ready. Explore your Trader WorkStation experience.';
   const intro1 = "We're delighted to have you with us. Your account has been successfully created, and you can now explore our collection of trading guides, indicators and learning resources.";
@@ -50,8 +51,8 @@ module.exports = function buildWelcome(d) {
 ${S.detailsTable('YOUR ACCOUNT', [
   ['Account', u.email],
   ['Status', 'Successfully registered', 'green'],
-  ['Registration date', regDate],
-])}
+  regDate ? ['Registration date', regDate] : null,
+].filter(Boolean))}
 </td></tr>
 
 <tr><td style="padding-bottom:18px;">
@@ -77,8 +78,8 @@ Thank you for choosing Trader WorkStation.<br>
         lines: [
           `- Account: ${u.email}`,
           '- Status: Successfully registered',
-          `- Registration date: ${regDate}`,
-        ],
+          regDate ? `- Registration date: ${regDate}` : null,
+        ].filter(Boolean),
       },
       { heading: 'YOUR NEXT STEP', lines: [nextStep] },
     ],

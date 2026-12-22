@@ -4,8 +4,39 @@ const S = require('./_shared');
 const SUBSCRIPTION_ACTIVATION_STEPS = ['Order placed', 'Payment confirmed', 'Subscription active', 'Pack sent', 'Ready to download'];
 
 module.exports = function buildPackSent(d) {
-  const o = d.order;
+  const o = d.order || {};
   const ordNo = S.formatOrderNo(o.id);
+  if (!ordNo) {
+    const subject = 'Trader WorkStation – Product Access Information';
+    const preheader = 'Manage your purchases and active subscriptions in your account dashboard.';
+    const intro = 'When you purchase a Trader WorkStation product, your files and subscription details become available inside your account dashboard.';
+    const headerHtml = S.brandHeader(d, { badgeText: 'PRODUCT ACCESS', badgeTone: 'blue', accentColor: S.COLORS.blue });
+    const bodyHtml = `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td style="padding-bottom:16px;">
+<h1 style="margin:0 0 8px 0;font-size:25px;line-height:1.25;font-weight:900;color:${S.COLORS.text};font-family:${S.FONT};">Access Your Purchases</h1>
+<div style="font-size:15px;font-weight:700;color:${S.COLORS.text};margin-bottom:8px;font-family:${S.FONT};">Hello ${S.esc(d.customerName)},</div>
+<div style="font-size:14px;line-height:1.65;color:${S.COLORS.body};font-family:${S.FONT};">${S.esc(intro)}</div>
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.calloutBox({ title: 'ACCOUNT ACCESS', text: 'Only customers with a paid, active order can download product files from their dashboard.', toneName: 'blue' })}
+</td></tr>
+<tr><td style="padding-bottom:18px;">
+${S.ctaButton({ label: 'OPEN YOUR DASHBOARD →', url: d.L.account })}
+</td></tr>
+<tr><td style="font-size:14px;line-height:1.6;color:${S.COLORS.body};font-family:${S.FONT};">
+If you need help with your account, contact our support team.<br>
+<strong style="color:${S.COLORS.text};">The Trader WorkStation Team</strong>
+</td></tr>
+</table>`;
+    const text = S.buildPlainText({
+      greeting: `Hello ${d.customerName},`,
+      intro: [intro],
+      sections: [{ lines: ['Only customers with a paid, active order can download product files from their dashboard.'] }],
+      cta: { label: 'OPEN YOUR DASHBOARD', url: d.L.account },
+      closing: ['The Trader WorkStation Team'],
+    });
+    return { subject, html: S.wrapDocument(d, { subject, preheader, headerHtml, bodyHtml }), text };
+  }
   const prod = o.product || 'Trader WorkStation Pack';
   const delivDate = S.formatDate(o.deliveryDate || o.date);
   const subFrom = o.subscriptionFrom || '';
