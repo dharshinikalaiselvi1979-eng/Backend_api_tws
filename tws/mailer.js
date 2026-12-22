@@ -16,21 +16,26 @@ function getTransport() {
   return transport;
 }
 
+const { sendViaWebhook, webhookConfig } = require('./tws-emails/mailer');
+
 // html is optional: leave it out to send a plain-text email (used for live session reminders).
-async function sendMail({ to, subject, text, html }) {
+async function sendMail({ to, subject, text, html, replyTo, attachments }) {
   if (process.env.DRY_RUN === 'true') {
     console.log(`[DRY RUN] would send to ${to}: "${subject}"${html ? ' (with card)' : ' (plain text)'}`);
     return { dryRun: true };
   }
+  if (webhookConfig().configured) {
+    return sendViaWebhook({ to, subject, text, html, replyTo, attachments });
+  }
   const from = process.env.MAIL_FROM || process.env.SMTP_USER;
-  if (!from) throw new Error('Set MAIL_FROM (and the SMTP_ settings) in the .env file.');
+  if (!from) throw new Error('Set MAIL_WEBHOOK_URL/MAIL_WEBHOOK_SECRET or MAIL_FROM (and SMTP_ settings) in the .env file.');
   return getTransport().sendMail({
     from,
     to,
     subject,
     text,
     html,
-    replyTo: process.env.MAIL_REPLY_TO || undefined,
+    replyTo: replyTo || process.env.MAIL_REPLY_TO || undefined,
   });
 }
 

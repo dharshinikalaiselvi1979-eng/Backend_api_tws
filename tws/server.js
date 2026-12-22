@@ -27,7 +27,16 @@ if (!pg) { fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive
 const FILE = path.join(DATA, 'store.json');
 let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], customerSessions: [], reviews: [], notes: [], settings: {} };
 if (!pg) {
-  try { db = Object.assign(db, JSON.parse(fs.readFileSync(FILE, 'utf8'))); } catch { }
+  try {
+    const stored = JSON.parse(fs.readFileSync(FILE, 'utf8').replace(/^\uFEFF/, ''));
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) throw new Error('it does not hold shop data');
+    db = Object.assign(db, stored);
+  } catch (e) {
+    if (e.code !== 'ENOENT') {
+      console.error('STOPPED to protect your data. Could not read ' + FILE + ' (' + e.message + ').\nThe file has NOT been changed. Keep a copy of it, then repair it or restore your last backup.');
+      process.exit(1);
+    }
+  }
 }
 const save = () => {
   if (pg) return;
@@ -106,7 +115,8 @@ const refundUntil = o => new Date(new Date(o.paid_at).getTime() + REFUND_DAYS * 
 const refundable = o => o.status === 'paid' && o.paid_at && new Date() < refundUntil(o);
 const slugify = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
 
-// ---- email: Resend if configured, always logged in the outbox (never breaks checkout) ----
+// ---- email: Mail webhook / SMTP / Resend if configured, always logged in the outbox (never breaks checkout) ----
+const { sendViaWebhook, webhookConfig } = require('./tws-emails/mailer');
 let smtpT = null;
 const smtpTransport = () => smtpT || (smtpT = require('nodemailer').createTransport({
   host: process.env.SMTP_HOST, port: +process.env.SMTP_PORT || 587,
@@ -124,7 +134,12 @@ async function mail(to, subject, text, html, attachments) {
     return rec;
   }
   const from = process.env.MAIL_FROM || (process.env.SMTP_USER ? 'Trader WorkStation <' + process.env.SMTP_USER + '>' : 'Trader WorkStation <onboarding@resend.dev>');
-  if (process.env.SMTP_HOST) {
+  if (webhookConfig().configured) {
+    try {
+      await sendViaWebhook({ to, subject, text, html, attachments: att });
+      rec.sent = true;
+    } catch (e) { rec.error = String(e && e.message ? e.message : e).slice(0, 200); }
+  } else if (process.env.SMTP_HOST) {
     try {
       await smtpTransport().sendMail({
         from, to, subject, text, html,
@@ -913,19 +928,29 @@ app.post('/api/inbox', async (req, res, next) => {
   } catch (e) { next(e); }
 });
 
+const linkBase = req => {
+  const urls = [process.env.BASE_URL, process.env.SITE_URL].map(v => String(v || '').trim().replace(/\/+$/, '')).filter(v => /^https?:\/\//i.test(v));
+  const pub = urls.find(v => !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(v));
+  if (pub) return pub;
+  const host = req.get('host') || '';
+  if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) return urls[0] || (req.protocol + '://' + host);
+  return '';
+};
 // find my orders: emailed 30-minute link; the answer never reveals whether an email has orders
 app.post('/api/lookup', async (req, res, next) => {
   try {
     const email = String((req.body || {}).email || '').trim().toLowerCase();
     if (!validEmail(email)) return err(res, 400, 'Enter a valid email address.');
     if (limited('lk:' + req.ip, 5)) return err(res, 429, 'Too many requests. Please try again later.');
+    const site = linkBase(req);
+    if (!site) { console.error('Find my orders is off: set BASE_URL=https://your-domain in .env, then restart.'); return err(res, 503, 'We cannot send order links right now. Please contact us.'); }
     const ordersList = pg ? await pg.listOrders() : db.orders;
     if (ordersList.some(o => o.email.toLowerCase() === email && (isPaidLike(o) || o.status === 'refunded'))) {
       const t = crypto.randomBytes(20).toString('hex');
       const rec = { token: t, email, expires: new Date(Date.now() + 30 * 6e4).toISOString() };
       if (pg) await pg.createLookup(rec);
       else { db.lookups = db.lookups.filter(l => new Date(l.expires) > new Date()).concat(rec); save(); }
-      mail(email, 'Your Trader WorkStation orders', 'Open this link within 30 minutes to see your orders:\n' + baseUrl(req) + '/my-orders.html?t=' + t + '\n\nIf you did not ask for this, ignore this email.\n').catch(() => { });
+      mail(email, 'Your Trader WorkStation orders', 'Open this link within 30 minutes to see your orders:\n' + site + '/my-orders.html?t=' + t + '\n\nIf you did not ask for this, ignore this email.\n').catch(() => { });
     }
     res.json({ ok: true });
   } catch (e) { next(e); }
@@ -1122,12 +1147,19 @@ app.post('/api/auth/delete', async (req, res, next) => {
 });
 
 // ---- admin (strict admin-only) vs nathan (Nathan + Admin) ----
+const MAX_WRONG_TOK = 20;
+const tokenOf = req => (req.get('authorization') || '').replace(/^Bearer\s*/, '');
+const tokEq = (t, v) => { const a = Buffer.from(t), b = Buffer.from(v); return a.length === b.length && crypto.timingSafeEqual(a, b); };
+const tokRateKey = req => 'tok:' + String(req.ip || (req.socket && req.socket.remoteAddress) || 'unknown').replace(/^::ffff:/, '');
+const tokLockedOut = req => (hits.get(tokRateKey(req)) || []).filter(x => Date.now() - x < 36e5).length >= MAX_WRONG_TOK;
+const tooManyTok = res => err(res, 429, 'Too many wrong tries. Please wait an hour.');
+const wrongToken = (req, res, t) => { if (t) limited(tokRateKey(req), MAX_WRONG_TOK); err(res, 401, 'Unauthorized'); };
 const admin = (req, res, next) => {
-  const t = (req.get('authorization') || '').replace(/^Bearer /, '');
-  const a = Buffer.from(t), b = Buffer.from(ADMIN);
-  if (a.length === b.length && crypto.timingSafeEqual(a, b)) { req.actor = 'Admin'; return next(); }
+  if (tokLockedOut(req)) return tooManyTok(res);
+  const t = tokenOf(req);
+  if (t && tokEq(t, ADMIN)) { req.actor = 'Admin'; return next(); }
   if (t && typeof NATHAN === 'string' && tokEq(t, NATHAN)) return err(res, 403, 'Forbidden: admin access required.');
-  err(res, 401, 'Unauthorized');
+  wrongToken(req, res, t);
 };
 // ---- Nathan's dashboard: his own login (NATHAN_TOKEN, or auto-made in data/nathan-token.txt); the main admin token also works ----
 let NATHAN = process.env.NATHAN_TOKEN;
@@ -1138,13 +1170,12 @@ if (!NATHAN) {
   if (!pg) fs.writeFileSync(NTOKFILE, NATHAN);
   else console.warn('  !! NATHAN_TOKEN env var is missing in STORAGE_MODE=postgres; generated an ephemeral token for this run.');
 }
-const tokEq = (t, v) => { const a = Buffer.from(t), b = Buffer.from(v); return a.length === b.length && crypto.timingSafeEqual(a, b); };
 const nathan = (req, res, next) => {
-  const t = (req.get('authorization') || '').replace(/^Bearer /, '');
+  if (tokLockedOut(req)) return tooManyTok(res);
+  const t = tokenOf(req);
   if (t && tokEq(t, NATHAN)) { req.actor = 'Nathan'; return next(); }
   if (t && tokEq(t, ADMIN)) { req.actor = 'Admin'; return next(); }
-  if (limited('ntfail:' + req.ip, 20)) return err(res, 429, 'Too many wrong tries. Please wait an hour.');
-  err(res, 401, 'Unauthorized');
+  wrongToken(req, res, t);
 };
 const nOrder = o => {
   const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
@@ -1806,6 +1837,12 @@ app.get('/sitemap.xml', (req, res) => {
 });
 require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg });
 require('./customer-api')(app, { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser });
+// Backup copies (.bak, .before-..., .diff) are never served, even if one is left in /public.
+app.use((req, res, next) => {
+  let p = req.path; try { p = decodeURIComponent(p); } catch { }
+  if (/\.(bak\d*|diff)(?![a-z])|\.before-/i.test(p)) return res.status(404).sendFile(path.join(PUB, '404.html'));
+  next();
+});
 app.use(express.static(PUB, { extensions: ['html'] }));
 app.use((req, res) => {
   if (req.path.startsWith('/api/')) return err(res, 404, 'Not found');
@@ -1838,12 +1875,12 @@ function startServer() {
     console.log('  Stripe: ' + (live ? 'LIVE - real money' : 'test mode'));
     console.log('  Storage: ' + (pg ? 'Neon PostgreSQL (STORAGE_MODE=postgres)' : 'JSON (' + DATA + ')'));
     if (path.basename(ENV_PATH) !== '.env') console.log('  Env file: ' + path.basename(ENV_PATH) + '   Data dir: ' + DATA);
-    console.log('  Email:  ' + (process.env.RESEND_API_KEY ? 'Resend enabled' : 'not set up (emails are saved in the admin Emails tab)'));
+    const mailDesc = webhookConfig().configured ? 'HTTPS mail webhook enabled' : process.env.SMTP_HOST ? 'SMTP (' + process.env.SMTP_HOST + ')' : process.env.RESEND_API_KEY ? 'Resend enabled' : 'not set up (emails are saved in the admin Emails tab)';
+    console.log('  Email:  ' + mailDesc);
     console.log('  Market ticker: ' + (process.env.TICKER === 'off' ? 'off' : 'crypto live (Binance); US stocks ' + (process.env.FINNHUB_API_KEY ? 'live (Finnhub)' : 'off - add FINNHUB_API_KEY, free at finnhub.io')));
     console.log('  Assistant: ' + (process.env.ASSISTANT === 'off' ? 'off' : (process.env.ASSISTANT_API_KEY || process.env.ANTHROPIC_API_KEY || process.env.OPENAI_API_KEY) ? 'AI answers on' : 'search mode (add ASSISTANT_API_KEY for free AI answers)'));
     console.log('  Google sign-in: ' + (process.env.GOOGLE_CLIENT_ID ? 'on' : 'off - add GOOGLE_CLIENT_ID (see GOOGLE-LOGIN-SETUP.txt)'));
     console.log('  YouTube OAuth:  ' + (liveMod && liveMod.youtubeStatus ? liveMod.youtubeStatus() : 'off'));
-    console.log('  Email: ' + (process.env.SMTP_HOST ? 'SMTP (' + process.env.SMTP_HOST + ')' : process.env.RESEND_API_KEY ? 'Resend' : 'not set up - emails are only saved in Admin > Emails'));
     console.log('  AI voice: ' + (process.env.OPENAI_API_KEY ? 'enabled' : 'not set up (you can still upload audio files)'));
     let envText = ''; try { envText = fs.readFileSync(ENV_PATH, 'utf8'); } catch { }
     const notes = sh.envProblems(envText);

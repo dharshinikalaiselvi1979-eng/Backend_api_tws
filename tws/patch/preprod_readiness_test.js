@@ -457,6 +457,170 @@ async function run() {
     const afterRefDl = await fetch(B + '/download/' + pub1.token + '/order-flow-mastery');
     ok(refApr.ok === true && stripeRefundCalls.length === 1 && afterRefDl.status === 403,
       'Refund approval executes Stripe refund and immediately blocks downloads (403)');
+
+    // 9. Backup files return 404, wrong Admin/Nathan tokens rate-limit per proxy IP without global lockout,
+    // Find my orders rejects missing BASE_URL/SITE_URL on non-localhost Host, and corrupt store.json stops startup safely
+    const bak1 = await fetch(B + '/index.html.bak');
+    const bak2 = await fetch(B + '/server.js.diff');
+    const bak3 = await fetch(B + '/page.js.before-email-seq');
+    ok(bak1.status === 404 && bak2.status === 404 && bak3.status === 404,
+      'Backup/diff/before-* paths return 404');
+
+    const badIp = '203.0.113.55';
+    const goodIp = '203.0.113.88';
+    for (let i = 0; i < 20; i++) {
+      await fetch(B + '/api/admin/orders', { headers: { Authorization: 'Bearer wrong_adm_' + i, 'X-Forwarded-For': badIp } });
+    }
+    const lockedAdm = await fetch(B + '/api/admin/orders', { headers: Object.assign({ 'X-Forwarded-For': badIp }, admHeaders) });
+    const lockedNath = await fetch(B + '/api/nathan/data', { headers: Object.assign({ 'X-Forwarded-For': badIp }, nathHeaders) });
+    const otherAdm = await fetch(B + '/api/admin/orders', { headers: Object.assign({ 'X-Forwarded-For': goodIp }, admHeaders) });
+    const otherNath = await fetch(B + '/api/nathan/data', { headers: Object.assign({ 'X-Forwarded-For': goodIp }, nathHeaders) });
+    ok(lockedAdm.status === 429 && lockedNath.status === 429 && otherAdm.status === 200 && otherNath.status === 200,
+      'Wrong Admin/Nathan logins lock out attacker proxy IP (429 even with right token) without locking out other visitors');
+
+    const prevBase = process.env.BASE_URL;
+    const prevSite = process.env.SITE_URL;
+    process.env.BASE_URL = '';
+    process.env.SITE_URL = '';
+    const hostSpoofRes = await new Promise((resolve, reject) => {
+      const urlObj = new URL(B + '/api/lookup');
+      const r = http.request({
+        hostname: urlObj.hostname,
+        port: urlObj.port,
+        path: urlObj.pathname,
+        method: 'POST',
+        headers: { Host: 'evil.example', 'Content-Type': 'application/json' },
+      }, resp => {
+        resp.resume();
+        resp.on('end', () => resolve(resp.statusCode));
+      });
+      r.on('error', reject);
+      r.end(JSON.stringify({ email: 'trader@example.com' }));
+    });
+    if (prevBase === undefined) delete process.env.BASE_URL; else process.env.BASE_URL = prevBase;
+    if (prevSite === undefined) delete process.env.SITE_URL; else process.env.SITE_URL = prevSite;
+    ok(hostSpoofRes === 503, 'Find my orders refuses untrusted Host header (503) when BASE_URL/SITE_URL are unset');
+
+    const { spawnSync } = require('child_process');
+    const badDataDir = path.join(tmp, 'bad-data');
+    fs.mkdirSync(badDataDir, { recursive: true });
+    const corruptStore = path.join(badDataDir, 'store.json');
+    fs.writeFileSync(corruptStore, '{corrupt json!!!');
+    const startBad = spawnSync(process.execPath, [path.join(twsDir, 'server.js')], {
+      env: Object.assign({}, process.env, { DATA_DIR: badDataDir, STORAGE_MODE: 'json' }),
+      encoding: 'utf8',
+    });
+    ok(startBad.status === 1 && /STOPPED to protect your data/.test(startBad.stderr || '') && fs.readFileSync(corruptStore, 'utf8') === '{corrupt json!!!',
+      'Corrupt data/store.json stops startup with exit code 1 without overwriting the file');
+
+    // 10. MAIL_WEBHOOK_URL + MAIL_WEBHOOK_SECRET HTTPS POST transport (follows redirects, only "ok" = sent,
+    // replaces cid images from PUBLIC_SITE_URL, sends attachments as {filename, type, content base64}, never logs secret)
+    const webhookHits = [];
+    let webhookMode = 'redirect_302_ok';
+    const mailWebhookSrv = http.createServer((req, res) => {
+      let body = '';
+      req.on('data', c => { body += c; });
+      req.on('end', () => {
+        if (req.method === 'POST' && req.url === '/hook') {
+          webhookHits.push(JSON.parse(body));
+          if (webhookMode === 'redirect_302_ok') {
+            res.writeHead(302, { Location: '/echo-ok' });
+            return res.end();
+          }
+          if (webhookMode === 'redirect_307_ok') {
+            res.writeHead(307, { Location: '/final-post' });
+            return res.end();
+          }
+          if (webhookMode === 'not_ok_200') {
+            res.writeHead(200, { 'Content-Type': 'text/plain' });
+            return res.end('error: unauthorized wh_secret_top_secret');
+          }
+          res.writeHead(500, { 'Content-Type': 'text/plain' });
+          return res.end('boom wh_secret_top_secret');
+        }
+        if (req.method === 'GET' && req.url === '/echo-ok') {
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          return res.end('ok');
+        }
+        if (req.method === 'POST' && req.url === '/final-post') {
+          webhookHits.push(JSON.parse(body));
+          res.writeHead(200, { 'Content-Type': 'text/plain' });
+          return res.end('ok');
+        }
+        res.writeHead(404);
+        res.end('not found');
+      });
+    });
+    await new Promise(r => mailWebhookSrv.listen(0, '127.0.0.1', r));
+    const whMailer = require(path.join(twsDir, 'tws-emails', 'mailer.js'));
+    const prevWhUrl = process.env.MAIL_WEBHOOK_URL;
+    const prevWhSec = process.env.MAIL_WEBHOOK_SECRET;
+    const prevPubSite = process.env.PUBLIC_SITE_URL;
+    const prevReplyTo = process.env.MAIL_REPLY_TO;
+    const prevSmtpHost = process.env.SMTP_HOST;
+    process.env.MAIL_WEBHOOK_URL = 'http://127.0.0.1:' + mailWebhookSrv.address().port + '/hook';
+    process.env.MAIL_WEBHOOK_SECRET = 'wh_secret_top_secret';
+    process.env.PUBLIC_SITE_URL = 'https://backend-api-tws-twva.onrender.com';
+    process.env.MAIL_REPLY_TO = 'nvallinger@traderworkstation.com';
+    process.env.SMTP_HOST = '127.0.0.1'; // must be bypassed when webhook is set
+
+    try {
+      const smtpCountBefore = smtpInbox.length;
+      const whRes = await whMailer.sendMail({
+        to: ['one@example.com', 'two@example.com'],
+        subject: 'Webhook Test With CID & ZIP',
+        text: 'Plain body',
+        html: '<img src="cid:' + whMailer.LOGO_CID + '"><p>Hello</p>',
+        attachments: [{ filename: 'pack.zip', path: dummyZipPath }],
+      });
+      const firstHit = webhookHits[0] || {};
+      ok(whRes.webhook === true
+        && !smtpInbox.some(m => m.to.includes('one@example.com') || m.to.includes('two@example.com'))
+        && firstHit.secret === 'wh_secret_top_secret'
+        && firstHit.to === 'one@example.com, two@example.com'
+        && firstHit.replyTo === 'nvallinger@traderworkstation.com'
+        && !firstHit.html.includes('cid:')
+        && firstHit.html.includes('https://backend-api-tws-twva.onrender.com/images/tws-logo.png')
+        && Array.isArray(firstHit.attachments) && firstHit.attachments.length === 1
+        && firstHit.attachments[0].filename === 'pack.zip'
+        && firstHit.attachments[0].type === 'application/zip'
+        && Buffer.compare(Buffer.from(firstHit.attachments[0].content, 'base64'), dummyBuf) === 0,
+        'MAIL_WEBHOOK sends JSON via POST (bypassing SMTP), follows 302 redirect, replaces cid from PUBLIC_SITE_URL, and encodes base64 attachments');
+
+      webhookMode = 'redirect_307_ok';
+      const wh307 = await fetch(B + '/api/inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '203.0.113.101' },
+        body: JSON.stringify({ kind: 'contact', name: 'Hook Contact', email: 'hookcontact@example.com', message: 'Testing server.js mail() webhook', website: '' }),
+      });
+      await new Promise(r => setTimeout(r, 150));
+      const outboxBeforeErr = await fetch(B + '/api/admin/outbox', { headers: admHeaders }).then(r => r.json());
+      const inboxHookRec = outboxBeforeErr.find(m => m.to === 'hookcontact@example.com');
+      ok(wh307.status === 200 && inboxHookRec && inboxHookRec.sent === true
+        && !smtpInbox.some(m => m.to.includes('hookcontact@example.com')),
+        'server.js mail() uses MAIL_WEBHOOK and follows 307 redirects cleanly');
+
+      webhookMode = 'not_ok_200';
+      const failWebhookInv = await fetch(B + '/api/admin/invitations/send', {
+        method: 'POST',
+        headers: admHeaders,
+        body: JSON.stringify({ template: 'welcome', mode: 'single', email: 'hookfail@example.com' }),
+      }).then(r => r.json());
+      const outboxAfterErr = await fetch(B + '/api/admin/outbox', { headers: admHeaders }).then(r => r.json());
+      const failRec = outboxAfterErr.find(m => m.to === 'hookfail@example.com');
+      ok(failWebhookInv.results[0].status === 'failed'
+        && failRec && failRec.sent === false
+        && !JSON.stringify(failWebhookInv).includes('wh_secret_top_secret')
+        && !JSON.stringify(failRec).includes('wh_secret_top_secret'),
+        'Non-"ok" webhook response is recorded as failed without exposing MAIL_WEBHOOK_SECRET');
+    } finally {
+      if (prevWhUrl === undefined) delete process.env.MAIL_WEBHOOK_URL; else process.env.MAIL_WEBHOOK_URL = prevWhUrl;
+      if (prevWhSec === undefined) delete process.env.MAIL_WEBHOOK_SECRET; else process.env.MAIL_WEBHOOK_SECRET = prevWhSec;
+      if (prevPubSite === undefined) delete process.env.PUBLIC_SITE_URL; else process.env.PUBLIC_SITE_URL = prevPubSite;
+      if (prevReplyTo === undefined) delete process.env.MAIL_REPLY_TO; else process.env.MAIL_REPLY_TO = prevReplyTo;
+      if (prevSmtpHost === undefined) delete process.env.SMTP_HOST; else process.env.SMTP_HOST = prevSmtpHost;
+      await new Promise(r => mailWebhookSrv.close(r));
+    }
   } finally {
     await new Promise(r => srv.close(r));
     await new Promise(r => mockStripe.close(r));

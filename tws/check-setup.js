@@ -19,10 +19,14 @@ console.log('\nChecking your email setup...\n');
 if (fs.existsSync(path.join(__dirname, '.env'))) ok('.env file found');
 else fix('There is no ".env" file. Copy ".env.example" to a new file named ".env" and fill it in.');
 
-for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
-  const v = process.env[key];
-  if (!v || /example\.com|your-app-password/.test(v)) fix(`${key} is empty or still the example value in .env`);
-  else ok(`${key} is set`);
+if (String(process.env.MAIL_WEBHOOK_URL || '').trim() && String(process.env.MAIL_WEBHOOK_SECRET || '').trim()) {
+  ok('MAIL_WEBHOOK_URL and MAIL_WEBHOOK_SECRET are set');
+} else {
+  for (const key of ['SMTP_HOST', 'SMTP_USER', 'SMTP_PASS', 'MAIL_FROM']) {
+    const v = process.env[key];
+    if (!v || /example\.com|your-app-password/.test(v)) fix(`${key} is empty or still the example value in .env`);
+    else ok(`${key} is set`);
+  }
 }
 
 if (process.env.DRY_RUN === 'true') fix('DRY_RUN=true in .env means nothing is really sent. Change it to DRY_RUN=false.');
