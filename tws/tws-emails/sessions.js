@@ -11,6 +11,22 @@ function setDbProvider(fn) {
   dbProvider = fn;
 }
 
+function isUnsafeReminderHost(url) {
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok/i.test(String(url || '').trim());
+}
+
+function resolveReminderJoinUrl(adminJoinUrl) {
+  const adm = String(adminJoinUrl || '').trim();
+  if (/^https?:\/\//i.test(adm) && !isUnsafeReminderHost(adm)) return adm;
+  const pub = String(process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(pub) && !isUnsafeReminderHost(pub)) return pub + '/live.html';
+  const envJoin = String(process.env.LIVE_JOIN_URL || '').trim();
+  if (/^https?:\/\//i.test(envJoin) && !isUnsafeReminderHost(envJoin)) return envJoin;
+  const base = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(base) && !isUnsafeReminderHost(base)) return base + '/live.html';
+  return 'https://traderworkstation.com/live.html';
+}
+
 async function getUpcomingSessions() {
   let db = null;
   if (typeof dbProvider === 'function') {
@@ -29,7 +45,8 @@ async function getUpcomingSessions() {
   if (!db) {
     const file = path.join(__dirname, 'data', 'live-sessions.json');
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
+      const items = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return Array.isArray(items) ? items.map(s => Object.assign({}, s, { joinUrl: resolveReminderJoinUrl(s && s.joinUrl) })) : [];
     } catch (e) {
       return [];
     }
@@ -37,7 +54,6 @@ async function getUpcomingSessions() {
 
   const rawMembers = (db.inbox || []).filter(m => m && m.kind === 'live' && m.email);
   const sStart = x => x.start || x.startsAt || '';
-  const now = new Date();
 
   // Active / upcoming scheduled sessions
   const sessions = (db.sessions || [])
@@ -56,7 +72,7 @@ async function getUpcomingSessions() {
         id,
         title: x.title || 'Live session with Nathan',
         startsAt: new Date(sStart(x)).toISOString(),
-        joinUrl: process.env.LIVE_JOIN_URL || (process.env.BASE_URL ? `${process.env.BASE_URL.replace(/\/$/, '')}/live.html` : 'http://localhost:3000/live.html'),
+        joinUrl: resolveReminderJoinUrl(x.joinUrl),
         timezone: x.tz || process.env.SESSION_TIMEZONE || 'Asia/Kolkata',
         members
       };

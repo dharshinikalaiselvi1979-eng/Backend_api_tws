@@ -344,6 +344,62 @@ async function run() {
       fs.rmSync(bulkTmp, { recursive: true, force: true });
     }
 
+    // Automatic day-of and 30-min reminders use Admin joinUrl, never localhost, and fall back to PUBLIC_SITE_URL + /live.html
+    const twsEmailsMod = require(path.join(twsDir, 'tws-emails'));
+    const prevBaseUrl = process.env.BASE_URL;
+    const prevLiveJoin = process.env.LIVE_JOIN_URL;
+    const prevPubUrl = process.env.PUBLIC_SITE_URL;
+    const prevDayHour = process.env.DAY_OF_REMINDER_HOUR;
+    const prevDry = process.env.DRY_RUN;
+    const prevEmailLog = process.env.EMAIL_LOG_FILE;
+    process.env.EMAIL_LOG_FILE = path.join(tmp, 'rem-sent-log.json');
+    process.env.DRY_RUN = 'false';
+    process.env.BASE_URL = 'http://localhost:3000';
+    process.env.PUBLIC_SITE_URL = 'https://store.traderworkstation.example';
+    delete process.env.LIVE_JOIN_URL;
+    process.env.DAY_OF_REMINDER_HOUR = '0';
+    const fixedNow = new Date('2026-12-22T10:00:00.000Z');
+    const mockDb = {
+      sessions: [
+        { id: 901, title: 'Admin Link Session', start: new Date(fixedNow.getTime() + 20 * 60000).toISOString(), tz: 'UTC', joinUrl: 'https://zoom.us/j/tws-admin-room', cancelled: false },
+        { id: 902, title: 'Fallback Public Session', start: new Date(fixedNow.getTime() + 180 * 60000).toISOString(), tz: 'UTC', joinUrl: '', cancelled: false },
+        { id: 903, title: 'Blocked Dev Link Session', start: new Date(fixedNow.getTime() + 240 * 60000).toISOString(), tz: 'UTC', joinUrl: 'http://localhost:3000/secret', cancelled: false },
+      ],
+      inbox: [
+        { kind: 'live', sessionId: 901, name: 'Member A', email: 'm901@example.com' },
+        { kind: 'live', sessionId: 902, name: 'Member B', email: 'm902@example.com' },
+        { kind: 'live', sessionId: 903, name: 'Member C', email: 'm903@example.com' },
+      ],
+    };
+    const sentBeforeRem = sent.length;
+    twsEmailsMod.setDbProvider(() => mockDb);
+    try {
+      const upList = await twsEmailsMod.getUpcomingSessions();
+      const s901 = upList.find((x) => x.id === '901');
+      const s902 = upList.find((x) => x.id === '902');
+      const s903 = upList.find((x) => x.id === '903');
+      ok(s901 && s901.joinUrl === 'https://zoom.us/j/tws-admin-room'
+        && s902 && s902.joinUrl === 'https://store.traderworkstation.example/live.html'
+        && s903 && s903.joinUrl === 'https://store.traderworkstation.example/live.html',
+      'getUpcomingSessions uses Admin joinUrl, falls back to PUBLIC_SITE_URL + /live.html, and never returns localhost');
+      await twsEmailsMod.runRemindersOnce(fixedNow);
+      const remSent = sent.slice(sentBeforeRem);
+      const r901 = remSent.find((m) => m.to.includes('m901@example.com'));
+      const r902 = remSent.find((m) => m.to.includes('m902@example.com'));
+      const r903 = remSent.find((m) => m.to.includes('m903@example.com'));
+      ok(r901 && r901.raw.includes('https://zoom.us/j/tws-admin-room')
+        && r902 && r902.raw.includes('https://store.traderworkstation.example/live.html') && !/localhost/i.test(r902.raw)
+        && r903 && r903.raw.includes('https://store.traderworkstation.example/live.html') && !/localhost/i.test(r903.raw),
+      'Automatic day-of and 30-minute reminders deliver Admin joinUrl or PUBLIC_SITE_URL + /live.html without localhost');
+    } finally {
+      process.env.BASE_URL = prevBaseUrl;
+      if (prevLiveJoin !== undefined) process.env.LIVE_JOIN_URL = prevLiveJoin;
+      process.env.PUBLIC_SITE_URL = prevPubUrl;
+      if (prevDayHour === undefined) delete process.env.DAY_OF_REMINDER_HOUR; else process.env.DAY_OF_REMINDER_HOUR = prevDayHour;
+      process.env.DRY_RUN = prevDry;
+      if (prevEmailLog === undefined) delete process.env.EMAIL_LOG_FILE; else process.env.EMAIL_LOG_FILE = prevEmailLog;
+    }
+
     // Failed send status check (unreachable SMTP port)
     process.env.DRY_RUN = 'false';
     const smtpPort = Number(process.env.SMTP_PORT);

@@ -1524,11 +1524,13 @@ const nextActiveSession = () => {
     .sort((a, b) => new Date(a.start || a.startsAt).getTime() - new Date(b.start || b.startsAt).getTime());
   const s = upcoming[0];
   if (!s) return null;
+  const admJoin = String(s.joinUrl || '').trim();
+  const safeJoin = /^https?:\/\//i.test(admJoin) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok/i.test(admJoin) ? admJoin : '';
   return {
     id: s.id,
     title: s.title || 'Live session with Nathan',
     startsAt: new Date(s.start || s.startsAt).toISOString(),
-    joinUrl: s.joinUrl || (pub + '/live.html'),
+    joinUrl: safeJoin || (pub + '/live.html'),
   };
 };
 app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
