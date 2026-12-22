@@ -116,6 +116,13 @@ async function mail(to, subject, text, html, attachments) {
   const rec = { id: pg ? await nextId() : ++db.seq, to, subject, text, html: html || undefined, sent: false, error: '', created_at: now() }, att = attachments || [];
   if (att.length) rec.text += '\n[Attached: ' + att.map(a => a.filename).join(', ') + ']';
   db.outbox.push(rec); if (db.outbox.length > 200) db.outbox.shift();
+  if (process.env.DRY_RUN === 'true') {
+    console.log('[DRY RUN] would send to ' + to + ': "' + subject + '"');
+    rec.error = 'Dry run';
+    if (pg) { try { await pg.insertOutbox(rec); } catch { } }
+    else { try { save(); } catch { } }
+    return rec;
+  }
   const from = process.env.MAIL_FROM || (process.env.SMTP_USER ? 'Trader WorkStation <' + process.env.SMTP_USER + '>' : 'Trader WorkStation <onboarding@resend.dev>');
   if (process.env.SMTP_HOST) {
     try {
@@ -577,6 +584,20 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
       const ordersList = pg ? await pg.listOrders() : db.orders;
       const o = ordersList.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
       if (o && obj.payment_status === 'paid') await markPaid(o, obj, ev);
+    } else if (t === 'checkout.session.expired') {
+      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const o = ordersList.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
+      if (o && o.status === 'pending') {
+        if (pg) {
+          await pg.claimStripeEventAndRun(ev.id, t, async (c) => {
+            const updated = await pg.updateOrderFields(o.id, { status: 'expired' }, c);
+            if (updated) Object.assign(o, syncOrderCache(updated));
+            return { updated: true };
+          });
+        } else {
+          o.status = 'expired'; save();
+        }
+      }
     } else if (t === 'payment_intent.succeeded') {
       const ordersList = pg ? await pg.listOrders() : db.orders;
       const o = ordersList.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
