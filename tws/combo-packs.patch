@@ -1,0 +1,168 @@
+--- a/tws/server.js
++++ b/tws/server.js
+@@ -514,6 +514,14 @@
+ }
+ // Dollars-off per month (in cents) for longer plans. Keep the same table in public/rocket.js.
+ const PLAN_OFF_CENTS = { 6: 200, 12: 300 };
++// Combo packs: a flat saving (max $5, once per order) when every product in the combo is in the cart.
++// Only the biggest matching combo applies. Keep the same list in public/rocket.js.
++const COMBOS = [
++  { name: 'Starter Combo', ids: ['trader-psychology-discipline', 'risk-management-playbook'], off: 3 },
++  { name: 'Chart Reader Combo', ids: ['technical-analysis-blueprint', 'order-flow-mastery'], off: 4 },
++  { name: 'Active Trader Combo', ids: ['order-flow-mastery', 'scalping-day-trading', 'risk-management-playbook'], off: 5 }
++];
++const bestCombo = ids => COMBOS.filter(c => c.ids.every(id => ids.includes(id))).sort((a, b) => b.off - a.off)[0] || null;
+ function priceCart(saved, code) {
+   let subtotal = 0, total = 0; const lines = [];
+   for (const s of saved) {
+@@ -533,7 +541,21 @@
+     const usePriceId = !code && p.price_id && priceOverride() == null && months === 1;
+     lines.push(usePriceId ? { quantity: s.quantity, price: p.price_id } : { quantity: s.quantity, price_data: Object.assign({ currency: 'usd', unit_amount: unit }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name, description: String(p.stripe_description || p.description || p.tagline || '').slice(0, 500) } }) });
+   }
+-  return { lines, subtotal, total };
++  const combo = bestCombo(saved.map(s => s.id));
++  let comboOff = 0;
++  if (combo) {
++    // take the saving off one unit, preferring a single-licence line so no line has to be split
++    const pick = saved.map((s, i) => i).filter(i => combo.ids.includes(saved[i].id))
++      .sort((a, b) => (saved[a].quantity > 1) - (saved[b].quantity > 1) || saved[b].unitPackageCents - saved[a].unitPackageCents)[0];
++    const s = saved[pick], p = byId(s.id);
++    comboOff = Math.min(combo.off * 100, s.unitPackageCents - 50);
++    const data = amount => Object.assign({ currency: 'usd', unit_amount: amount }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name } });
++    const cut = { quantity: 1, price_data: data(s.unitPackageCents - comboOff) };
++    if (s.quantity === 1) lines[pick] = cut;
++    else { lines[pick] = { quantity: s.quantity - 1, price_data: data(s.unitPackageCents) }; lines.push(cut); }
++    s.amountCents -= comboOff; total -= comboOff;
++  }
++  return { lines, subtotal, total, combo: comboOff ? { name: combo.name, off: comboOff } : null };
+ }
+ 
+ // ---- product catalogue: Stripe Products are the source of truth (name, description, price, image, archive) ----
+@@ -700,7 +722,7 @@
+   const ci = cartItems((req.body || {}).items); if (ci.error) return err(res, 400, ci.error);
+   const f = findCode((req.body || {}).code); if (f.error || !f.code) return err(res, 400, f.error || 'Enter a code.');
+   const pr = priceCart(ci.saved, f.code);
+-  res.json({ ok: true, code: f.code.code, percent: f.code.percent, subtotal: pr.subtotal, total: pr.total });
++  res.json({ ok: true, code: f.code.code, percent: f.code.percent, subtotal: pr.subtotal, total: pr.total, combo: pr.combo });
+ });
+ 
+ app.post('/api/checkout', async (req, res) => {
+--- a/tws/public/page.js
++++ b/tws/public/page.js
+@@ -335,6 +335,32 @@
+         renderPlansCards();
+       }
+ 
++      function renderCombos() {
++        if (!bagBox) return;
++        var cards = T.COMBOS.map(function (c) {
++          var items = c.ids.map(function (id) { return all.filter(function (p) { return p.id === id; })[0]; });
++          if (items.some(function (p) { return !p; })) return null;
++          var months = 1, priceBox = h('div', { class: 'plan-price-block' });
++          function show() {
++            var full = items.reduce(function (t, p) { return t + T.planMonthly(p.price, months) * months; }, 0);
++            priceBox.textContent = '';
++            priceBox.appendChild(h('div', { class: 'plan-save' }, h('s', { text: T.money(full) }), h('span', { text: 'You save ' + T.money(c.off) })));
++            priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - c.off) }));
++          }
++          show();
++          return h('article', { class: 'plan-card sub-tier-galaxy' },
++            h('h3', { class: 'plan-dur-heading', text: c.name }),
++            h('ul', { class: 'plan-benefits' }, items.map(function (p) { return h('li', { text: p.name }); })),
++            h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + c.name, onchange: function () { months = Number(this.value); show(); } },
++              PRESETS.map(function (m) { return h('option', { value: String(m), text: m + (m === 1 ? ' month' : ' months') }); })),
++            priceBox,
++            h('div', { class: 'plan-actions' }, h('button', { type: 'button', class: 'plan-sub-btn', text: 'Add Combo to Cart',
++              onclick: function () { items.forEach(function (p) { T.add(p.id, 1, months); }); } })));
++        }).filter(Boolean);
++        if (cards.length) bagBox.parentNode.insertBefore(h('section', { style: 'margin:28px 0' }, h('h2', { text: 'Combo Packs' }),
++          h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px' }, cards)), bagBox);
++      }
++
+       function renderBagSummary() {
+         if (!bagBox) return;
+         var listItems = T.items ? T.items() : [];
+@@ -373,7 +399,8 @@
+             .catch(function (er) { bagDiscount = null; status(codeMsg, er.message, false); });
+         } });
+         var payMsg = h('p', { class: 'msg', role: 'alert', style: 'margin:6px 0 0' });
+-        var finalCents = bagDiscount ? bagDiscount.total : subCents;
++        var combo = T.bestCombo(listItems.map(function (x) { return x.id; }));
++        var finalCents = bagDiscount ? bagDiscount.total : subCents - (combo ? combo.off * 100 : 0);
+         var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg, bagDiscount ? bagDiscount.code : ''); } });
+ 
+         bagBox.appendChild(h('div', { class: 'sub-bag-head' },
+@@ -382,6 +409,7 @@
+             h('div', { class: 'note', style: 'color:#94a3b8', text: 'Each product keeps its own duration and license count.' })),
+           h('button', { type: 'button', class: 'btn-sm ghost', text: 'Open Side Cart', onclick: function () { if (T.openCart) T.openCart(); } })));
+         bagBox.appendChild(rowsEl);
++        if (combo) bagBox.appendChild(h('div', { class: 'plan-save' }, h('span', { text: combo.name + ': you save ' + T.money(combo.off) })));
+         if (bagDiscount) status(codeMsg, 'Code ' + bagDiscount.code + ' applied (−' + bagDiscount.percent + '%): ' + T.cents(bagDiscount.total), true);
+         bagBox.appendChild(h('div', { class: 'sub-bag-foot' },
+           h('div', {}, h('div', { class: 'sub-bag-code' }, codeInp, applyBtn), codeMsg),
+@@ -408,6 +436,7 @@
+       if (sInp) sInp.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); renderRail(); });
+       window.addEventListener('tws-cart', renderBagSummary);
+       renderRail();
++      renderCombos();
+       renderBagSummary();
+     }).catch(function () {
+       plansGrid.textContent = '';
+--- a/tws/public/rocket.js
++++ b/tws/public/rocket.js
+@@ -313,12 +313,14 @@
+         h('div', { class: 'cart-item-controls' }, h('button', { class: 'cart-qty-btn', 'aria-label': 'Remove one', onclick: function () { setQty(id, cur.qty - 1); } }, '−'),
+           h('span', { class: 'cart-qty-num', text: String(cur.qty) }), h('button', { class: 'cart-qty-btn', 'aria-label': 'Add one', onclick: function () { setQty(id, cur.qty + 1); } }, '+'))));
+     });
++    var combo = bestCombo(ids);
++    if (combo) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + money(combo.off) })));
+     badge.textContent = count; badge.style.display = count ? '' : 'none';
+     if (applied) {
+       totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Subtotal' }), h('span', { text: cents(applied.subtotal) })));
+-      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total) })));
++      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total - (applied.combo ? applied.combo.off : 0)) })));
+       totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(applied.total) })));
+-    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: money(total) })));
++    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: money(total - (combo ? combo.off : 0)) })));
+     payBtn.disabled = !ids.length;
+   }
+   function applyCode() {
+@@ -429,6 +431,12 @@
+   }
+   var PLAN_OFF = { 6: 2, 12: 3 };
+   function planMonthly(price, m) { return Math.max(0.5, Number(price) - (PLAN_OFF[m] || 0)); }
+-  window.TWS = { planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
++  var COMBOS = [
++    { name: 'Starter Combo', ids: ['trader-psychology-discipline', 'risk-management-playbook'], off: 3 },
++    { name: 'Chart Reader Combo', ids: ['technical-analysis-blueprint', 'order-flow-mastery'], off: 4 },
++    { name: 'Active Trader Combo', ids: ['order-flow-mastery', 'scalping-day-trading', 'risk-management-playbook'], off: 5 }
++  ];
++  function bestCombo(ids) { return COMBOS.filter(function (c) { return c.ids.every(function (id) { return ids.indexOf(id) > -1; }); }).sort(function (a, b) { return b.off - a.off; })[0] || null; }
++  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
+   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
+ })();
+--- a/tws/patch/subscription_dates_test.js
++++ b/tws/patch/subscription_dates_test.js
+@@ -484,7 +484,7 @@
+     const stripeLineOk = pkgSess.line_items_params['line_items[0][quantity]'] === '2'
+       && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '55200'
+       && pkgSess.line_items_params['line_items[1][quantity]'] === '1'
+-      && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '14000'
++      && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '13600'
+       && pkgSess.line_items_params['line_items[2][quantity]'] === '1'
+       && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '22200';
+ 
+@@ -510,11 +510,11 @@
+     const pkgPaidAt = pkgOrderPub.paid_at;
+     const pkgPartner = await fetch(base + '/api/partner/customers/' + pkgOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+     ok(stripeLineOk
+-      && pkgOrderPub.amount === (110400 + 14000 + 22200)
++      && pkgOrderPub.amount === (110400 + 13600 + 22200)
+       && pkgOrderPub.licenses.length === 4
+       && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 110400
+       && pkgOrderPub.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 12)
+-      && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 14000
++      && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 13600
+       && pkgOrderPub.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 4)
+       && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 22200
+       && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 6)

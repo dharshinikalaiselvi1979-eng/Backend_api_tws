@@ -1,0 +1,158 @@
+--- a/tws/server.js
++++ b/tws/server.js
+@@ -512,12 +512,14 @@
+   if (c.max_uses && (c.used || 0) >= c.max_uses) return { error: 'That code has been used up.' };
+   return { code: c };
+ }
++// Dollars-off per month (in cents) for longer plans. Keep the same table in public/rocket.js.
++const PLAN_OFF_CENTS = { 6: 200, 12: 300 };
+ function priceCart(saved, code) {
+   let subtotal = 0, total = 0; const lines = [];
+   for (const s of saved) {
+     const p = byId(s.id), base = Math.round(p.price * 100);
+     const months = s._explicitDuration ? s.durationMonths : 1;
+-    const pkgBase = base * months;
++    const pkgBase = Math.max(50, base - (PLAN_OFF_CENTS[months] || 0)) * months;
+     const unit = code ? Math.max(50, Math.round(pkgBase * (100 - code.percent) / 100)) : pkgBase;
+     const lineSub = pkgBase * s.quantity;
+     const lineTot = unit * s.quantity;
+--- a/tws/public/page.js
++++ b/tws/public/page.js
+@@ -187,8 +187,8 @@
+         2: { cls: 'sub-tier-green', tag: 'Two-Month Access', badge: 'Short Term' },
+         3: { cls: 'sub-tier-purple', tag: 'Quarterly Plan', badge: 'Medium Term' },
+         4: { cls: 'sub-tier-purple', tag: 'Extended Quarter', badge: 'Medium Term' },
+-        6: { cls: 'sub-tier-galaxy', tag: 'Half-Year Access', badge: 'Long Term' },
+-        12: { cls: 'sub-tier-galaxy sub-tier-featured', tag: 'Full-Year Access', badge: 'Galaxy Annual', rec: 'Recommended' }
++        6: { cls: 'sub-tier-galaxy', tag: 'Half-Year Access', badge: 'Long Term', rec: 'Smart Saver' },
++        12: { cls: 'sub-tier-galaxy sub-tier-featured', tag: 'Full-Year Access', badge: 'Galaxy Annual', rec: 'Best Value' }
+       };
+       var activeProd = (focusId && all.filter(function (x) { return x.id === focusId || x.alias === focusId; })[0]) || all[0] || null;
+       var cardQtyMap = {};
+@@ -251,7 +251,11 @@
+         var meta = TIER_META[m];
+         var key = p.id + ':' + m;
+         var cardQty = cardQtyMap[key] || cardQtyMap[p.id + ':default'] || 1;
+-        var unitMo = Number(p.price || 0);
++        var fullMo = Number(p.price || 0);
++        var unitMo = T.planMonthly(fullMo, m);
++        var saveMo = fullMo - unitMo;
++        var saveEl = saveMo ? h('div', { class: 'plan-save' }) : null;
++        function showSave(q) { if (saveEl) { saveEl.textContent = ''; saveEl.appendChild(h('s', { text: T.money(fullMo * m * q) })); saveEl.appendChild(h('span', { text: 'You save ' + T.money(saveMo * m * q) })); } }
+         var msg = h('p', { class: 'msg', role: 'alert', style: 'margin:4px 0 0' });
+         var totalEl = h('div', { class: 'plan-total-amount', text: T.money(unitMo * m * cardQty) });
+         var eqEl = h('div', { class: 'plan-monthly-eq' }, h('strong', { text: T.money(unitMo) + ' / mo' }), h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
+@@ -261,6 +265,7 @@
+           cardQty = nq;
+           cardQtyMap[key] = nq;
+           totalEl.textContent = T.money(unitMo * m * cardQty);
++          showSave(cardQty);
+           eqEl.textContent = '';
+           eqEl.appendChild(h('strong', { text: T.money(unitMo) + ' / mo' }));
+           eqEl.appendChild(h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
+@@ -280,13 +285,14 @@
+           onclick: function () { T.add(p.id, cardQty, m); }
+         }, T.svg(T.ICON.cart(15)), h('span', { text: '+ Add to Cart' }));
+ 
++        showSave(cardQty);
+         return h('article', { class: 'plan-card ' + meta.cls },
+           h('div', { class: 'plan-card-top' },
+             h('span', { class: 'plan-tier-badge', text: meta.badge }),
+             meta.rec ? h('span', { class: 'plan-rec-ribbon', text: meta.rec }) : h('span', { style: 'font-size:.74rem;color:#94a3b8;font-weight:700', text: meta.tag })),
+           h('h3', { class: 'plan-dur-heading', text: m + (m === 1 ? ' Month' : ' Months') }),
+           h('div', { class: 'plan-prod-sub', text: p.name }),
+-          h('div', { class: 'plan-price-block' }, totalEl, eqEl),
++          h('div', { class: 'plan-price-block' }, saveEl, totalEl, eqEl),
+           h('div', { class: 'plan-card-qty' }, h('span', { text: 'Licenses / Quantity' }), step.el),
+           benUl,
+           h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg));
+@@ -347,7 +353,7 @@
+           var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
+           var dur = it.durationMonths != null ? it.durationMonths : 1;
+           var unitMonthlyCents = Math.round(Number(p.price || 0) * 100);
+-          var lineCents = unitMonthlyCents * (it.durationMonths != null ? dur : 1) * it.quantity;
++          var lineCents = Math.round(T.planMonthly(p.price, dur) * 100) * dur * it.quantity;
+           subCents += lineCents;
+           var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { bagDiscount = null; T.setMonths(it.id, Number(this.value)); } },
+             PRESETS.map(function (m) { return h('option', { value: String(m), selected: dur === m ? 'selected' : null, text: m + (m === 1 ? ' month' : ' months') }); }));
+--- a/tws/public/rocket.js
++++ b/tws/public/rocket.js
+@@ -301,9 +301,9 @@
+       var cur = normEntry(cart[id]);
+       if (!p || !cur) return;
+       var pkgMonths = cur.months != null ? cur.months : 1;
+-      var unitPkg = p.price * pkgMonths;
++      var unitPkg = planMonthly(p.price, pkgMonths) * pkgMonths;
+       total += unitPkg * cur.qty; count += cur.qty;
+-      var priceDesc = money(p.price) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
++      var priceDesc = money(planMonthly(p.price, pkgMonths)) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
+       var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
+         [1, 2, 3, 4, 6, 12].map(function (m) {
+           return h('option', { value: String(m), selected: pkgMonths === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
+@@ -427,6 +427,8 @@
+     buildAssistant();
+     products().then(render); render();
+   }
+-  window.TWS = { h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
++  var PLAN_OFF = { 6: 2, 12: 3 };
++  function planMonthly(price, m) { return Math.max(0.5, Number(price) - (PLAN_OFF[m] || 0)); }
++  window.TWS = { planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
+   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
+ })();
+--- a/tws/public/rocket.css
++++ b/tws/public/rocket.css
+@@ -2233,3 +2233,7 @@
+ html[data-cosmic="1"][data-theme="simple"] #dashboard .dash-chip:not(.ok):not(.bad):not(.hot){
+   background:rgba(79,70,229,.10);border-color:rgba(79,70,229,.30);color:#4338ca;
+ }
++
++.plan-save{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:.84rem}
++.plan-save s{color:#94a3b8}
++.plan-save span{padding:3px 10px;border-radius:999px;font-weight:800;color:#fff;background:linear-gradient(90deg,#10b981,#8b5cf6)}
+--- a/tws/patch/subscription_dates_test.js
++++ b/tws/patch/subscription_dates_test.js
+@@ -464,7 +464,7 @@
+       '1, 2, 3, 4, 6, and 12-month calendar math accurate and out-of-range durations rejected (400)');
+ 
+     // Multi-product order separating quantity vs durationMonths:
+-    // Item 1: order-flow-mastery ($49), quantity = 2 licenses, durationMonths = 12 => $49 * 12 = $588/seat, total $1,176.00 (117600c), 2 licence keys!
++    // Item 1: order-flow-mastery ($49), quantity = 2 licenses, durationMonths = 12 => $49 * 12 = $588/seat, total $1,176.00 (110400c), 2 licence keys!
+     // Item 2: technical-analysis-blueprint ($35), quantity = 1 license, durationMonths = 4 => $35 * 4 = $140/seat, total $140.00 (14000c), 1 licence key!
+     // Item 3: risk-management-playbook ($39), quantity = 1 license, durationMonths = 6 => $39 * 6 = $234/seat, total $234.00 (23400c), 1 licence key!
+     const pkgChk = await fetch(base + '/api/checkout', {
+@@ -482,11 +482,11 @@
+     const pkgSess = mockStripe.getSession(pkgSid);
+     const pkgOid = Number(pkgSess.client_reference_id);
+     const stripeLineOk = pkgSess.line_items_params['line_items[0][quantity]'] === '2'
+-      && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '58800'
++      && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '55200'
+       && pkgSess.line_items_params['line_items[1][quantity]'] === '1'
+       && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '14000'
+       && pkgSess.line_items_params['line_items[2][quantity]'] === '1'
+-      && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '23400';
++      && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '22200';
+ 
+     const evtPkg = JSON.stringify({
+       id: 'evt_sub_pkg_4_6_12',
+@@ -510,16 +510,16 @@
+     const pkgPaidAt = pkgOrderPub.paid_at;
+     const pkgPartner = await fetch(base + '/api/partner/customers/' + pkgOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+     ok(stripeLineOk
+-      && pkgOrderPub.amount === (117600 + 14000 + 23400)
++      && pkgOrderPub.amount === (110400 + 14000 + 22200)
+       && pkgOrderPub.licenses.length === 4
+-      && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 117600
++      && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 110400
+       && pkgOrderPub.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 12)
+       && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 14000
+       && pkgOrderPub.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 4)
+-      && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 23400
++      && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 22200
+       && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 6)
+-      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 117600,
+-      'Multi-product 4/6/12-month packages charge exact undiscounted Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute independent dates');
++      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 110400,
++      'Multi-product 4/6/12-month packages charge exact plan-discounted Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute independent dates');
+ 
+     // Refund webhook -> order & all products must NOT be treated as active subscriptions
+     const evtRef = JSON.stringify({

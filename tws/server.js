@@ -512,12 +512,23 @@ function findCode(raw) {
   if (c.max_uses && (c.used || 0) >= c.max_uses) return { error: 'That code has been used up.' };
   return { code: c };
 }
+// Dollars-off per month (in cents) for longer plans. Keep the same table in public/rocket.js.
+const PLAN_OFF_CENTS = { 6: 200, 12: 300 };
+// Combo packs: a flat saving (max $5, once per order) when every product in the combo is in the cart.
+// Only the biggest matching combo applies. Keep the same list in public/rocket.js.
+const COMBOS = [
+  { name: 'Starter Combo', ids: ['trader-psychology-discipline', 'risk-management-playbook'], off: 3 },
+  { name: 'Chart Reader Combo', ids: ['technical-analysis-blueprint', 'order-flow-mastery'], off: 4 },
+  { name: 'Active Trader Combo', ids: ['order-flow-mastery', 'scalping-day-trading', 'risk-management-playbook'], off: 5 },
+];
+const bestCombo = ids => COMBOS.filter(c => c.ids.every(id => ids.includes(id))).sort((a, b) => b.off - a.off)[0] || null;
+const linePriceData = (p, amount) => Object.assign({ currency: 'usd', unit_amount: amount }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name, description: String(p.stripe_description || p.description || p.tagline || '').slice(0, 500) } });
 function priceCart(saved, code) {
   let subtotal = 0, total = 0; const lines = [];
   for (const s of saved) {
     const p = byId(s.id), base = Math.round(p.price * 100);
     const months = s._explicitDuration ? s.durationMonths : 1;
-    const pkgBase = base * months;
+    const pkgBase = Math.max(50, base - (PLAN_OFF_CENTS[months] || 0)) * months;
     const unit = code ? Math.max(50, Math.round(pkgBase * (100 - code.percent) / 100)) : pkgBase;
     const lineSub = pkgBase * s.quantity;
     const lineTot = unit * s.quantity;
@@ -529,9 +540,22 @@ function priceCart(saved, code) {
     delete s._explicitDuration;
     // Use the synced Stripe Price ID directly when single-month undiscounted without override; otherwise use calculated package price_data.
     const usePriceId = !code && p.price_id && priceOverride() == null && months === 1;
-    lines.push(usePriceId ? { quantity: s.quantity, price: p.price_id } : { quantity: s.quantity, price_data: Object.assign({ currency: 'usd', unit_amount: unit }, p.stripe_id ? { product: p.stripe_id } : { product_data: { name: p.name, description: String(p.stripe_description || p.description || p.tagline || '').slice(0, 500) } }) });
+    lines.push(usePriceId ? { quantity: s.quantity, price: p.price_id } : { quantity: s.quantity, price_data: linePriceData(p, unit) });
   }
-  return { lines, subtotal, total };
+  const combo = bestCombo(saved.map(s => s.id));
+  let comboOff = 0;
+  if (combo) {
+    // take the saving off one unit, preferring a single-licence line so no line has to be split
+    const pick = saved.map((s, i) => i).filter(i => combo.ids.includes(saved[i].id))
+      .sort((a, b) => (saved[a].quantity > 1) - (saved[b].quantity > 1) || saved[b].unitPackageCents - saved[a].unitPackageCents)[0];
+    const s = saved[pick], p = byId(s.id);
+    comboOff = Math.min(combo.off * 100, s.unitPackageCents - 50);
+    const cut = { quantity: 1, price_data: linePriceData(p, s.unitPackageCents - comboOff) };
+    if (s.quantity === 1) lines[pick] = cut;
+    else { lines[pick] = { quantity: s.quantity - 1, price_data: linePriceData(p, s.unitPackageCents) }; lines.push(cut); }
+    s.amountCents -= comboOff; total -= comboOff;
+  }
+  return { lines, subtotal, total, combo: comboOff ? { name: combo.name, off: comboOff } : null };
 }
 
 // ---- product catalogue: Stripe Products are the source of truth (name, description, price, image, archive) ----
@@ -698,7 +722,7 @@ app.post('/api/discount', (req, res) => {
   const ci = cartItems((req.body || {}).items); if (ci.error) return err(res, 400, ci.error);
   const f = findCode((req.body || {}).code); if (f.error || !f.code) return err(res, 400, f.error || 'Enter a code.');
   const pr = priceCart(ci.saved, f.code);
-  res.json({ ok: true, code: f.code.code, percent: f.code.percent, subtotal: pr.subtotal, total: pr.total });
+  res.json({ ok: true, code: f.code.code, percent: f.code.percent, subtotal: pr.subtotal, total: pr.total, combo: pr.combo });
 });
 
 app.post('/api/checkout', async (req, res) => {

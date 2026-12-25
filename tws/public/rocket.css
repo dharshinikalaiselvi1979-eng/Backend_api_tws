@@ -2233,3 +2233,7 @@ html[data-cosmic="1"][data-theme="simple"] #dashboard .sub-item-row:hover{
 html[data-cosmic="1"][data-theme="simple"] #dashboard .dash-chip:not(.ok):not(.bad):not(.hot){
   background:rgba(79,70,229,.10);border-color:rgba(79,70,229,.30);color:#4338ca;
 }
+
+.plan-save{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:6px;font-size:.84rem}
+.plan-save s{color:#94a3b8}
+.plan-save span{padding:3px 10px;border-radius:999px;font-weight:800;color:#fff;background:linear-gradient(90deg,#10b981,#8b5cf6)}

@@ -301,9 +301,9 @@
       var cur = normEntry(cart[id]);
       if (!p || !cur) return;
       var pkgMonths = cur.months != null ? cur.months : 1;
-      var unitPkg = p.price * pkgMonths;
+      var unitPkg = planMonthly(p.price, pkgMonths) * pkgMonths;
       total += unitPkg * cur.qty; count += cur.qty;
-      var priceDesc = money(p.price) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
+      var priceDesc = money(planMonthly(p.price, pkgMonths)) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
       var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
         [1, 2, 3, 4, 6, 12].map(function (m) {
           return h('option', { value: String(m), selected: pkgMonths === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
@@ -313,12 +313,14 @@
         h('div', { class: 'cart-item-controls' }, h('button', { class: 'cart-qty-btn', 'aria-label': 'Remove one', onclick: function () { setQty(id, cur.qty - 1); } }, '−'),
           h('span', { class: 'cart-qty-num', text: String(cur.qty) }), h('button', { class: 'cart-qty-btn', 'aria-label': 'Add one', onclick: function () { setQty(id, cur.qty + 1); } }, '+'))));
     });
+    var combo = bestCombo(ids);
+    if (combo) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + money(combo.off) })));
     badge.textContent = count; badge.style.display = count ? '' : 'none';
     if (applied) {
       totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Subtotal' }), h('span', { text: cents(applied.subtotal) })));
-      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total) })));
+      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total - (applied.combo ? applied.combo.off : 0)) })));
       totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(applied.total) })));
-    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: money(total) })));
+    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: money(total - (combo ? combo.off : 0)) })));
     payBtn.disabled = !ids.length;
   }
   function applyCode() {
@@ -427,6 +429,14 @@
     buildAssistant();
     products().then(render); render();
   }
-  window.TWS = { h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
+  var PLAN_OFF = { 6: 2, 12: 3 };
+  function planMonthly(price, m) { return Math.max(0.5, Number(price) - (PLAN_OFF[m] || 0)); }
+  var COMBOS = [
+    { name: 'Starter Combo', ids: ['trader-psychology-discipline', 'risk-management-playbook'], off: 3 },
+    { name: 'Chart Reader Combo', ids: ['technical-analysis-blueprint', 'order-flow-mastery'], off: 4 },
+    { name: 'Active Trader Combo', ids: ['order-flow-mastery', 'scalping-day-trading', 'risk-management-playbook'], off: 5 }
+  ];
+  function bestCombo(ids) { return COMBOS.filter(function (c) { return c.ids.every(function (id) { return ids.indexOf(id) > -1; }); }).sort(function (a, b) { return b.off - a.off; })[0] || null; }
+  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
 })();

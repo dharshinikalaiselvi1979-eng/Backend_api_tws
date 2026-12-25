@@ -464,9 +464,9 @@ async function run() {
       '1, 2, 3, 4, 6, and 12-month calendar math accurate and out-of-range durations rejected (400)');
 
     // Multi-product order separating quantity vs durationMonths:
-    // Item 1: order-flow-mastery ($49), quantity = 2 licenses, durationMonths = 12 => $49 * 12 = $588/seat, total $1,176.00 (117600c), 2 licence keys!
-    // Item 2: technical-analysis-blueprint ($35), quantity = 1 license, durationMonths = 4 => $35 * 4 = $140/seat, total $140.00 (14000c), 1 licence key!
-    // Item 3: risk-management-playbook ($39), quantity = 1 license, durationMonths = 6 => $39 * 6 = $234/seat, total $234.00 (23400c), 1 licence key!
+    // Item 1: order-flow-mastery ($49 -> $46/mo on 12-mo plan), quantity = 2 licenses, durationMonths = 12 => $46 * 12 = $552/seat (110400c), 2 licence keys!
+    // Item 2: technical-analysis-blueprint ($35), quantity = 1 license, durationMonths = 4 => $140 - $4 Chart Reader Combo = $136 (13600c), 1 licence key!
+    // Item 3: risk-management-playbook ($39 -> $37/mo on 6-mo plan), quantity = 1 license, durationMonths = 6 => $37 * 6 = $222 (22200c), 1 licence key!
     const pkgChk = await fetch(base + '/api/checkout', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -482,11 +482,11 @@ async function run() {
     const pkgSess = mockStripe.getSession(pkgSid);
     const pkgOid = Number(pkgSess.client_reference_id);
     const stripeLineOk = pkgSess.line_items_params['line_items[0][quantity]'] === '2'
-      && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '58800'
+      && pkgSess.line_items_params['line_items[0][price_data][unit_amount]'] === '55200'
       && pkgSess.line_items_params['line_items[1][quantity]'] === '1'
-      && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '14000'
+      && pkgSess.line_items_params['line_items[1][price_data][unit_amount]'] === '13600'
       && pkgSess.line_items_params['line_items[2][quantity]'] === '1'
-      && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '23400';
+      && pkgSess.line_items_params['line_items[2][price_data][unit_amount]'] === '22200';
 
     const evtPkg = JSON.stringify({
       id: 'evt_sub_pkg_4_6_12',
@@ -510,16 +510,57 @@ async function run() {
     const pkgPaidAt = pkgOrderPub.paid_at;
     const pkgPartner = await fetch(base + '/api/partner/customers/' + pkgOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
     ok(stripeLineOk
-      && pkgOrderPub.amount === (117600 + 14000 + 23400)
+      && pkgOrderPub.amount === (110400 + 13600 + 22200)
       && pkgOrderPub.licenses.length === 4
-      && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 117600
+      && pkgOrderPub.items[0].quantity === 2 && pkgOrderPub.items[0].durationMonths === 12 && pkgOrderPub.items[0].amountCents === 110400
       && pkgOrderPub.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 12)
-      && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 14000
+      && pkgOrderPub.items[1].quantity === 1 && pkgOrderPub.items[1].durationMonths === 4 && pkgOrderPub.items[1].amountCents === 13600
       && pkgOrderPub.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 4)
-      && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 23400
+      && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 22200
       && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgPaidAt, 6)
-      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 117600,
-      'Multi-product 4/6/12-month packages charge exact undiscounted Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute independent dates');
+      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 110400,
+      'Multi-product 4/6/12-month packages charge exact plan-discounted & combo Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute independent dates');
+
+    // Combo pack priority & discount stacking check: Active Trader ($5) beats Chart Reader ($4), flat once per order even with qty=2
+    const activeComboChk = await fetch(base + '/api/checkout', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        items: [
+          { id: 'order-flow-mastery', quantity: 2, durationMonths: 1 },
+          { id: 'technical-analysis-blueprint', quantity: 1, durationMonths: 1 },
+          { id: 'scalping-day-trading', quantity: 1, durationMonths: 1 },
+          { id: 'risk-management-playbook', quantity: 1, durationMonths: 1 },
+        ],
+      }),
+    }).then(r => r.json());
+    const activeSid = activeComboChk.url.split('/').pop();
+    const activeSess = mockStripe.getSession(activeSid);
+    // Full = 4900*2 + 3500 + 3700 + 3900 = 20900c; biggest matching combo = Active Trader ($5 = 500c off risk-management-playbook -> 3400c)
+    const activeStripeSum = [0, 1, 2, 3].reduce((acc, idx) => acc + Number(activeSess.line_items_params[`line_items[${idx}][quantity]`]) * Number(activeSess.line_items_params[`line_items[${idx}][price_data][unit_amount]`]), 0);
+    await fetch(base + '/api/admin/codes', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer adm_sub_tok' },
+      body: JSON.stringify({ code: 'COMBO10', percent: 10 }),
+    });
+    const comboDisc = await fetch(base + '/api/discount', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        code: 'COMBO10',
+        items: [
+          { id: 'order-flow-mastery', quantity: 2, durationMonths: 1 },
+          { id: 'technical-analysis-blueprint', quantity: 1, durationMonths: 1 },
+          { id: 'scalping-day-trading', quantity: 1, durationMonths: 1 },
+          { id: 'risk-management-playbook', quantity: 1, durationMonths: 1 },
+        ],
+      }),
+    }).then(r => r.json());
+    ok(activeStripeSum === 20400
+      && comboDisc.ok && comboDisc.subtotal === 20900
+      && comboDisc.combo && comboDisc.combo.name === 'Active Trader Combo' && comboDisc.combo.off === 500
+      && comboDisc.total === (Math.round(4900 * 0.9) * 2 + Math.round(3500 * 0.9) + Math.round(3700 * 0.9) + Math.round(3900 * 0.9) - 500),
+      'Highest matching combo saving ($5 flat once per order) beats smaller combos and stacks cleanly with promo codes');
 
     // Refund webhook -> order & all products must NOT be treated as active subscriptions
     const evtRef = JSON.stringify({

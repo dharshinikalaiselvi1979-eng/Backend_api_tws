@@ -187,8 +187,8 @@
         2: { cls: 'sub-tier-green', tag: 'Two-Month Access', badge: 'Short Term' },
         3: { cls: 'sub-tier-purple', tag: 'Quarterly Plan', badge: 'Medium Term' },
         4: { cls: 'sub-tier-purple', tag: 'Extended Quarter', badge: 'Medium Term' },
-        6: { cls: 'sub-tier-galaxy', tag: 'Half-Year Access', badge: 'Long Term' },
-        12: { cls: 'sub-tier-galaxy sub-tier-featured', tag: 'Full-Year Access', badge: 'Galaxy Annual', rec: 'Recommended' }
+        6: { cls: 'sub-tier-galaxy', tag: 'Half-Year Access', badge: 'Long Term', rec: 'Smart Saver' },
+        12: { cls: 'sub-tier-galaxy sub-tier-featured', tag: 'Full-Year Access', badge: 'Galaxy Annual', rec: 'Best Value' }
       };
       var activeProd = (focusId && all.filter(function (x) { return x.id === focusId || x.alias === focusId; })[0]) || all[0] || null;
       var cardQtyMap = {};
@@ -251,7 +251,11 @@
         var meta = TIER_META[m];
         var key = p.id + ':' + m;
         var cardQty = cardQtyMap[key] || cardQtyMap[p.id + ':default'] || 1;
-        var unitMo = Number(p.price || 0);
+        var fullMo = Number(p.price || 0);
+        var unitMo = T.planMonthly(fullMo, m);
+        var saveMo = fullMo - unitMo;
+        var saveEl = saveMo ? h('div', { class: 'plan-save' }) : null;
+        function showSave(q) { if (saveEl) { saveEl.textContent = ''; saveEl.appendChild(h('s', { text: T.money(fullMo * m * q) })); saveEl.appendChild(h('span', { text: 'You save ' + T.money(saveMo * m * q) })); } }
         var msg = h('p', { class: 'msg', role: 'alert', style: 'margin:4px 0 0' });
         var totalEl = h('div', { class: 'plan-total-amount', text: T.money(unitMo * m * cardQty) });
         var eqEl = h('div', { class: 'plan-monthly-eq' }, h('strong', { text: T.money(unitMo) + ' / mo' }), h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
@@ -261,6 +265,7 @@
           cardQty = nq;
           cardQtyMap[key] = nq;
           totalEl.textContent = T.money(unitMo * m * cardQty);
+          showSave(cardQty);
           eqEl.textContent = '';
           eqEl.appendChild(h('strong', { text: T.money(unitMo) + ' / mo' }));
           eqEl.appendChild(h('span', { text: ' per license · ' + cardQty + (cardQty === 1 ? ' license' : ' licenses') }));
@@ -280,13 +285,14 @@
           onclick: function () { T.add(p.id, cardQty, m); }
         }, T.svg(T.ICON.cart(15)), h('span', { text: '+ Add to Cart' }));
 
+        showSave(cardQty);
         return h('article', { class: 'plan-card ' + meta.cls },
           h('div', { class: 'plan-card-top' },
             h('span', { class: 'plan-tier-badge', text: meta.badge }),
             meta.rec ? h('span', { class: 'plan-rec-ribbon', text: meta.rec }) : h('span', { style: 'font-size:.74rem;color:#94a3b8;font-weight:700', text: meta.tag })),
           h('h3', { class: 'plan-dur-heading', text: m + (m === 1 ? ' Month' : ' Months') }),
           h('div', { class: 'plan-prod-sub', text: p.name }),
-          h('div', { class: 'plan-price-block' }, totalEl, eqEl),
+          h('div', { class: 'plan-price-block' }, saveEl, totalEl, eqEl),
           h('div', { class: 'plan-card-qty' }, h('span', { text: 'Licenses / Quantity' }), step.el),
           benUl,
           h('div', { class: 'plan-actions' }, subBtn, cartBtn, msg));
@@ -329,6 +335,32 @@
         renderPlansCards();
       }
 
+      function renderCombos() {
+        if (!bagBox) return;
+        var cards = T.COMBOS.map(function (c) {
+          var items = c.ids.map(function (id) { return all.filter(function (p) { return p.id === id; })[0]; });
+          if (items.some(function (p) { return !p; })) return null;
+          var months = 1, priceBox = h('div', { class: 'plan-price-block' });
+          function show() {
+            var full = items.reduce(function (t, p) { return t + T.planMonthly(p.price, months) * months; }, 0);
+            priceBox.textContent = '';
+            priceBox.appendChild(h('div', { class: 'plan-save' }, h('s', { text: T.money(full) }), h('span', { text: 'You save ' + T.money(c.off) })));
+            priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - c.off) }));
+          }
+          show();
+          return h('article', { class: 'plan-card sub-tier-galaxy' },
+            h('h3', { class: 'plan-dur-heading', text: c.name }),
+            h('ul', { class: 'plan-benefits' }, items.map(function (p) { return h('li', { text: p.name }); })),
+            h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + c.name, onchange: function () { months = Number(this.value); show(); } },
+              PRESETS.map(function (m) { return h('option', { value: String(m), text: m + (m === 1 ? ' month' : ' months') }); })),
+            priceBox,
+            h('div', { class: 'plan-actions' }, h('button', { type: 'button', class: 'plan-sub-btn', text: 'Add Combo to Cart',
+              onclick: function () { items.forEach(function (p) { T.add(p.id, 1, months); }); } })));
+        }).filter(Boolean);
+        if (cards.length) bagBox.parentNode.insertBefore(h('section', { style: 'margin:28px 0' }, h('h2', { text: 'Combo Packs' }),
+          h('div', { style: 'display:grid;grid-template-columns:repeat(auto-fit,minmax(250px,1fr));gap:16px' }, cards)), bagBox);
+      }
+
       function renderBagSummary() {
         if (!bagBox) return;
         var listItems = T.items ? T.items() : [];
@@ -347,7 +379,7 @@
           var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
           var dur = it.durationMonths != null ? it.durationMonths : 1;
           var unitMonthlyCents = Math.round(Number(p.price || 0) * 100);
-          var lineCents = unitMonthlyCents * (it.durationMonths != null ? dur : 1) * it.quantity;
+          var lineCents = Math.round(T.planMonthly(p.price, dur) * 100) * dur * it.quantity;
           subCents += lineCents;
           var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { bagDiscount = null; T.setMonths(it.id, Number(this.value)); } },
             PRESETS.map(function (m) { return h('option', { value: String(m), selected: dur === m ? 'selected' : null, text: m + (m === 1 ? ' month' : ' months') }); }));
@@ -367,7 +399,8 @@
             .catch(function (er) { bagDiscount = null; status(codeMsg, er.message, false); });
         } });
         var payMsg = h('p', { class: 'msg', role: 'alert', style: 'margin:6px 0 0' });
-        var finalCents = bagDiscount ? bagDiscount.total : subCents;
+        var combo = T.bestCombo(listItems.map(function (x) { return x.id; }));
+        var finalCents = bagDiscount ? bagDiscount.total : subCents - (combo ? combo.off * 100 : 0);
         var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg, bagDiscount ? bagDiscount.code : ''); } });
 
         bagBox.appendChild(h('div', { class: 'sub-bag-head' },
@@ -376,6 +409,7 @@
             h('div', { class: 'note', style: 'color:#94a3b8', text: 'Each product keeps its own duration and license count.' })),
           h('button', { type: 'button', class: 'btn-sm ghost', text: 'Open Side Cart', onclick: function () { if (T.openCart) T.openCart(); } })));
         bagBox.appendChild(rowsEl);
+        if (combo) bagBox.appendChild(h('div', { class: 'plan-save' }, h('span', { text: combo.name + ': you save ' + T.money(combo.off) })));
         if (bagDiscount) status(codeMsg, 'Code ' + bagDiscount.code + ' applied (−' + bagDiscount.percent + '%): ' + T.cents(bagDiscount.total), true);
         bagBox.appendChild(h('div', { class: 'sub-bag-foot' },
           h('div', {}, h('div', { class: 'sub-bag-code' }, codeInp, applyBtn), codeMsg),
@@ -402,6 +436,7 @@
       if (sInp) sInp.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); renderRail(); });
       window.addEventListener('tws-cart', renderBagSummary);
       renderRail();
+      renderCombos();
       renderBagSummary();
     }).catch(function () {
       plansGrid.textContent = '';
