@@ -16,7 +16,7 @@
     "test:email": "node patch/customer_id_email_audit_test.js && node patch/invitations_test.js && node patch/cookie_notice_test.js",
     "test:live": "node patch/youtube_oauth_test.js",
     "test:preprod": "node patch/preprod_readiness_test.js",
-    "test:all": "node test/e2e.js && node test/pack-zip-check.js && node patch/cookie_notice_test.js && node patch/customer_api_test.js && node patch/customer_id_dashboards_test.js && node patch/customer_id_email_audit_test.js && node patch/db_foundation_test.js && node patch/invitations_test.js && node patch/migrate_script_test.js && node patch/partner_api_test.js && node patch/pg_store_adapter_test.js && node patch/preprod_readiness_test.js && node patch/shared_default_zip_test.js && node patch/subscription_dates_test.js && node patch/youtube_oauth_test.js"
+    "test:all": "node test/e2e.js && node test/pack-zip-check.js && node patch/cookie_notice_test.js && node patch/customer_api_test.js && node patch/customer_id_dashboards_test.js && node patch/customer_id_email_audit_test.js && node patch/db_foundation_test.js && node patch/invitations_test.js && node patch/migrate_script_test.js && node patch/partner_api_test.js && node patch/pg_store_adapter_test.js && node patch/preprod_readiness_test.js && node patch/product_management_test.js && node patch/shared_default_zip_test.js && node patch/subscription_dates_test.js && node patch/youtube_oauth_test.js"
   },
   "engines": {
     "node": ">=18"

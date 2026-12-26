@@ -9,7 +9,7 @@ const stripe = new Stripe(KEY, sopts);
 let lastCheckoutError = null; // shown in Admin > Stripe so a failed live checkout is never a mystery
 const PORT = +process.env.PORT || 3000;
 const HOST = process.env.HOST || '0.0.0.0';
-const REFUND_DAYS = +process.env.REFUND_DAYS || 14; // one source; pages read it from /api/config
+const REFUND_DAYS = +process.env.REFUND_DAYS || 10; // one source; pages read it from /api/config
 const PUB = path.join(__dirname, 'public'), DATA = path.resolve(process.env.DATA_DIR || path.join(__dirname, 'data')), DL = path.resolve(process.env.DL_DIR || path.join(__dirname, 'downloads'));
 const catalog = require('./catalog');
 const subscriptionMod = require('./subscription');
@@ -17,8 +17,11 @@ const baseProducts = JSON.parse(fs.readFileSync(path.join(__dirname, 'products.j
 const priceOverride = () => { const v = Number(process.env.OVERRIDE_PRICE_USD); return Number.isFinite(v) && v >= 0.5 ? v : null; };
 const applyPriceOverride = list => { const p = priceOverride(); if (p != null) list.forEach(x => { if (x && typeof x === 'object') x.price = p; }); return list; };
 const products = applyPriceOverride(baseProducts.map(p => Object.assign({}, p))); // the LIVE list. Updated in place from Stripe (see "product catalogue" below), so every module sees changes
+const catalogProducts = applyPriceOverride(baseProducts.map(p => Object.assign({}, p, { catalogPrice: p.price, active: true, archived: false, archivedAt: '' })));
 const byId = id => products.find(p => p.id === id);
 const byIdOrAlias = id => products.find(p => p.id === id || p.alias === id);
+const byAnyProductId = id => products.find(p => p.id === id) || catalogProducts.find(p => p.id === id) || baseProducts.find(p => p.id === id);
+const byAnyProductIdOrAlias = id => products.find(p => p.id === id || p.alias === id) || catalogProducts.find(p => p.id === id || p.alias === id) || baseProducts.find(p => p.id === id || p.alias === id);
 
 // ---- storage: dual-mode (JSON file atomic writes OR Neon PostgreSQL via pg-store) ----
 const dbMod = require('./db');
@@ -204,7 +207,7 @@ const packFiles = o => {   // downloads/order-<id>.zip (personal pack) wins; the
   const out = [];
   const def = defaultPackFile();
   for (const it of o.items) {
-    const p = byId(it.id); if (!p || !p.tradestation) continue;
+    const p = byAnyProductId(it.id); if (!p || !p.tradestation) continue;
     let matched = false;
     for (const n of [p.id, p.alias]) {
       const f = n && path.join(DL, n + '.zip');
@@ -223,7 +226,7 @@ const packFilesAsync = async o => {
   const out = [];
   let defStored = null;
   for (const it of o.items) {
-    const p = byId(it.id); if (!p || !p.tradestation) continue;
+    const p = byAnyProductId(it.id); if (!p || !p.tradestation) continue;
     let matched = false;
     for (const n of [p.id, p.alias].filter(Boolean)) {
       const row = await pg.getStoredFile('dl:' + n + '.zip');
@@ -445,7 +448,7 @@ async function markPaid(o, s, stripeEv) {
     if (tsInit) o.ts = tsInit;
     save();
   }
-  const shouldDeliverPackNow = o.items.some(i => (byId(i.id) || {}).tradestation);
+  const shouldDeliverPackNow = o.items.some(i => (byAnyProductId(i.id) || {}).tradestation);
   if (twsEmails) {
     enqueueOrderMail(o.id, async () => {
       await sendPaymentCards(o, s).catch(() => { });
@@ -564,20 +567,32 @@ function priceCart(saved, code) {
 const catalogOn = () => !/^(off|0|false|no)$/i.test(String(process.env.STRIPE_CATALOG || '').trim());
 const CATALOG_SEC = Math.max(30, +process.env.CATALOG_SYNC_SECONDS || 300);
 const CATFILE = path.join(DATA, 'catalog.json');
-const cat = { at: null, ok: null, error: '', errorFix: '', stripeCount: 0, issues: [], items: [], ms: 0 };
+const cat = { at: null, ok: null, error: '', errorFix: '', stripeCount: 0, issues: [], items: [], allItems: [], ms: 0 };
 const hasFile = p => [p.id, p.alias].some(n => n && ['pdf', 'zip', 'xlsx'].some(ext => storedFileKeys.has('dl:' + n + '.' + ext) || fs.existsSync(path.join(DL, n + '.' + ext)))) || storedFileKeys.has('dl:default-pack.zip') || !!defaultPackFile();
 function applyCatalog(list) {
   if (!db.settings.slugByStripe) db.settings.slugByStripe = {};
   const r = catalog.build(baseProducts, list, db.settings.slugByStripe);
-  if (!r.products.length) { cat.issues = r.issues.concat([{ level: 'warn', product: '', text: 'Stripe would leave the shop empty, so the previous product list was kept.' }]); return false; }
-  products.length = 0; r.products.forEach(p => products.push(p));
-  applyPriceOverride(products);
   if (Object.keys(r.slugAdds).length) {
     Object.assign(db.settings.slugByStripe, r.slugAdds);
     if (pg) pg.putAppState('settings', db.settings).catch(() => { });
     else save();
   }
-  cat.items = applyPriceOverride(r.items.map(i => Object.assign(i, { file: hasFile(i) }))); cat.issues = r.issues; cat.stripeCount = list.length;
+  if (!r.products.length) {
+    if (r.allProducts && r.allProducts.length) {
+      catalogProducts.length = 0; r.allProducts.forEach(p => catalogProducts.push(p));
+      applyPriceOverride(catalogProducts);
+      cat.allItems = applyPriceOverride((r.allItems || []).map(i => Object.assign({}, i, { file: hasFile(i) })));
+    }
+    cat.issues = r.issues.concat([{ level: 'warn', product: '', text: 'Stripe would leave the shop empty, so the previous product list was kept.' }]);
+    return false;
+  }
+  products.length = 0; r.products.forEach(p => products.push(p));
+  applyPriceOverride(products);
+  catalogProducts.length = 0; (r.allProducts || r.products).forEach(p => catalogProducts.push(p));
+  applyPriceOverride(catalogProducts);
+  cat.items = applyPriceOverride(r.items.map(i => Object.assign({}, i, { file: hasFile(i) })));
+  cat.allItems = applyPriceOverride((r.allItems || []).map(i => Object.assign({}, i, { file: hasFile(i) })));
+  cat.issues = r.issues; cat.stripeCount = list.length;
   return true;
 }
 async function fetchStripeProducts() {
@@ -710,7 +725,7 @@ app.get('/healthz', async (req, res) => {
   }
 });
 app.get('/api/config', (req, res) => res.json({ refundDays: REFUND_DAYS }));
-app.get('/api/products', (req, res) => res.json(products.map(p => { const q = Object.assign({}, p); delete q.stripe_id; delete q.price_id; delete q.stripe_description; return q; })));
+app.get('/api/products', (req, res) => { res.set('Cache-Control', 'no-store'); res.json(products.map(p => { const q = Object.assign({}, p); delete q.stripe_id; delete q.price_id; delete q.stripe_description; return q; })); });
 const postCard = p => ({ slug: p.slug, title: p.title, category: p.category, excerpt: p.excerpt, image: p.image, date: p.date, readMin: p.readMin });
 app.get('/api/posts', (req, res) => res.json(db.posts.filter(p => p.published).sort((a, b) => b.date.localeCompare(a.date)).map(postCard)));
 app.get('/api/posts/:slug', (req, res) => {
@@ -783,7 +798,7 @@ app.get('/download/:token/:id', async (req, res, next) => {
   try {
     const o = pg ? syncOrderCache(await pg.getOrderByToken(req.params.token)) : db.orders.find(x => x.token === req.params.token);
     if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
-    const p = byIdOrAlias(req.params.id);
+    const p = byAnyProductIdOrAlias(req.params.id);
     if (!p || !o.items.some(i => i.id === p.id)) return res.status(404).send('Not found.');
     const orderItem = o.items.find(i => i.id === p.id);
     const itemSubFrom = (orderItem && orderItem.subscriptionFromDate) || o.subscriptionFromDate || null;
@@ -1257,7 +1272,7 @@ app.post('/api/nathan/notes', nathan, async (req, res, next) => {
     const text = String(b.text || '').trim().slice(0, 1000), ref = b.kind === 'customer' ? String(b.ref || '').toLowerCase() : String(b.ref || '');
     if (!['order', 'customer', 'product'].includes(b.kind) || !ref || !text) return err(res, 400, 'Write a note first.');
     if (b.kind === 'order' && !db.orders.some(o => String(o.id) === ref)) return err(res, 404, 'Order not found.');
-    if (b.kind === 'product' && !byId(ref)) return err(res, 404, 'Product not found.');
+    if (b.kind === 'product' && !byAnyProductId(ref)) return err(res, 404, 'Product not found.');
     const noteRec = { id: await nextId(), kind: b.kind, ref, text, by: req.actor, at: now() };
     if (pg) await pg.insertNote(noteRec);
     db.notes.push(noteRec); save(); res.json({ ok: true });
@@ -1377,10 +1392,288 @@ app.get('/api/admin/stripe', admin, async (req, res) => {
 });
 const catView = () => ({
   mode: stripeMode(), enabled: catalogOn(), at: cat.at, ok: cat.ok, error: cat.error, errorFix: cat.errorFix, stripeCount: cat.stripeCount, everySeconds: CATALOG_SEC, issues: cat.issues,
-  items: cat.items.length ? cat.items : products.map(p => ({ id: p.id, name: p.name, price: p.price, alias: p.alias || '', source: 'site file', stripe_id: '', tradestation: !!p.tradestation, file: hasFile(p) }))
+  overridePriceUsd: priceOverride(),
+  items: cat.items.length ? cat.items : products.map(p => ({ id: p.id, name: p.name, price: p.price, catalogPrice: p.catalogPrice != null ? p.catalogPrice : p.price, alias: p.alias || '', source: 'site file', stripe_id: '', tradestation: !!p.tradestation, file: hasFile(p) })),
+  allItems: (cat.allItems && cat.allItems.length) ? cat.allItems : catalogProducts.map(p => ({
+    id: p.id, alias: p.alias || '', name: p.name, tagline: p.tagline || '', description: p.description || '',
+    category: p.category || 'General', format: p.format || 'PDF', price: p.price, catalogPrice: p.catalogPrice != null ? p.catalogPrice : p.price,
+    price_id: p.price_id || '', stripe_id: p.stripe_id || '', image: p.image || '', features: p.features || [],
+    tradestation: !!p.tradestation, indicator: p.indicator || '', allowedActiveSessions: p.allowedActiveSessions || null,
+    active: p.active !== false, archived: !!p.archived, archivedAt: p.archivedAt || '',
+    source: p.stripe_id ? 'stripe' : 'site file', file: hasFile(p)
+  }))
 });
 app.get('/api/admin/catalog', admin, (req, res) => res.json(catView()));
 app.post('/api/admin/catalog/sync', admin, async (req, res) => { await refreshCatalog(); res.json(catView()); });
+
+// ---- Unified Product Management (Stripe-backed, available to Admin + Nathan dashboards) ----
+let productWriteChain = Promise.resolve();
+const withProductLock = fn => {
+  const run = productWriteChain.then(() => fn());
+  productWriteChain = run.catch(() => { });
+  return run;
+};
+const seenProductReqIds = new Map();
+function claimProductReqId(raw) {
+  const id = String(raw || '').trim().slice(0, 80);
+  if (!id) return null;
+  const cutoff = Date.now() - 120000;
+  for (const [k, ts] of seenProductReqIds) if (ts < cutoff) seenProductReqIds.delete(k);
+  if (seenProductReqIds.has(id)) return false;
+  seenProductReqIds.set(id, Date.now());
+  return id;
+}
+function releaseProductReqId(id) { if (id) seenProductReqIds.delete(id); }
+async function syncCatalogForce() {
+  if (!catalogOn()) return cat;
+  if (catBusy) await catBusy.catch(() => { });
+  return refreshCatalog();
+}
+const findCatalogRecord = id => (cat.allItems && cat.allItems.find(p => p.id === id)) || catalogProducts.find(p => p.id === id) || byAnyProductId(id);
+function parsePriceCents(raw) {
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0.5 || n > 50000) return { error: 'Enter a valid USD price between $0.50 and $50,000.00.' };
+  const cents = Math.round(n * 100);
+  if (cents < 50) return { error: 'Price must be at least $0.50 USD.' };
+  return { cents, usd: cents / 100 };
+}
+function validateProductFields(b, existing) {
+  const name = String(b.name != null ? b.name : (existing && existing.name) || '').trim().slice(0, 120);
+  if (name.length < 2) return { error: 'Product name must be at least 2 characters.' };
+  const description = String(b.description != null ? b.description : (existing && existing.description) || '').trim().slice(0, 2000);
+  if (!existing && description.length < 5) return { error: 'Enter a product description (at least 5 characters).' };
+  const tagline = String(b.tagline != null ? b.tagline : (existing && existing.tagline) || '').trim().slice(0, 200);
+  const category = String(b.category != null ? b.category : (existing && existing.category) || 'General').trim().slice(0, 60) || 'General';
+  const format = String(b.format != null ? b.format : (existing && existing.format) || 'PDF').trim().slice(0, 60) || 'PDF';
+  const alias = b.alias != null ? slugify(b.alias) : ((existing && existing.alias) || '');
+  const tradestation = b.tradestation != null ? !!b.tradestation : !!(existing && existing.tradestation);
+  const indicator = String(b.indicator != null ? b.indicator : (existing && existing.indicator) || '').trim().slice(0, 80);
+  let allowedActiveSessions = null;
+  if (b.allowedActiveSessions !== undefined && b.allowedActiveSessions !== null && String(b.allowedActiveSessions).trim() !== '') {
+    const sess = Number(b.allowedActiveSessions);
+    if (!Number.isInteger(sess) || sess < 1 || sess > 100) return { error: 'Allowed active sessions must be a whole number between 1 and 100.' };
+    allowedActiveSessions = sess;
+  } else if (b.allowedActiveSessions === undefined && existing && existing.allowedActiveSessions) {
+    allowedActiveSessions = existing.allowedActiveSessions;
+  }
+  const image = String(b.image != null ? b.image : (existing && existing.image) || '').trim().slice(0, 500);
+  if (image && !/^https?:\/\/\S+$/i.test(image) && !/^\/images\/[\w.\-\/]+$/i.test(image)) {
+    return { error: 'Image must be a valid https:// URL or /images/... path.' };
+  }
+  const slug = existing ? existing.id : slugify(b.slug || b.id || name);
+  if (!slug || slug.length < 2) return { error: 'Product slug must contain at least 2 letters or numbers.' };
+  return { name, description, tagline, category, format, alias, tradestation, indicator, allowedActiveSessions, image, slug };
+}
+function findProductCollision(name, slug, alias, excludeId) {
+  const nameLow = name.trim().toLowerCase();
+  const seen = new Map();
+  [...products, ...catalogProducts, ...baseProducts].forEach(p => { if (p && p.id && p.id !== excludeId) seen.set(p.id, p); });
+  for (const p of seen.values()) {
+    if (String(p.name || '').trim().toLowerCase() === nameLow) return 'A product named "' + p.name + '" already exists.';
+    if (!excludeId && (p.id === slug || (p.alias && p.alias === slug))) return 'A product with slug "' + slug + '" already exists.';
+    if (alias && (p.id === alias || p.alias === alias)) return 'Alias "' + alias + '" is already used by "' + p.name + '".';
+  }
+  return '';
+}
+async function persistSlugBinding(stripeId, slug) {
+  if (!stripeId || !slug) return;
+  if (!db.settings.slugByStripe) db.settings.slugByStripe = {};
+  if (db.settings.slugByStripe[stripeId] !== slug) {
+    db.settings.slugByStripe[stripeId] = slug;
+    if (pg) await pg.putAppState('settings', db.settings).catch(() => { });
+    else save();
+  }
+}
+function buildStripeMeta(fields, slug, extra) {
+  return Object.assign({
+    slug,
+    category: fields.category.slice(0, 60),
+    format: fields.format.slice(0, 60),
+    tagline: fields.tagline.slice(0, 200),
+    tradestation: fields.tradestation ? 'true' : 'false',
+    alias: fields.alias || '',
+    indicator: fields.indicator || '',
+    allowed_active_sessions: fields.allowedActiveSessions ? String(fields.allowedActiveSessions) : '',
+    archived: 'false',
+    archived_at: ''
+  }, extra || {});
+}
+async function ensureStripeBacked(record) {
+  if (record.stripe_id) {
+    return stripe.products.retrieve(record.stripe_id, { expand: ['default_price'] });
+  }
+  const unitAmount = Math.max(50, Math.round(Number(record.catalogPrice != null ? record.catalogPrice : record.price) * 100));
+  const md = buildStripeMeta({
+    category: record.category || 'General',
+    format: record.format || 'PDF',
+    tagline: record.tagline || '',
+    tradestation: !!record.tradestation,
+    alias: record.alias || '',
+    indicator: record.indicator || '',
+    allowedActiveSessions: record.allowedActiveSessions || null
+  }, record.id, {
+    archived: record.archived ? 'true' : 'false',
+    archived_at: record.archivedAt || ''
+  });
+  const createBody = {
+    name: record.name,
+    description: record.description || record.tagline || record.name,
+    active: record.active !== false,
+    metadata: md
+  };
+  if (/^https?:\/\/\S+$/i.test(String(record.image || ''))) createBody.images = [record.image];
+  const sp = await stripe.products.create(createBody);
+  try {
+    const pr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: unitAmount });
+    await stripe.products.update(sp.id, { default_price: pr.id });
+    await persistSlugBinding(sp.id, record.id);
+    return stripe.products.retrieve(sp.id, { expand: ['default_price'] });
+  } catch (e) {
+    await stripe.products.update(sp.id, { active: false, metadata: Object.assign({}, md, { archived: 'true' }) }).catch(() => { });
+    throw e;
+  }
+}
+const sendStripeWriteErr = (res, e, fallback) => {
+  const code = e && e.statusCode >= 400 && e.statusCode < 500 ? 400 : 502;
+  const hh = sh.hint(e);
+  err(res, code, (hh && hh.say) ? hh.say : String((e && e.message) || fallback).slice(0, 220));
+};
+async function updateStripeProductLifecycle(id, nextActive, metaPatchFn) {
+  return withProductLock(async () => {
+    const target = findCatalogRecord(id);
+    if (!target) return { status: 404, error: 'Product not found.' };
+    const sp = await ensureStripeBacked(target);
+    const exMd = sp.metadata || {};
+    const slug = slugify(exMd.slug) || target.id.replace(/--archived-[a-z0-9]+$/i, '');
+    if (nextActive) {
+      const collision = products.find(p => p.id === slug && p.stripe_id && p.stripe_id !== sp.id);
+      if (collision) return { status: 409, error: 'Another active product already uses the slug "' + slug + '".' };
+    }
+    await stripe.products.update(sp.id, { active: nextActive, metadata: Object.assign({}, exMd, { slug }, metaPatchFn(exMd)) });
+    await persistSlugBinding(sp.id, slug);
+    await syncCatalogForce();
+    return { status: 200, product: findCatalogRecord(slug) || findCatalogRecord(target.id) };
+  });
+}
+
+app.get('/api/admin/products', nathan, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (cat.ok === null && catalogOn()) await refreshCatalog();
+  res.json(Object.assign(catView(), { actor: req.actor }));
+});
+app.post('/api/admin/products/sync', nathan, async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  await syncCatalogForce();
+  res.json(Object.assign(catView(), { actor: req.actor }));
+});
+app.post('/api/admin/products', nathan, async (req, res) => {
+  const b = req.body || {};
+  if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
+  const fields = validateProductFields(b, null);
+  if (fields.error) return err(res, 400, fields.error);
+  const prCheck = parsePriceCents(b.price);
+  if (prCheck.error) return err(res, 400, prCheck.error);
+  const reqId = claimProductReqId(b.requestId);
+  if (reqId === false) return err(res, 409, 'Duplicate product submission ignored.');
+  try {
+    const result = await withProductLock(async () => {
+      const dup = findProductCollision(fields.name, fields.slug, fields.alias, null);
+      if (dup) return { status: 409, error: dup };
+      const md = buildStripeMeta(fields, fields.slug);
+      const createBody = { name: fields.name, description: fields.description, active: b.active !== false, metadata: md };
+      if (/^https?:\/\/\S+$/i.test(fields.image)) createBody.images = [fields.image];
+      const sp = await stripe.products.create(createBody);
+      try {
+        const pr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: prCheck.cents });
+        await stripe.products.update(sp.id, { default_price: pr.id });
+        await persistSlugBinding(sp.id, fields.slug);
+        await syncCatalogForce();
+        return { status: 201, product: findCatalogRecord(fields.slug), stripeId: sp.id, priceId: pr.id };
+      } catch (e) {
+        await stripe.products.update(sp.id, { active: false, metadata: Object.assign({}, md, { archived: 'true' }) }).catch(() => { });
+        throw e;
+      }
+    });
+    if (result.error) { releaseProductReqId(reqId); return err(res, result.status, result.error); }
+    res.status(201).json({ ok: true, actor: req.actor, product: result.product, stripeId: result.stripeId, priceId: result.priceId, catalog: catView() });
+  } catch (e) {
+    releaseProductReqId(reqId);
+    sendStripeWriteErr(res, e, 'Could not create product in Stripe.');
+  }
+});
+app.put('/api/admin/products/:id', nathan, async (req, res) => {
+  if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
+  const b = req.body || {};
+  try {
+    const result = await withProductLock(async () => {
+      const target = findCatalogRecord(req.params.id);
+      if (!target) return { status: 404, error: 'Product not found.' };
+      const fields = validateProductFields(b, target);
+      if (fields.error) return { status: 400, error: fields.error };
+      const dup = findProductCollision(fields.name, target.id, fields.alias, target.id);
+      if (dup) return { status: 409, error: dup };
+      const sp = await ensureStripeBacked(target);
+      const exMd = sp.metadata || {};
+      const slug = slugify(exMd.slug) || target.id;
+      const md = buildStripeMeta(fields, slug, {
+        archived: exMd.archived || (target.archived ? 'true' : 'false'),
+        archived_at: exMd.archived_at || target.archivedAt || ''
+      });
+      const patch = { name: fields.name, description: fields.description, metadata: md };
+      if (/^https?:\/\/\S+$/i.test(fields.image)) patch.images = [fields.image];
+      await stripe.products.update(sp.id, patch);
+      await persistSlugBinding(sp.id, slug);
+      await syncCatalogForce();
+      return { status: 200, product: findCatalogRecord(target.id) || findCatalogRecord(slug) };
+    });
+    if (result.error) return err(res, result.status, result.error);
+    res.json({ ok: true, actor: req.actor, product: result.product, catalog: catView() });
+  } catch (e) { sendStripeWriteErr(res, e, 'Could not update product in Stripe.'); }
+});
+app.post('/api/admin/products/:id/price', nathan, async (req, res) => {
+  if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
+  const prCheck = parsePriceCents((req.body || {}).price);
+  if (prCheck.error) return err(res, 400, prCheck.error);
+  try {
+    const result = await withProductLock(async () => {
+      const target = findCatalogRecord(req.params.id);
+      if (!target) return { status: 404, error: 'Product not found.' };
+      const sp = await ensureStripeBacked(target);
+      const dp = sp.default_price;
+      const oldPid = (dp && typeof dp === 'object' ? dp.id : (typeof dp === 'string' ? dp : '')) || target.price_id || '';
+      if (dp && typeof dp === 'object' && dp.unit_amount === prCheck.cents && String(dp.currency || '').toLowerCase() === 'usd' && dp.active !== false) {
+        return { status: 400, error: 'The new price is already the current Stripe price.' };
+      }
+      const newPr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: prCheck.cents });
+      await stripe.products.update(sp.id, { default_price: newPr.id });
+      if (oldPid && oldPid !== newPr.id) {
+        try { await stripe.prices.update(oldPid, { active: false }); } catch { }
+      }
+      await syncCatalogForce();
+      return { status: 200, priceId: newPr.id, oldPriceId: oldPid, unitAmount: prCheck.cents, product: findCatalogRecord(target.id) };
+    });
+    if (result.error) return err(res, result.status, result.error);
+    res.json({ ok: true, actor: req.actor, priceId: result.priceId, oldPriceId: result.oldPriceId, unitAmount: result.unitAmount, product: result.product, catalog: catView() });
+  } catch (e) { sendStripeWriteErr(res, e, 'Could not update product price in Stripe.'); }
+});
+app.post('/api/admin/products/:id/status', nathan, async (req, res) => {
+  if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
+  const nextActive = (req.body || {}).active;
+  if (typeof nextActive !== 'boolean') return err(res, 400, 'Pass active: true or false.');
+  try {
+    const result = await updateStripeProductLifecycle(req.params.id, nextActive, () => ({ archived: 'false', archived_at: '' }));
+    if (result.error) return err(res, result.status, result.error);
+    res.json({ ok: true, actor: req.actor, active: nextActive, product: result.product, catalog: catView() });
+  } catch (e) { sendStripeWriteErr(res, e, 'Could not update product status in Stripe.'); }
+});
+app.post('/api/admin/products/:id/archive', nathan, async (req, res) => {
+  if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
+  try {
+    const result = await updateStripeProductLifecycle(req.params.id, false, () => ({ archived: 'true', archived_at: now() }));
+    if (result.error) return err(res, result.status, result.error);
+    res.json({ ok: true, actor: req.actor, archived: true, product: result.product, catalog: catView() });
+  } catch (e) { sendStripeWriteErr(res, e, 'Could not archive product in Stripe.'); }
+});
 app.get('/api/admin/stripe/payments', admin, async (req, res) => {
   try {
     const list = await stripe.charges.list({ limit: 40 }), mode = stripeMode();
@@ -1984,8 +2277,8 @@ app.get('/sitemap.xml', (req, res) => {
   const urls = ['/', '/products', '/subscriptions.html', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
-require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg });
-require('./customer-api')(app, { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser });
+require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId: byAnyProductId, needsTsId, limited, sha, now, products, pg });
+require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, resolveCurrentUser });
 // Backup copies (.bak, .before-..., .diff) are never served, even if one is left in /public.
 app.use((req, res, next) => {
   let p = req.path; try { p = decodeURIComponent(p); } catch { }

@@ -665,6 +665,71 @@ async function run() {
       && !nathanJsText.includes('Customer ID') && !nathanJsText.includes('/api/nathan/verified-ids.csv')
       && !faqHtmlText.includes('quantity 1 = 1 month'),
       'Admin & Nathan Orders tabs display Subscription From/To identically and active public files have zero Customer ID workflows');
+
+    // OVERRIDE_PRICE_USD=1 applies ONLY to non-plan product purchases, keeping Subscription Plans & Combos at catalog prices
+    const { spawn } = require('child_process');
+    const ovTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-ov-'));
+    const ovEnvMock = path.join(ovTmp, '.env.ov.mock');
+    fs.writeFileSync(ovEnvMock, '');
+    const ovPort = 3497;
+    const ovEnv = Object.assign({}, process.env, {
+      ENV_FILE: ovEnvMock,
+      PORT: String(ovPort),
+      STORAGE_MODE: 'json',
+      DATA_DIR: path.join(ovTmp, 'data'),
+      DL_DIR: path.join(ovTmp, 'dl'),
+      OVERRIDE_PRICE_USD: '1',
+      STRIPE_SECRET_KEY: 'sk_test_ov_mock',
+      STRIPE_WEBHOOK_SECRET: whSecret,
+      STRIPE_MOCK_PORT: String(mockStripe.port),
+      STRIPE_CATALOG: 'off',
+      YOUTUBE_AUTO_POLL: 'off',
+      ASSISTANT: 'off',
+      DRY_RUN: 'true',
+      ADMIN_TOKEN: 'adm_ov_1',
+      NATHAN_TOKEN: 'nath_ov_1',
+    });
+    const ovChild = spawn(process.execPath, [path.join(twsDir, 'server.js')], { env: ovEnv, cwd: twsDir, stdio: 'ignore' });
+    try {
+      const ovBase = 'http://127.0.0.1:' + ovPort;
+      for (let i = 0; i < 60; i++) {
+        try { const h = await fetch(ovBase + '/healthz'); if (h.ok) break; } catch {}
+        await new Promise(r => setTimeout(r, 120));
+      }
+      const ovProds = await fetch(ovBase + '/api/products').then(r => r.json());
+      const ofm = ovProds.find(x => x.id === 'order-flow-mastery');
+      const prodChk = await fetch(ovBase + '/api/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1 }, { id: 'technical-analysis-blueprint', quantity: 1 }] }),
+      }).then(r => r.json());
+      const prodSess = mockStripe.getSession(prodChk.url.split('/').pop());
+      const prodSum = [0, 1].reduce((s, i) => s + Number(prodSess.line_items_params[`line_items[${i}][price_data][unit_amount]`] || 0), 0);
+      const plan6Chk = await fetch(ovBase + '/api/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1, durationMonths: 6 }] }),
+      }).then(r => r.json());
+      const plan6Sess = mockStripe.getSession(plan6Chk.url.split('/').pop());
+      const plan12Chk = await fetch(ovBase + '/api/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1, durationMonths: 12 }] }),
+      }).then(r => r.json());
+      const plan12Sess = mockStripe.getSession(plan12Chk.url.split('/').pop());
+      const comboPlanChk = await fetch(ovBase + '/api/checkout', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ items: [{ id: 'order-flow-mastery', quantity: 1, durationMonths: 1 }, { id: 'technical-analysis-blueprint', quantity: 1, durationMonths: 1 }] }),
+      }).then(r => r.json());
+      const comboPlanSess = mockStripe.getSession(comboPlanChk.url.split('/').pop());
+      const comboPlanSum = [0, 1].reduce((s, i) => s + Number(comboPlanSess.line_items_params[`line_items[${i}][price_data][unit_amount]`] || 0), 0);
+      ok(ofm && ofm.price === 1 && ofm.planPrice === undefined
+        && prodSum === 150
+        && plan6Sess.line_items_params['line_items[0][price_data][unit_amount]'] === '300'
+        && plan12Sess.line_items_params['line_items[0][price_data][unit_amount]'] === '600'
+        && comboPlanSum === 150,
+      'OVERRIDE_PRICE_USD=1 applies $1 to ALL products and subscriptions (1-12 mos & combos) while respecting Stripe $0.50 floor');
+    } finally {
+      ovChild.kill();
+      fs.rmSync(ovTmp, { recursive: true, force: true });
+    }
   } finally {
     srv.close();
     mockStripe.srv.close();

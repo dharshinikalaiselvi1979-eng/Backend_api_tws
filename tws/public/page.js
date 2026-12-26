@@ -343,9 +343,10 @@
           var months = 1, priceBox = h('div', { class: 'plan-price-block' });
           function show() {
             var full = items.reduce(function (t, p) { return t + T.planMonthly(p.price, months) * months; }, 0);
+            var save = T.comboSave(c, items.map(function (p) { return { id: p.id, qty: 1, pkgCents: Math.round(T.planMonthly(p.price, months) * 100) * months }; })) / 100;
             priceBox.textContent = '';
-            priceBox.appendChild(h('div', { class: 'plan-save' }, h('s', { text: T.money(full) }), h('span', { text: 'You save ' + T.money(c.off) })));
-            priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - c.off) }));
+            if (save > 0) priceBox.appendChild(h('div', { class: 'plan-save' }, h('s', { text: T.money(full) }), h('span', { text: 'You save ' + T.money(save) })));
+            priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - save) }));
           }
           show();
           return h('article', { class: 'plan-card sub-tier-galaxy' },
@@ -374,13 +375,15 @@
           return;
         }
         var subCents = 0;
+        var bagEntries = [];
         var rowsEl = h('div', { class: 'sub-bag-rows' });
         listItems.forEach(function (it) {
           var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
           var dur = it.durationMonths != null ? it.durationMonths : 1;
-          var unitMonthlyCents = Math.round(Number(p.price || 0) * 100);
-          var lineCents = Math.round(T.planMonthly(p.price, dur) * 100) * dur * it.quantity;
+          var pkgCents = Math.round(T.planMonthly(p.price, dur) * 100) * dur;
+          var lineCents = pkgCents * it.quantity;
           subCents += lineCents;
+          bagEntries.push({ id: it.id, qty: it.quantity, pkgCents: pkgCents });
           var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { bagDiscount = null; T.setMonths(it.id, Number(this.value)); } },
             PRESETS.map(function (m) { return h('option', { value: String(m), selected: dur === m ? 'selected' : null, text: m + (m === 1 ? ' month' : ' months') }); }));
           var qtyCtl = qtyStepper(it.quantity, function (nq) { bagDiscount = null; T.setQty(it.id, nq); }, p.name + ' bag licenses');
@@ -400,7 +403,8 @@
         } });
         var payMsg = h('p', { class: 'msg', role: 'alert', style: 'margin:6px 0 0' });
         var combo = T.bestCombo(listItems.map(function (x) { return x.id; }));
-        var finalCents = bagDiscount ? bagDiscount.total : subCents - (combo ? combo.off * 100 : 0);
+        var comboOffCents = combo ? T.comboSave(combo, bagEntries) : 0;
+        var finalCents = bagDiscount ? bagDiscount.total : subCents - comboOffCents;
         var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg, bagDiscount ? bagDiscount.code : ''); } });
 
         bagBox.appendChild(h('div', { class: 'sub-bag-head' },
@@ -409,7 +413,7 @@
             h('div', { class: 'note', style: 'color:#94a3b8', text: 'Each product keeps its own duration and license count.' })),
           h('button', { type: 'button', class: 'btn-sm ghost', text: 'Open Side Cart', onclick: function () { if (T.openCart) T.openCart(); } })));
         bagBox.appendChild(rowsEl);
-        if (combo) bagBox.appendChild(h('div', { class: 'plan-save' }, h('span', { text: combo.name + ': you save ' + T.money(combo.off) })));
+        if (combo && comboOffCents > 0) bagBox.appendChild(h('div', { class: 'plan-save' }, h('span', { text: combo.name + ': you save ' + T.cents(comboOffCents) })));
         if (bagDiscount) status(codeMsg, 'Code ' + bagDiscount.code + ' applied (−' + bagDiscount.percent + '%): ' + T.cents(bagDiscount.total), true);
         bagBox.appendChild(h('div', { class: 'sub-bag-foot' },
           h('div', {}, h('div', { class: 'sub-bag-code' }, codeInp, applyBtn), codeMsg),
@@ -503,7 +507,7 @@
     // Short trust line next to Buy / Add to cart (Task 2b)
     var trustLine = h('p', { class: 'note trust-line' },
       'Secure payment by Stripe · ',
-      h('span', { class: 'refund-days', text: '14' }),
+      h('span', { class: 'refund-days', text: '10' }),
       '-day refund · One licence per user'
     );
 
@@ -513,7 +517,7 @@
       trustLine, msg);
     aside.appendChild(h('h4', { text: "What's included" }));
     aside.appendChild(h('ul', {}, (p.features || [p.description]).map(function (f) { return h('li', { text: f }); })));
-    aside.appendChild(h('p', { class: 'note' }, 'Full refund within ', h('span', { class: 'refund-days', text: '14' }), ' days. Secure checkout by Stripe.'));
+    aside.appendChild(h('p', { class: 'note' }, 'Full refund within ', h('span', { class: 'refund-days', text: '10' }), ' days. Secure checkout by Stripe.'));
     w.appendChild(aside);
     document.title = p.name + ' | Trader WorkStation'; setDays();
 

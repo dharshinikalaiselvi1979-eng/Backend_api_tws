@@ -100,16 +100,17 @@
       login('Your session expired. Please sign in again.');
     });
   }
-  function api(url, body) {
+  function api(url, body, method) {
     var o = { headers: { Authorization: 'Bearer ' + tok, 'Content-Type': 'application/json' } };
-    if (body) { o.method = 'POST'; o.body = JSON.stringify(body); }
+    if (body !== undefined) { o.method = method || 'POST'; o.body = JSON.stringify(body); }
+    else if (method) { o.method = method; }
     return fetch(url, o).then(function (r) {
       if (r.status === 401) { var e = new Error('Login expired. Please sign in again.'); e.auth = true; throw e; }
       return r;
     });
   }
-  function json(url, body) {
-    return api(url, body).then(function (r) {
+  function json(url, body, method) {
+    return api(url, body, method).then(function (r) {
       return r.text().then(function (txt) {
         var d = null;
         try { d = txt ? JSON.parse(txt) : {}; } catch (x) { d = null; }
@@ -178,8 +179,8 @@
     }
     json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (onDone) onDone(); if (e.auth) { if (!onDone) { handleAuthExpired(); return; } try { sessionStorage.removeItem(SKEY); } catch (x) {} tok = null; login('Wrong token.'); } else login(e.message); });
   }
-  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
-  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
+  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['products', 'Product Management'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
+  var NATHAN_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['products', 'Product Management'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
   var TABS = NATH ? NATHAN_TABS : ALL_TABS;
   function shell() {
     root.textContent = '';
@@ -194,7 +195,7 @@
   }
   function view(main) {
     if (NATH && !NATHAN_TABS.some(function (t) { return t[0] === tab; })) tab = 'dashboard';
-    var f = { dashboard: dash, orders: orders, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, strategies: strategies, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
+    var f = { dashboard: dash, orders: orders, products: productManagementTab, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, strategies: strategies, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
     f(main);
   }
 
@@ -1410,11 +1411,317 @@
             x.tradestation ? 'Sent per order' : x.file ? 'Uploaded' : h('span', { class: 'st refund_requested', text: 'Not uploaded' }),
             x.stripe_id ? h('a', { href: 'https://dashboard.stripe.com/' + (d.mode === 'live' ? '' : 'test/') + 'products/' + x.stripe_id, target: '_blank', rel: 'noopener', text: 'Open in Stripe ↗' }) : '');
         })));
-        prodBox.appendChild(h('p', { class: 'note', text: 'Edit name, description, price, image and "archived" in the Stripe Dashboard (Product catalogue). Archive a product to hide it; never delete one that has been sold. See STRIPE-SETUP.txt section 9.' }));
+        prodBox.appendChild(h('p', { class: 'note', text: 'Use the Product Management tab to add, edit, reprice, activate/deactivate, or archive products directly through Stripe while keeping all historical orders safe.' }));
         return d;
       }).catch(function (e) { if (e && e.auth) { handleAuthExpired(); return; } prodBox.textContent = ''; prodBox.appendChild(h('p', { class: 'msg bad', text: e.message })); if (sync) throw e; });
     }
     check(); products(); history();
+  }
+
+  function productManagementTab(m) {
+    m.appendChild(h('h1', { text: 'Product Management' }));
+    m.appendChild(h('p', { class: 'sub', text: 'Manage public website products via Stripe. Adding, editing, changing price, deactivating, or archiving never deletes historical customer orders, licences, or subscriptions.' }));
+    var statusBox = h('div', { class: 'card', style: 'margin-bottom:16px' }, h('p', { text: 'Loading catalog…' }));
+    var formBox = h('div', { style: 'margin-bottom:18px' });
+    var listBox = h('div', { class: 'card' }, h('p', { text: 'Loading products…' }));
+    m.appendChild(statusBox); m.appendChild(formBox); m.appendChild(listBox);
+
+    var state = null, filter = 'all', formMode = null, editingItem = null, submitSeq = 0;
+    function newReqId() { submitSeq += 1; return 'pm-' + Date.now() + '-' + submitSeq + '-' + Math.random().toString(16).slice(2, 8); }
+    function visibleItems() {
+      var arr = (state && state.allItems) ? state.allItems : [];
+      return arr.filter(function (x) {
+        if (filter === 'active') return x.active && !x.archived;
+        if (filter === 'inactive') return !x.active && !x.archived;
+        if (filter === 'archived') return !!x.archived;
+        return true;
+      });
+    }
+    function closeForm() { formMode = null; editingItem = null; renderForm(); }
+    function openAddForm() { formMode = 'add'; editingItem = null; renderForm(); }
+    function openEditForm(item) { formMode = 'edit'; editingItem = item; renderForm(); }
+
+    function renderForm() {
+      formBox.textContent = '';
+      if (!formMode) return;
+      var isEdit = formMode === 'edit' && editingItem;
+      var reqId = newReqId();
+      var card = h('div', { class: 'card', style: 'border-color:rgba(139,92,246,.45)' });
+      var hdr = h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:12px' },
+        h('h2', { text: isEdit ? ('Edit Product: ' + editingItem.name) : 'Add New Product', style: 'margin:0' }),
+        h('button', { type: 'button', class: 'btn g s', text: 'Close', onclick: closeForm }));
+      card.appendChild(hdr);
+      var msgEl = h('p', { class: 'note', style: 'margin:4px 0 12px' });
+      if (isEdit) {
+        msgEl.textContent = 'Permanent Slug / ID: "' + editingItem.id + '" (locked so downloads and historical orders stay linked). Use "Change Price" in the table to create a new Stripe price.';
+      } else {
+        msgEl.textContent = 'Creates a Stripe Product and one-time USD Price, sets it as the default price, and publishes immediately to the website.';
+      }
+      card.appendChild(msgEl);
+
+      var nameInp = h('input', { type: 'text', placeholder: 'e.g. Volatility Edge Indicator', value: isEdit ? (editingItem.name || '') : '' });
+      var slugInp = h('input', { type: 'text', placeholder: 'Auto-generated from name if blank', value: isEdit ? (editingItem.id || '') : '' });
+      if (isEdit) slugInp.disabled = true;
+      var priceInp = h('input', { type: 'number', step: '0.01', min: '0.50', max: '50000', placeholder: '49.00', value: isEdit ? String(Number(editingItem.catalogPrice != null ? editingItem.catalogPrice : editingItem.price).toFixed(2)) : '' });
+      if (isEdit) priceInp.disabled = true;
+      var catInp = h('input', { type: 'text', placeholder: 'Strategy, Technical, Psychology, Risk, Crypto, Forex, General', value: isEdit ? (editingItem.category || 'General') : 'General' });
+      var fmtInp = h('input', { type: 'text', placeholder: 'PDF, Excel, Indicator Pack', value: isEdit ? (editingItem.format || 'PDF') : 'PDF' });
+      var tagInp = h('input', { type: 'text', placeholder: 'Short one-line summary for product cards', value: isEdit ? (editingItem.tagline || '') : '' });
+      var descInp = h('textarea', { rows: '3', placeholder: 'Full product description displayed on product pages' }, isEdit ? (editingItem.description || '') : '');
+      var imgInp = h('input', { type: 'text', placeholder: '/images/guide-1.jpg or https://... (optional)', value: isEdit ? (editingItem.image || '') : '' });
+      var aliasInp = h('input', { type: 'text', placeholder: 'Optional short alias slug', value: isEdit ? (editingItem.alias || '') : '' });
+      var indInp = h('input', { type: 'text', placeholder: 'Optional API indicator ID (e.g. 3Box)', value: isEdit ? (editingItem.indicator || '') : '' });
+      var sessInp = h('input', { type: 'number', min: '1', max: '100', placeholder: 'e.g. 2 (optional)', value: (isEdit && editingItem.allowedActiveSessions) ? String(editingItem.allowedActiveSessions) : '' });
+      var tsCb = h('input', { type: 'checkbox' });
+      tsCb.checked = isEdit ? !!editingItem.tradestation : false;
+      var activeCb = h('input', { type: 'checkbox' });
+      activeCb.checked = isEdit ? !!editingItem.active : true;
+
+      var formGrid = h('div', { class: 'grid2' },
+        h('div', {}, h('label', { text: 'Product Name *' }), nameInp),
+        h('div', {}, h('label', { text: isEdit ? 'Slug / ID (Locked)' : 'Custom Slug / ID (Optional)' }), slugInp),
+        h('div', {}, h('label', { text: isEdit ? 'Current Stripe Base Price (USD)' : 'Price (USD, min $0.50) *' }), priceInp),
+        h('div', {}, h('label', { text: 'Category' }), catInp),
+        h('div', {}, h('label', { text: 'Format' }), fmtInp),
+        h('div', {}, h('label', { text: 'Tagline' }), tagInp),
+        h('div', {}, h('label', { text: 'Image URL or /images/... path (Optional)' }), imgInp),
+        h('div', {}, h('label', { text: 'URL Alias (Optional)' }), aliasInp),
+        h('div', {}, h('label', { text: 'API Indicator Identifier (Optional)' }), indInp),
+        h('div', {}, h('label', { text: 'Allowed Active Sessions (Optional)' }), sessInp)
+      );
+      card.appendChild(formGrid);
+      card.appendChild(h('label', { text: 'Description *', style: 'margin-top:8px' }));
+      card.appendChild(descInp);
+      var checks = h('div', { class: 'row', style: 'margin-top:10px;gap:18px' },
+        h('label', { class: 'chk' }, tsCb, 'TradeStation indicator pack (emails/downloads ZIP pack)'));
+      if (!isEdit) checks.appendChild(h('label', { class: 'chk' }, activeCb, 'Publish immediately as Active on website'));
+      card.appendChild(checks);
+
+      var saveBtn = h('button', { type: 'button', class: 'btn', text: isEdit ? 'Save Product Changes' : 'Create Product in Stripe' });
+      var cancelBtn = h('button', { type: 'button', class: 'btn g', text: 'Cancel', onclick: closeForm });
+      var formFeedback = h('div', { style: 'margin-top:10px' });
+      saveBtn.addEventListener('click', function () {
+        formFeedback.textContent = '';
+        var name = nameInp.value.trim(), desc = descInp.value.trim();
+        if (name.length < 2) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Product name must be at least 2 characters.' })); return; }
+        if (desc.length < 5) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Description must be at least 5 characters.' })); return; }
+        var payload = {
+          name: name,
+          description: desc,
+          tagline: tagInp.value.trim(),
+          category: catInp.value.trim() || 'General',
+          format: fmtInp.value.trim() || 'PDF',
+          image: imgInp.value.trim(),
+          alias: aliasInp.value.trim(),
+          tradestation: !!tsCb.checked,
+          indicator: indInp.value.trim(),
+          allowedActiveSessions: sessInp.value.trim() ? Number(sessInp.value.trim()) : null
+        };
+        if (!isEdit) {
+          var pVal = Number(priceInp.value);
+          if (!Number.isFinite(pVal) || pVal < 0.5) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Enter a valid USD price of at least $0.50.' })); return; }
+          payload.price = pVal;
+          payload.slug = slugInp.value.trim();
+          payload.active = !!activeCb.checked;
+          payload.requestId = reqId;
+        }
+        runAction(saveBtn, {
+          disabledButtons: [saveBtn, cancelBtn],
+          busyText: isEdit ? 'Saving…' : 'Creating…',
+          task: function () {
+            return isEdit
+              ? json('/api/admin/products/' + encodeURIComponent(editingItem.id), payload, 'PUT')
+              : json('/api/admin/products', payload, 'POST');
+          },
+          success: function (res) {
+            state = res.catalog || state;
+            if (res.actor) state.actor = res.actor;
+            closeForm();
+            render();
+            return { title: isEdit ? 'Product Updated' : 'Product Created', text: '"' + ((res.product && res.product.name) || payload.name) + '" was synced with Stripe and updated on the public website.' };
+          },
+          errorTitle: isEdit ? 'Update Failed' : 'Creation Failed',
+          msgEl: formFeedback
+        });
+      });
+      card.appendChild(h('div', { class: 'row', style: 'margin-top:14px' }, saveBtn, cancelBtn));
+      card.appendChild(formFeedback);
+      formBox.appendChild(card);
+    }
+
+    function openPriceAction(item, triggerBtn) {
+      var curUsd = Number(item.catalogPrice != null ? item.catalogPrice : item.price).toFixed(2);
+      confirmPopup({
+        title: 'Change Product Price',
+        text: 'Enter the new USD price for "' + item.name + '" (current Stripe base price: $' + curUsd + ').\nStripe creates a new active Price and sets it as default while deactivating the old price.',
+        promptLabel: 'New Price (USD, minimum 0.50)',
+        promptValue: curUsd,
+        promptPlaceholder: '49.00',
+        yesText: 'Review & Continue'
+      }).then(function (step1) {
+        if (!step1 || !step1.ok) return;
+        var nextUsd = Number(String(step1.value || '').trim());
+        if (!Number.isFinite(nextUsd) || nextUsd < 0.5 || nextUsd > 50000) {
+          noticePopup('error', 'Invalid Price', 'Enter a valid USD price between $0.50 and $50,000.00.');
+          return;
+        }
+        runAction(triggerBtn, {
+          confirm: {
+            title: 'Confirm Stripe Price Update',
+            text: 'Update "' + item.name + '" from $' + curUsd + ' USD to $' + nextUsd.toFixed(2) + ' USD?\nExisting customer orders and subscriptions remain untouched.',
+            yesText: 'Yes, update price'
+          },
+          busyText: 'Updating price…',
+          task: function () { return json('/api/admin/products/' + encodeURIComponent(item.id) + '/price', { price: nextUsd }); },
+          success: function (res) {
+            state = res.catalog || state;
+            render();
+            return { title: 'Price Updated', text: '"' + item.name + '" is now priced at $' + nextUsd.toFixed(2) + ' USD in Stripe and live on the website.' };
+          },
+          errorTitle: 'Price Update Failed'
+        });
+      });
+    }
+
+    function toggleStatusAction(item, nextActive, triggerBtn) {
+      runAction(triggerBtn, {
+        confirm: {
+          title: nextActive ? 'Activate Product' : 'Deactivate Product',
+          text: nextActive
+            ? 'Activate "' + item.name + '" so it appears on the public store and can be purchased?'
+            : 'Deactivate "' + item.name + '"? It will be hidden from the public store without deleting any historical orders or subscriptions.',
+          yesText: nextActive ? 'Yes, activate' : 'Yes, deactivate',
+          danger: !nextActive
+        },
+        busyText: nextActive ? 'Activating…' : 'Deactivating…',
+        task: function () { return json('/api/admin/products/' + encodeURIComponent(item.id) + '/status', { active: nextActive }); },
+        success: function (res) {
+          state = res.catalog || state;
+          render();
+          return { title: nextActive ? 'Product Activated' : 'Product Deactivated', text: '"' + item.name + '" is now ' + (nextActive ? 'Active on the public website.' : 'Inactive and hidden from new purchases.') };
+        },
+        errorTitle: 'Status Update Failed'
+      });
+    }
+
+    function archiveAction(item, triggerBtn) {
+      runAction(triggerBtn, {
+        confirm: {
+          title: 'Archive Product',
+          text: 'Archive "' + item.name + '" and remove it from the public catalogue?\nAll historical orders, customer records, licences, and payment history remain intact.',
+          yesText: 'Yes, archive product',
+          danger: true
+        },
+        busyText: 'Archiving…',
+        task: function () { return json('/api/admin/products/' + encodeURIComponent(item.id) + '/archive', {}); },
+        success: function (res) {
+          state = res.catalog || state;
+          render();
+          return { title: 'Product Archived', text: '"' + item.name + '" has been archived and removed from the public store. Historical orders remain intact.' };
+        },
+        errorTitle: 'Archive Failed'
+      });
+    }
+
+    function render() {
+      statusBox.textContent = ''; listBox.textContent = '';
+      if (!state) return;
+      var all = state.allItems || [];
+      var activeCnt = all.filter(function (x) { return x.active && !x.archived; }).length;
+      var inactiveCnt = all.filter(function (x) { return !x.active && !x.archived; }).length;
+      var archivedCnt = all.filter(function (x) { return !!x.archived; }).length;
+
+      var addBtn = h('button', { type: 'button', class: 'btn', text: '+ Add New Product', 'data-pm-add': '1', onclick: openAddForm });
+      var syncBtn = h('button', { type: 'button', class: 'btn g s', text: 'Sync from Stripe', 'data-pm-sync': '1' });
+      syncBtn.addEventListener('click', function () {
+        runAction(syncBtn, {
+          busyText: 'Syncing…',
+          task: function () { return json('/api/admin/products/sync', {}); },
+          success: function (res) {
+            state = res;
+            render();
+            return { title: 'Catalog Synced', text: 'Synced ' + (res.stripeCount || 0) + ' Stripe product(s).' };
+          },
+          errorTitle: 'Sync Failed'
+        });
+      });
+
+      var topRow = h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:12px' },
+        h('div', {},
+          h('strong', { text: 'Catalog Status (' + (state.mode === 'live' ? 'Stripe LIVE' : state.mode === 'mock' ? 'Stripe Mock' : 'Stripe Test') + ')' }),
+          h('div', { class: 'note', text: 'Active: ' + activeCnt + ' · Inactive: ' + inactiveCnt + ' · Archived: ' + archivedCnt + (state.at ? (' · Last synced ' + when(state.at)) : '') })),
+        h('div', { class: 'row' }, addBtn, syncBtn));
+      statusBox.appendChild(topRow);
+      if (state.overridePriceUsd != null) {
+        statusBox.appendChild(h('p', { class: 'msg', style: 'margin-top:10px', text: 'Price override active: storefront checkout uses $' + Number(state.overridePriceUsd).toFixed(2) + ' USD (OVERRIDE_PRICE_USD), while real Stripe base prices are shown and edited below.' }));
+      }
+      if (state.ok === false && state.error) {
+        statusBox.appendChild(h('p', { class: 'msg bad', style: 'margin-top:10px', text: 'Stripe sync note: ' + state.error }));
+      }
+
+      var filterBar = h('div', { class: 'row', style: 'margin-bottom:14px;justify-content:space-between;flex-wrap:wrap' });
+      var filterBtns = h('div', { class: 'row' });
+      [['all', 'All (' + all.length + ')'], ['active', 'Active (' + activeCnt + ')'], ['inactive', 'Inactive (' + inactiveCnt + ')'], ['archived', 'Archived (' + archivedCnt + ')']].forEach(function (pair) {
+        var b = h('button', { type: 'button', class: filter === pair[0] ? 'btn s' : 'btn g s', text: pair[1], onclick: function () { filter = pair[0]; render(); } });
+        filterBtns.appendChild(b);
+      });
+      filterBar.appendChild(filterBtns);
+      listBox.appendChild(filterBar);
+
+      var rows = visibleItems();
+      if (!rows.length) {
+        listBox.appendChild(h('p', { class: 'note', text: 'No products match this filter.' }));
+      } else {
+        listBox.appendChild(table(['Product', 'Category & Format', 'Base Price', 'Status', 'Source', 'Actions'], rows.map(function (item) {
+          var stText = item.archived ? 'Archived' : (item.active ? 'Active' : 'Inactive');
+          var stCls = item.archived ? 'refunded' : (item.active ? 'paid' : 'expired');
+          var nameCell = h('div', {},
+            h('strong', { text: item.name }),
+            h('div', { class: 'note', text: '/p/' + item.id + (item.tradestation ? ' · TradeStation pack' : '') + (item.indicator ? (' · API: ' + item.indicator) : '') }),
+            item.description ? h('div', { class: 'note', text: item.description.slice(0, 90) + (item.description.length > 90 ? '…' : '') }) : null);
+          var catCell = h('div', {}, item.category || 'General', h('div', { class: 'note', text: item.format || 'PDF' }));
+          var priceCell = h('div', {},
+            h('strong', { text: '$' + Number(item.catalogPrice != null ? item.catalogPrice : item.price).toFixed(2) }),
+            item.price_id ? h('div', { class: 'note', text: item.price_id }) : null);
+          var stCell = h('div', {},
+            h('span', { class: 'st ' + stCls, text: stText }),
+            item.archivedAt ? h('div', { class: 'note', text: when(item.archivedAt) }) : null);
+          var srcCell = h('span', { class: 'st ' + (item.source === 'stripe' ? 'paid' : 'pending'), text: item.source === 'stripe' ? 'Stripe' : 'products.json' });
+
+          var acts = h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' });
+          var editBtn = h('button', { type: 'button', class: 'btn g s', text: 'Edit', onclick: function () { openEditForm(item); } });
+          var priceBtn = h('button', { type: 'button', class: 'btn g s', text: 'Change Price' });
+          priceBtn.addEventListener('click', function () { openPriceAction(item, priceBtn); });
+          var toggleBtn = h('button', { type: 'button', class: item.active ? 'btn g s' : 'btn s', text: item.active ? 'Deactivate' : 'Activate' });
+          toggleBtn.addEventListener('click', function () { toggleStatusAction(item, !item.active, toggleBtn); });
+          acts.appendChild(editBtn);
+          acts.appendChild(priceBtn);
+          acts.appendChild(toggleBtn);
+          if (!item.archived) {
+            var archBtn = h('button', { type: 'button', class: 'btn d s', text: 'Archive' });
+            archBtn.addEventListener('click', function () { archiveAction(item, archBtn); });
+            acts.appendChild(archBtn);
+          }
+          if (item.active && !item.archived) {
+            acts.appendChild(h('a', { class: 'btn g s', href: '/p/' + encodeURIComponent(item.id), target: '_blank', rel: 'noopener', text: 'View ↗' }));
+          }
+          return td(nameCell, catCell, priceCell, stCell, srcCell, acts);
+        })));
+      }
+    }
+
+    function load() {
+      json('/api/admin/products').then(function (d) {
+        state = d;
+        renderForm();
+        render();
+      }).catch(function (e) {
+        if (e && e.auth) { handleAuthExpired(); return; }
+        statusBox.textContent = ''; listBox.textContent = '';
+        statusBox.appendChild(h('p', { class: 'msg bad', text: e.message }));
+      });
+    }
+    load();
   }
 
   function emails(m) {

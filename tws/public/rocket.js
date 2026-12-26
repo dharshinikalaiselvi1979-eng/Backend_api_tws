@@ -293,7 +293,7 @@
   function closeCart() { drawer.classList.remove('open'); overlay.classList.remove('open'); }
   function render() {
     if (!badge) return;
-    var count = 0, total = 0, ids = Object.keys(cart);
+    var count = 0, total = 0, ids = Object.keys(cart), cartEntries = [];
     list.textContent = ''; totals.textContent = '';
     if (!ids.length) list.appendChild(h('li', { class: 'cart-empty-text', text: 'Your cart is currently empty.' }));
     ids.forEach(function (id) {
@@ -303,6 +303,7 @@
       var pkgMonths = cur.months != null ? cur.months : 1;
       var unitPkg = planMonthly(p.price, pkgMonths) * pkgMonths;
       total += unitPkg * cur.qty; count += cur.qty;
+      cartEntries.push({ id: id, qty: cur.qty, pkgCents: Math.round(unitPkg * 100) });
       var priceDesc = money(planMonthly(p.price, pkgMonths)) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
       var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
         [1, 2, 3, 4, 6, 12].map(function (m) {
@@ -314,13 +315,14 @@
           h('span', { class: 'cart-qty-num', text: String(cur.qty) }), h('button', { class: 'cart-qty-btn', 'aria-label': 'Add one', onclick: function () { setQty(id, cur.qty + 1); } }, '+'))));
     });
     var combo = bestCombo(ids);
-    if (combo) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + money(combo.off) })));
+    var comboOffCents = combo ? comboSave(combo, cartEntries) : 0;
+    if (combo && comboOffCents > 0) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + cents(comboOffCents) })));
     badge.textContent = count; badge.style.display = count ? '' : 'none';
     if (applied) {
       totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Subtotal' }), h('span', { text: cents(applied.subtotal) })));
       totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total - (applied.combo ? applied.combo.off : 0)) })));
       totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(applied.total) })));
-    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: money(total - (combo ? combo.off : 0)) })));
+    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(Math.round(total * 100) - comboOffCents) })));
     payBtn.disabled = !ids.length;
   }
   function applyCode() {
@@ -406,7 +408,7 @@
     function col(t, l) { return h('div', { class: 'footer-col' }, h('h5', { text: t }), h('ul', {}, l.map(function (x) { return h('li', {}, h('a', { href: x[0], text: x[1] })); }))); }
     document.body.appendChild(h('footer', { class: 'footer' }, h('div', { class: 'container' }, h('div', { class: 'footer-grid' },
       h('div', { class: 'footer-brand' }, h('a', { class: 'brand', href: '/', 'aria-label': 'TraderWorkStation home' }, logo(36), h('span', { text: 'TraderWorkStation' })),
-        h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '14' }), '-day guarantee. Educational use only.'),
+        h('p', { class: 'footer-tagline' }, 'Professional trading resources with a ', h('span', { class: 'refund-days', text: '10' }), '-day guarantee. Educational use only.'),
         h('div', { class: 'social-row', style: 'display:flex;gap:10px;align-items:center' }, socialLink(), youtubeLink())),
       col('Platform', [['/subscriptions.html', 'Subscription Plans'], ['/products', 'Products'], ['/live.html', 'Live Sessions'], ['/blog', 'Blog'], ['/dashboard.html', 'My dashboard'], ['/activate.html', 'My Subscriptions'], ['/reviews.html', 'Reviews'], ['/find-orders.html', 'Find my orders']]),
       col('Company', [['/about.html', 'About'], ['/contact.html', 'Contact'], ['mailto:traderworkstation.com@gmail.com', 'traderworkstation.com@gmail.com'], ['/faq.html', 'FAQ']]),
@@ -437,6 +439,12 @@
     { name: 'Active Trader Combo', ids: ['order-flow-mastery', 'scalping-day-trading', 'risk-management-playbook'], off: 5 }
   ];
   function bestCombo(ids) { return COMBOS.filter(function (c) { return c.ids.every(function (id) { return ids.indexOf(id) > -1; }); }).sort(function (a, b) { return b.off - a.off; })[0] || null; }
-  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
+  function comboSave(combo, entries) {
+    if (!combo || !Array.isArray(entries)) return 0;
+    var match = entries.filter(function (e) { return combo.ids.indexOf(e.id) > -1; })
+      .sort(function (a, b) { return ((a.qty > 1) - (b.qty > 1)) || (b.pkgCents - a.pkgCents); })[0];
+    return match ? Math.max(0, Math.min(combo.off * 100, match.pkgCents - 50)) : 0;
+  }
+  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, comboSave: comboSave, planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
 })();

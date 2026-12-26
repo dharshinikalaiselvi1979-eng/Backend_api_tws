@@ -42,17 +42,47 @@ function priceProblem(pr) {
 function build(base, list, slugMap) {
   slugMap = slugMap || {};
   const issues = [], slugAdds = {}, items = [], localById = new Map(base.map(p => [p.id, p]));
-  const taken = new Set(), claimed = new Set(), hide = new Set(), out = new Map();
+  const taken = new Set(), claimed = new Set(), hide = new Set(), out = new Map(), inactiveOut = [];
   const slugOf = sp => slugify((sp.metadata || {}).slug) || slugMap[sp.id] || '';
-  const uniq = (want, sp) => { let s = want, n = 2; while (taken.has(s)) s = want + '-' + n++; return s; };
+  const uniq = want => { let s = want, n = 2; while (taken.has(s)) s = want + '-' + n++; return s; };
+  const isStripeActive = sp => sp.active !== false && !truthy((sp.metadata || {}).archived);
 
-  // active products first, so a re-created product beats an archived one that has the same slug
-  const active = list.filter(sp => sp.active).sort((a, b) => (a.created || 0) - (b.created || 0));
-  const archived = list.filter(sp => !sp.active);
+  // active products first, so a re-created product beats an inactive/archived one that has the same slug
+  const active = list.filter(isStripeActive).sort((a, b) => (a.created || 0) - (b.created || 0));
+  const inactive = list.filter(sp => !isStripeActive(sp)).sort((a, b) => (a.created || 0) - (b.created || 0));
   // explicit or remembered slugs are reserved before any new slug is invented
   const slugs = new Map();
   active.forEach(sp => { const s = slugOf(sp); if (s && !taken.has(s)) { taken.add(s); slugs.set(sp.id, s); } });
-  active.forEach(sp => { if (slugs.has(sp.id)) return; const s = uniq(slugify(sp.name) || sp.id.toLowerCase(), sp); taken.add(s); slugs.set(sp.id, s); });
+  active.forEach(sp => { if (slugs.has(sp.id)) return; const s = uniq(slugify(sp.name) || sp.id.toLowerCase()); taken.add(s); slugs.set(sp.id, s); });
+
+  const makeRecord = (sp, slug, loc, prob, price, isActive, isArchived, archivedAt) => {
+    const md = sp.metadata || {};
+    const desc = sp.description || (loc && loc.description) || md.tagline || '';
+    const p = Object.assign({}, loc || {}, {
+      id: slug,
+      alias: md.alias ? slugify(md.alias) : ((loc && loc.alias) || ''),
+      name: sp.name || (loc && loc.name) || sp.id,
+      tagline: md.tagline || (loc && loc.tagline) || firstSentence(desc),
+      description: desc,
+      category: md.category || (loc && loc.category) || 'General',
+      price,
+      catalogPrice: price,
+      format: md.format || (loc && loc.format) || 'PDF',
+      features: sp.features && sp.features.length ? sp.features : ((loc && loc.features) || []),
+      image: sp.image || (loc && loc.image) || pickImage(slug),
+      stripe_id: sp.id,
+      price_id: !prob && sp.price && sp.price.id ? sp.price.id : ((loc && loc.price_id) || ''),
+      active: isActive,
+      archived: isArchived,
+      archivedAt: archivedAt || ''
+    });
+    const indRaw = md.indicator != null ? String(md.indicator).trim() : ((loc && loc.indicator) || '');
+    if (indRaw) p.indicator = indRaw;
+    const sessRaw = Number(md.allowed_active_sessions != null ? md.allowed_active_sessions : (md.allowedActiveSessions != null ? md.allowedActiveSessions : (loc && loc.allowedActiveSessions)));
+    if (Number.isInteger(sessRaw) && sessRaw >= 1) p.allowedActiveSessions = sessRaw;
+    if (md.tradestation != null && md.tradestation !== '') { if (truthy(md.tradestation)) p.tradestation = true; else delete p.tradestation; }
+    return p;
+  };
 
   for (const sp of active) {
     const slug = slugs.get(sp.id), md = sp.metadata || {}, loc = localById.get(slug) || null, label = sp.name || sp.id;
@@ -63,42 +93,70 @@ function build(base, list, slugMap) {
     else if (loc) { price = loc.price; issues.push({ level: 'warn', product: label, text: 'Stripe price ignored: the product ' + prob + '. The shop keeps showing $' + Number(loc.price).toFixed(2) + ' from products.json.' }); }
     else { issues.push({ level: 'warn', product: label, text: 'Not shown on the website: the product ' + prob + '.' }); continue; }
     if (!sp.name && !(loc && loc.name)) { issues.push({ level: 'warn', product: sp.id, text: 'Not shown: the product has no name.' }); continue; }
-    const desc = sp.description || (loc && loc.description) || md.tagline || '';
-    const p = Object.assign({}, loc || {}, {
-      id: slug,
-      alias: md.alias ? slugify(md.alias) : ((loc && loc.alias) || ''),
-      name: sp.name || loc.name,
-      tagline: md.tagline || (loc && loc.tagline) || firstSentence(desc),
-      description: desc,
-      category: md.category || (loc && loc.category) || 'General',
-      price,
-      format: md.format || (loc && loc.format) || 'PDF',
-      features: sp.features.length ? sp.features : ((loc && loc.features) || []),
-      image: sp.image || (loc && loc.image) || pickImage(slug),
-      stripe_id: sp.id,
-      price_id: !prob && sp.price && sp.price.id ? sp.price.id : ((loc && loc.price_id) || '')
-    });
-    const indRaw = md.indicator != null ? String(md.indicator).trim() : ((loc && loc.indicator) || '');
-    if (indRaw) p.indicator = indRaw;
-    const sessRaw = Number(md.allowed_active_sessions != null ? md.allowed_active_sessions : (md.allowedActiveSessions != null ? md.allowedActiveSessions : (loc && loc.allowedActiveSessions)));
-    if (Number.isInteger(sessRaw) && sessRaw >= 1) p.allowedActiveSessions = sessRaw;
-    if (md.tradestation != null && md.tradestation !== '') { if (truthy(md.tradestation)) p.tradestation = true; else delete p.tradestation; }
-    if (!desc) issues.push({ level: 'info', product: p.name, text: 'No description yet. Add one in Stripe (Product > Description).' });
+    const p = makeRecord(sp, slug, loc, prob, price, true, false, '');
+    if (!p.description) issues.push({ level: 'info', product: p.name, text: 'No description yet. Add one in Stripe (Product > Description).' });
     if (!sp.image && !(loc && loc.image)) issues.push({ level: 'info', product: p.name, text: 'No image yet. Add one in Stripe (Product > Images); a placeholder is shown meanwhile.' });
     out.set(slug, p); claimed.add(slug); items.push({ id: slug, source: 'stripe' });
   }
-  for (const sp of archived) { const s = slugOf(sp) || slugMap[sp.id] || slugify(sp.name); if (s && !claimed.has(s) && localById.has(s)) hide.add(s); }
+  for (const sp of inactive) {
+    const md = sp.metadata || {};
+    const rawSlug = slugOf(sp) || slugify(sp.name) || sp.id.toLowerCase();
+    const displaySlug = !taken.has(rawSlug) ? (taken.add(rawSlug), rawSlug) : (rawSlug + '--archived-' + sp.id.slice(-6));
+    if (rawSlug && !claimed.has(rawSlug) && localById.has(rawSlug)) hide.add(rawSlug);
+    if (slugMap[sp.id] !== rawSlug) slugAdds[sp.id] = rawSlug;
+    const loc = localById.get(rawSlug) || null;
+    const prob = priceProblem(sp.price);
+    const price = (!prob && sp.price) ? (sp.price.amount / 100) : (sp.price && Number.isInteger(sp.price.amount) ? sp.price.amount / 100 : ((loc && loc.price) || 0));
+    const isArch = truthy(md.archived);
+    inactiveOut.push(makeRecord(sp, displaySlug, loc, prob, price, false, isArch, String(md.archived_at || '')));
+  }
 
   // keep the website's own order first, then products that exist only in Stripe (oldest first)
   const products = [];
+  const allProducts = [];
+  const toPublic = p => {
+    const q = Object.assign({}, p);
+    delete q.active; delete q.archived; delete q.archivedAt; delete q.catalogPrice;
+    return q;
+  };
   for (const lp of base) {
-    if (out.has(lp.id)) { products.push(out.get(lp.id)); out.delete(lp.id); }
-    else if (hide.has(lp.id)) issues.push({ level: 'info', product: lp.name, text: 'Archived in Stripe, so it is hidden from the website.' });
-    else { products.push(lp); items.push({ id: lp.id, source: 'site file' }); }
+    if (out.has(lp.id)) {
+      const full = out.get(lp.id);
+      products.push(toPublic(full));
+      allProducts.push(full);
+      out.delete(lp.id);
+    } else if (hide.has(lp.id)) {
+      issues.push({ level: 'info', product: lp.name, text: (inactiveOut.some(x => x.id === lp.id && x.archived) ? 'Archived' : 'Deactivated') + ' in Stripe, so it is hidden from the website.' });
+    } else {
+      const full = Object.assign({}, lp, { catalogPrice: lp.price, active: true, archived: false, archivedAt: '' });
+      products.push(lp);
+      allProducts.push(full);
+      items.push({ id: lp.id, source: 'site file' });
+    }
   }
-  out.forEach(p => products.push(p));
+  out.forEach(full => {
+    products.push(toPublic(full));
+    allProducts.push(full);
+  });
+  inactiveOut.forEach(full => allProducts.push(full));
+
   const src = new Map(items.map(i => [i.id, i.source]));
-  return { products, issues, slugAdds, items: products.map(p => ({ id: p.id, name: p.name, price: p.price, price_id: p.price_id || '', alias: p.alias || '', source: src.get(p.id) || 'stripe', stripe_id: p.stripe_id || '', tradestation: !!p.tradestation })) };
+  const toAdminItem = p => ({
+    id: p.id, alias: p.alias || '', name: p.name, tagline: p.tagline || '', description: p.description || '',
+    category: p.category || 'General', format: p.format || 'PDF', price: p.price, catalogPrice: p.catalogPrice != null ? p.catalogPrice : p.price,
+    price_id: p.price_id || '', stripe_id: p.stripe_id || '', image: p.image || '', features: p.features || [],
+    tradestation: !!p.tradestation, indicator: p.indicator || '', allowedActiveSessions: p.allowedActiveSessions || null,
+    active: p.active !== false, archived: !!p.archived, archivedAt: p.archivedAt || '',
+    source: p.stripe_id ? 'stripe' : (src.get(p.id) || 'site file')
+  });
+  return {
+    products,
+    allProducts,
+    issues,
+    slugAdds,
+    items: products.map(p => ({ id: p.id, name: p.name, price: p.price, price_id: p.price_id || '', alias: p.alias || '', source: src.get(p.id) || 'stripe', stripe_id: p.stripe_id || '', tradestation: !!p.tradestation })),
+    allItems: allProducts.map(toAdminItem)
+  };
 }
 
 module.exports = { slim, build, priceProblem, slugify };
