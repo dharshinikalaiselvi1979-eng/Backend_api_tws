@@ -433,6 +433,9 @@ const SCHEMA_STATEMENTS = [
 
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_hash TEXT`,
   `ALTER TABLE users ADD COLUMN IF NOT EXISTS password_set_at TIMESTAMPTZ`,
+  `ALTER TABLE discount_codes ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ`,
+  `ALTER TABLE discount_codes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER`,
 
   `CREATE TABLE IF NOT EXISTS customer_sessions (
     id TEXT PRIMARY KEY,

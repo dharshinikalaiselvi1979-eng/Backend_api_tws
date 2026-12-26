@@ -6,6 +6,7 @@ const http = require('http');
 const os = require('os');
 const path = require('path');
 
+const { spawn } = require('child_process');
 const twsDir = path.resolve(__dirname, '..');
 
 let pass = 0;
@@ -42,18 +43,21 @@ function parseFormBody(raw) {
   const params = new URLSearchParams(raw);
   const out = {};
   for (const [k, v] of params.entries()) {
-    const m = /^([^[\]]+)\[([^\]]+)\](?:\[([^\]]+)\])?$/.exec(k);
-    if (m) {
-      if (!out[m[1]] || typeof out[m[1]] !== 'object') out[m[1]] = {};
-      if (m[3] != null) {
-        if (!out[m[1]][m[2]] || typeof out[m[1]][m[2]] !== 'object') out[m[1]][m[2]] = {};
-        out[m[1]][m[2]][m[3]] = v;
-      } else {
-        out[m[1]][m[2]] = v;
-      }
-    } else {
-      out[k] = v;
+    const parts = [];
+    const baseMatch = /^([^[\]]+)/.exec(k);
+    if (!baseMatch) continue;
+    parts.push(baseMatch[1]);
+    const rest = k.slice(baseMatch[0].length);
+    const rx = /\[([^\]]*)\]/g;
+    let rm;
+    while ((rm = rx.exec(rest)) !== null) parts.push(rm[1]);
+    let cur = out;
+    for (let i = 0; i < parts.length - 1; i++) {
+      const p = parts[i];
+      if (!cur[p] || typeof cur[p] !== 'object') cur[p] = {};
+      cur = cur[p];
     }
+    cur[parts[parts.length - 1]] = v;
   }
   return out;
 }
@@ -226,11 +230,39 @@ function parseFormBody(raw) {
   try {
     // 1. UI contract & static integrity check
     const adminJs = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
+    const rocketJs = fs.readFileSync(path.join(twsDir, 'public', 'rocket.js'), 'utf8');
+    const pageJs = fs.readFileSync(path.join(twsDir, 'public', 'page.js'), 'utf8');
+    const catalogMod = require(path.join(twsDir, 'catalog'));
+    const baseProds = JSON.parse(fs.readFileSync(path.join(twsDir, 'products.json'), 'utf8'));
     const allTabsMatch = /var ALL_TABS = \[([\s\S]*?)\];/.exec(adminJs);
     const nathTabsMatch = /var NATHAN_TABS = \[([\s\S]*?)\];/.exec(adminJs);
-    ok(allTabsMatch && allTabsMatch[1].includes("['products', 'Product Management']"), 'Admin ALL_TABS includes Product Management tab');
-    ok(nathTabsMatch && nathTabsMatch[1].includes("['products', 'Product Management']"), 'Nathan NATHAN_TABS includes Product Management tab');
-    ok(nathTabsMatch && !nathTabsMatch[1].includes('strategies'), 'Nathan NATHAN_TABS does not expose Strategies list');
+    ok(allTabsMatch && allTabsMatch[1].includes("['products', 'Product Management']") && !allTabsMatch[1].includes('strategies'),
+      'Admin ALL_TABS includes Product Management tab and removes Strategies tab');
+    ok(nathTabsMatch && nathTabsMatch[1].includes("['products', 'Product Management']") && !nathTabsMatch[1].includes('strategies'),
+      'Nathan NATHAN_TABS includes Product Management tab and does not expose Strategies');
+
+    // Simplified Add/Edit modal verification + manual cart input removal verification
+    const pmFnMatch = /function openProductModal[\s\S]*?overlay\.appendChild\(box\);/.exec(adminJs);
+    ok(pmFnMatch && pmFnMatch[0].includes('Product Name *') && pmFnMatch[0].includes('Product Description *')
+      && pmFnMatch[0].includes('Product Price (USD') && pmFnMatch[0].includes('Product Image')
+      && !pmFnMatch[0].includes('API Indicator Identifier') && !pmFnMatch[0].includes('Allowed Active Sessions')
+      && !pmFnMatch[0].includes('TradeStation indicator pack') && !pmFnMatch[0].includes('URL Alias'),
+      'Simplified Add/Edit product modal contains only the 6 clean fields without technical clutter');
+    ok(!rocketJs.includes("placeholder: 'Discount code'") && !pageJs.includes("placeholder: 'Promo code (optional)'"),
+      'Manual discount code entry inputs are removed from public cart and subscription bag');
+
+    // Verify all 8 products have distinct, non-duplicated local image files and catalog rejects "undefined" duplicates
+    const uniqImgs = new Set(baseProds.map(p => p.image));
+    const allFilesExist = baseProds.every(p => fs.existsSync(path.join(twsDir, 'public', p.image.replace(/^\//, ''))));
+    const orderFlowProd = baseProds.find(p => p.id === 'order-flow-mastery');
+    const orphanBuilt = catalogMod.build(baseProds, [{
+      id: 'prod_orphan_undef', active: true, name: 'Institutional Order Flow Mastery', description: 'Dup',
+      image: 'https://files.stripe.com/links/bad', metadata: { slug: 'undefined' }, created: 1, features: [],
+      price: { id: 'pr_x', currency: 'usd', amount: 4900, type: 'one_time', active: true, custom: false, tiered: false }
+    }], {});
+    ok(uniqImgs.size === baseProds.length && allFilesExist && orderFlowProd && orderFlowProd.image === '/images/products/order-flow-mastery.jpg'
+      && orphanBuilt.products.every(p => p.id !== 'undefined') && orphanBuilt.products.filter(p => p.id === 'order-flow-mastery').length === 1,
+      'All 8 products map to unique verified image files (Order Flow Mastery verified) and orphan "undefined" duplicates are filtered');
 
     // 2. Backend authorization enforcement
     const unauthGet = await fetch(B + '/api/admin/products');
@@ -424,21 +456,177 @@ function parseFormBody(raw) {
       && dlAfterArch.status === 200 && histOrderStill && histOrderStill.amount === 7900,
       'Archive removes product from public store while preserving historical orders, payment amounts, and downloads');
 
-    // 9. Materializing & editing a seeded products.json item keeps exact slug/ID
+    // 9. Materializing & editing a seeded products.json item keeps exact slug/ID + Edit can also change price & upload image
+    const pngBuf = Buffer.concat([Buffer.from('\x89PNG\r\n\x1a\n', 'latin1'), Buffer.alloc(64, 7)]);
+    const badImgUp = await fetch(B + '/api/admin/product-images?name=bad.png&productId=risk-management-playbook', {
+      method: 'PUT', headers: { Authorization: 'Bearer nath_pm_secret_tok', 'Content-Type': 'application/octet-stream' }, body: Buffer.from('not-an-image')
+    });
+    const imgUp = await fetch(B + '/api/admin/product-images?name=risk-custom.png&productId=risk-management-playbook', {
+      method: 'PUT', headers: { Authorization: 'Bearer nath_pm_secret_tok', 'Content-Type': 'application/octet-stream' }, body: pngBuf
+    });
+    const imgUpJson = await imgUp.json();
+    const imgFetch = imgUpJson.url ? await fetch(B + imgUpJson.url) : null;
+    ok(badImgUp.status === 400 && imgUp.status === 200 && imgUpJson.url && imgUpJson.url.startsWith('/product-images/') && imgFetch && imgFetch.status === 200,
+      'Persistent product image upload rejects invalid magic bytes (400) and serves valid uploaded images cleanly (200)');
+
     const seedEdit = await fetch(B + '/api/admin/products/risk-management-playbook', {
-      method: 'PUT', headers: admHeaders,
-      body: JSON.stringify({ name: 'Risk Management Playbook (Updated)', description: 'Updated playbook description for verification.' })
+      method: 'PUT', headers: nathHeaders,
+      body: JSON.stringify({ name: 'Risk Management Playbook (Updated)', description: 'Updated playbook description with custom price and image.', price: 45, image: imgUpJson.url, category: 'Risk' })
     });
     const seedJson = await seedEdit.json();
-    ok(seedEdit.status === 200 && seedJson.product && seedJson.product.id === 'risk-management-playbook' && seedJson.product.source === 'stripe' && seedJson.product.stripe_id,
-      'Editing a products.json-only item safely materializes it in Stripe while preserving its exact slug/ID');
+    const pubSeedUpdated = (await fetch(B + '/api/products').then(r => r.json())).find(p => p.id === 'risk-management-playbook');
+    ok(seedEdit.status === 200 && seedJson.product && seedJson.product.id === 'risk-management-playbook'
+      && seedJson.product.source === 'stripe' && seedJson.product.stripe_id
+      && pubSeedUpdated && pubSeedUpdated.price === 45 && pubSeedUpdated.image === imgUpJson.url,
+      'Nathan Edit updates name, description, Stripe price ($45), and uploaded image on a seeded product while preserving slug/ID');
+
+    // 10. Automatic Global Discount Management (Admin CRUD, edit, start/expiry, single active rule, checkout enforcement)
+    const futureDate = new Date(Date.now() + 86400000 * 5).toISOString().slice(0, 10);
+    const pastDate = '2020-01-01';
+    const dCreate1 = await fetch(B + '/api/admin/codes', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ code: 'SPRING20', percent: 20, active: true })
+    });
+    const pubWithDisc = await fetch(B + '/api/products').then(r => r.json());
+    const riskDisc = pubWithDisc.find(p => p.id === 'risk-management-playbook');
+    const actState1 = await fetch(B + '/api/discount/active').then(r => r.json());
+    ok(dCreate1.status === 200 && actState1.active === true && actState1.discount.code === 'SPRING20' && actState1.discount.percent === 20
+      && riskDisc && riskDisc.originalPrice === 45 && riskDisc.discountPercent === 20 && riskDisc.discountedPrice === 36 && riskDisc.isSale === true,
+      'Activating global discount SPRING20 (20%) immediately updates /api/discount/active and /api/products');
+
+    // Creating/activating a 2nd discount prevents stacking by automatically turning off the 1st discount
+    const dCreate2 = await fetch(B + '/api/admin/codes', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ code: 'FLASH30', percent: 30, active: true })
+    });
+    const codesAfter2 = await fetch(B + '/api/admin/codes', { headers: admHeaders }).then(r => r.json());
+    const s20 = codesAfter2.items.find(x => x.code === 'SPRING20');
+    const f30 = codesAfter2.items.find(x => x.code === 'FLASH30');
+    ok(dCreate2.status === 200 && s20 && s20.active === false && f30 && f30.active === true && codesAfter2.activeDiscount.code === 'FLASH30',
+      'Activating FLASH30 automatically deactivates SPRING20 to prevent discount stacking');
+
+    // Checkout ignores manipulated browser discount fields and charges backend FLASH30 (-30% off $45 = $31.50 = 3150c)
+    const chkTamper = await fetch(B + '/api/checkout', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ items: [{ id: 'risk-management-playbook', quantity: 1 }], code: 'HACK90', percent: 90, amount: 50 })
+    }).then(r => r.json());
+    const sidTamper = chkTamper.url.split('/').pop();
+    const ordListDisc = await fetch(B + '/api/admin/orders', { headers: admHeaders }).then(r => r.json());
+    const ordTamper = ordListDisc.orders.find(o => o.session_id === sidTamper);
+    ok(stripeSessions.get(sidTamper).amount_total === 3150 && ordTamper && ordTamper.amount === 3150 && ordTamper.original_amount === 4500 && ordTamper.discount === 1350 && ordTamper.code === 'FLASH30',
+      'Checkout ignores client manipulation, charges exact Stripe discounted cents (3150), and saves original/discount/final amounts');
+
+    // Edit discount to 15% and verify future start date disables it immediately
+    const dEdit = await fetch(B + '/api/admin/codes/FLASH30', {
+      method: 'PUT', headers: admHeaders,
+      body: JSON.stringify({ percent: 15, starts: futureDate, active: true })
+    });
+    const actScheduled = await fetch(B + '/api/discount/active').then(r => r.json());
+    ok(dEdit.status === 200 && actScheduled.active === false, 'Future-scheduled discount is not applied before its start date');
+
+    // Edit discount to active right now (no start delay) then deactivate and verify return to full price
+    await fetch(B + '/api/admin/codes/FLASH30', {
+      method: 'PUT', headers: admHeaders,
+      body: JSON.stringify({ percent: 15, starts: pastDate, active: true })
+    });
+    const actBack = await fetch(B + '/api/discount/active').then(r => r.json());
+    await fetch(B + '/api/admin/codes', { method: 'POST', headers: admHeaders, body: JSON.stringify({ action: 'toggle', code: 'FLASH30' }) });
+    const actOff = await fetch(B + '/api/discount/active').then(r => r.json());
+    const prodNoDisc = (await fetch(B + '/api/products').then(r => r.json())).find(p => p.id === 'risk-management-playbook');
+    ok(actBack.active === true && actBack.discount.percent === 15 && actOff.active === false && prodNoDisc.discountPercent === 0 && prodNoDisc.discountedPrice === 45,
+      'Admin discount Edit and Deactivate synchronize live storefront prices cleanly without redeploy');
+
+    // 11. Blog Image Upload, Replacement, Placeholder, Public Display & Persistence across Restart
+    const badBlogImg = await fetch(B + '/api/admin/blog-images?name=bad.png', {
+      method: 'PUT', headers: { Authorization: 'Bearer adm_pm_secret_tok', 'Content-Type': 'application/octet-stream' }, body: Buffer.from('bad')
+    });
+    const blogImg1 = await fetch(B + '/api/admin/blog-images?name=cover1.png&postSlug=custom-blog-test', {
+      method: 'PUT', headers: { Authorization: 'Bearer adm_pm_secret_tok', 'Content-Type': 'application/octet-stream' }, body: pngBuf
+    }).then(r => r.json());
+    const blogImg2 = await fetch(B + '/api/admin/blog-images?name=cover2.png&postSlug=custom-blog-test', {
+      method: 'PUT', headers: { Authorization: 'Bearer adm_pm_secret_tok', 'Content-Type': 'application/octet-stream' }, body: pngBuf
+    }).then(r => r.json());
+    ok(badBlogImg.status === 400 && blogImg1.ok && blogImg1.url.startsWith('/blog-images/') && blogImg2.ok && blogImg2.url !== blogImg1.url,
+      'Blog image upload validates magic bytes and returns distinct persistent /blog-images/ URLs');
+
+    const blogCreate = await fetch(B + '/api/admin/posts', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ title: 'Custom Blog Test', category: 'Risk', excerpt: 'Testing blog image.', body: 'Paragraph one.\n\nParagraph two.', published: true, image: blogImg1.url })
+    }).then(r => r.json());
+    const blogNoImg = await fetch(B + '/api/admin/posts', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ title: 'Blog Placeholder Test', category: 'General', body: 'Placeholder body text.', published: true, image: '' })
+    }).then(r => r.json());
+    const pubPosts1 = await fetch(B + '/api/posts').then(r => r.json());
+    const post1 = pubPosts1.find(p => p.slug === 'custom-blog-test');
+    const postPh = pubPosts1.find(p => p.slug === 'blog-placeholder-test');
+    const blogImgRes1 = await fetch(B + blogImg1.url);
+    ok(blogCreate.ok && blogNoImg.ok && post1 && post1.image === blogImg1.url && blogImgRes1.status === 200
+      && postPh && postPh.image === '/images/product-placeholder.svg',
+      'Published blog post displays uploaded image publicly and defaults missing images cleanly to placeholder');
+
+    await fetch(B + '/api/admin/posts', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ id: blogCreate.post.id, title: 'Custom Blog Test Edited', category: 'Risk', body: 'Updated blog body.', published: true, image: blogImg2.url })
+    });
+    const pubPosts2 = await fetch(B + '/api/posts').then(r => r.json());
+    const postUpdated = pubPosts2.find(p => p.slug === 'custom-blog-test');
+    ok(postUpdated && postUpdated.title === 'Custom Blog Test Edited' && postUpdated.image === blogImg2.url
+      && (await fetch(B + blogImg2.url)).status === 200,
+      'Editing blog post replaces image cleanly and serves replacement on public /api/posts');
+
+    // Audit log check
+    const auditRes = await fetch(B + '/api/admin/audit', { headers: nathHeaders }).then(r => r.json());
+    ok(auditRes && Array.isArray(auditRes.items) && auditRes.items.some(a => a.action === 'product.create')
+      && auditRes.items.some(a => a.action === 'discount.create') && auditRes.items.some(a => a.action === 'product.archive')
+      && auditRes.items.some(a => a.action === 'blog.image_upload'),
+      'Audit log records Admin and Nathan Product, Image, Blog Image, and Discount actions');
+
+    // 12. Server restart persistence check (re-activate a 25% global discount first, close first server, boot fresh child process)
+    await fetch(B + '/api/admin/codes', {
+      method: 'POST', headers: admHeaders,
+      body: JSON.stringify({ code: 'PERSIST25', percent: 25, active: true })
+    });
+    try { if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections(); } catch { }
+    await new Promise(r => srv.close(r));
+
+    const childPort = await new Promise((resolve, reject) => {
+      const s = http.createServer(); s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => resolve(p)); });
+    });
+    const child = spawn(process.execPath, [path.join(twsDir, 'server.js')], {
+      cwd: twsDir,
+      env: Object.assign({}, process.env, { PORT: String(childPort), HOST: '127.0.0.1' }),
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+    try {
+      const C = 'http://127.0.0.1:' + childPort;
+      for (let i = 0; i < 60; i++) {
+        try { const hz = await fetch(C + '/healthz'); if (hz.ok) break; } catch { }
+        await new Promise(r => setTimeout(r, 100));
+      }
+      const cProds = await fetch(C + '/api/products').then(r => r.json());
+      const cRisk = cProds.find(p => p.id === 'risk-management-playbook');
+      const cDisc = await fetch(C + '/api/discount/active').then(r => r.json());
+      const cPosts = await fetch(C + '/api/posts').then(r => r.json());
+      const cPost = cPosts.find(p => p.slug === 'custom-blog-test');
+      const cProdImg = await fetch(C + imgUpJson.url);
+      const cBlogImg = await fetch(C + blogImg2.url);
+      ok(cRisk && cRisk.name === 'Risk Management Playbook (Updated)' && cRisk.price === 45 && cRisk.discountPercent === 25 && cRisk.discountedPrice === 33.75
+        && cRisk.image === imgUpJson.url && cProdImg.status === 200
+        && cDisc.active && cDisc.discount.code === 'PERSIST25'
+        && cPost && cPost.image === blogImg2.url && cBlogImg.status === 200,
+        'Products, prices, uploaded product images, blog images, and active global discounts all persist across server restart');
+    } finally {
+      child.kill();
+      await new Promise(r => child.once('exit', r));
+    }
 
     console.log(`\nProduct Management Test Summary: ${pass} passed, ${fail} failed`);
   } finally {
     try { if (typeof srv.closeAllConnections === 'function') srv.closeAllConnections(); } catch { }
     try { if (typeof mockStripe.closeAllConnections === 'function') mockStripe.closeAllConnections(); } catch { }
-    await new Promise(r => srv.close(r));
-    await new Promise(r => mockStripe.close(r));
+    await new Promise(r => srv.listening ? srv.close(r) : r());
+    await new Promise(r => mockStripe.listening ? mockStripe.close(r) : r());
     fs.rmSync(tmp, { recursive: true, force: true });
   }
   process.exit(fail ? 1 : 0);

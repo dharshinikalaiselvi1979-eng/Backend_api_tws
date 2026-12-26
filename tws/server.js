@@ -480,7 +480,7 @@ async function reconcile(o, stripeEv) {
 const publicOrder = o => {
   const sub = subscriptionMod.normalizeOrderSubscriptions(o);
   return {
-    id: o.id, status: o.status, email: o.email, customer_name: o.customer_name || '', items: sub.items, amount: o.amount, code: o.code || '', token: isPaidLike(o) ? o.token : null,
+    id: o.id, status: o.status, email: o.email, customer_name: o.customer_name || '', items: sub.items, amount: o.amount, original_amount: o.original_amount != null ? o.original_amount : (o.amount + (o.discount || 0)), discount: o.discount || 0, code: o.code || '', token: isPaidLike(o) ? o.token : null,
     licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
     created_at: o.created_at || null,
     paid_at: o.paid_at || null,
@@ -507,12 +507,50 @@ function cartItems(items) {
   }
   return { saved };
 }
+function parseDateBound(raw, endOfDay) {
+  const s = String(raw || '').trim();
+  if (!s) return { value: null };
+  const iso = /^\d{4}-\d{2}-\d{2}$/.test(s) ? (s + (endOfDay ? 'T23:59:59.999Z' : 'T00:00:00.000Z')) : s;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return { error: 'Invalid date value: ' + s };
+  return { value: d.toISOString() };
+}
+function discountStatus(c, refDate = new Date()) {
+  if (!c || !c.active) return 'off';
+  if (c.starts_at && new Date(c.starts_at) > refDate) return 'scheduled';
+  if (c.expires_at && new Date(c.expires_at) <= refDate) return 'expired';
+  if (c.max_uses && (c.used || 0) >= c.max_uses) return 'used_up';
+  return 'active';
+}
+function getActiveGlobalDiscount(refDate = new Date()) {
+  const matches = (db.codes || []).filter(c => discountStatus(c, refDate) === 'active');
+  if (!matches.length) return null;
+  if (matches.length === 1) return matches[0];
+  return matches.slice().sort((a, b) => String(b.updated_at || b.created_at || '').localeCompare(String(a.updated_at || a.created_at || '')))[0];
+}
+function publicDiscountView(refDate = new Date()) {
+  const d = getActiveGlobalDiscount(refDate);
+  return d ? { code: d.code, percent: d.percent, startsAt: d.starts_at || null, expiresAt: d.expires_at || null } : null;
+}
+async function deactivateOtherDiscounts(keepCode) {
+  let changed = false;
+  for (const c of (db.codes || [])) {
+    if (c.code !== keepCode && c.active) {
+      c.active = false;
+      c.updated_at = now();
+      if (pg) await pg.upsertCode(c);
+      changed = true;
+    }
+  }
+  if (changed && !pg) save();
+}
 function findCode(raw) {
   if (!raw) return {};
   const c = db.codes.find(x => x.code === String(raw).trim().toUpperCase());
-  if (!c || !c.active) return { error: 'That code is not valid.' };
-  if (c.expires_at && new Date(c.expires_at) < new Date()) return { error: 'That code has expired.' };
-  if (c.max_uses && (c.used || 0) >= c.max_uses) return { error: 'That code has been used up.' };
+  if (!c || !c.active) return { error: 'That discount is not valid.' };
+  if (c.starts_at && new Date(c.starts_at) > new Date()) return { error: 'That discount has not started yet.' };
+  if (c.expires_at && new Date(c.expires_at) <= new Date()) return { error: 'That discount has expired.' };
+  if (c.max_uses && (c.used || 0) >= c.max_uses) return { error: 'That discount has been used up.' };
   return { code: c };
 }
 // Dollars-off per month (in cents) for longer plans. Keep the same table in public/rocket.js.
@@ -569,9 +607,28 @@ const CATALOG_SEC = Math.max(30, +process.env.CATALOG_SYNC_SECONDS || 300);
 const CATFILE = path.join(DATA, 'catalog.json');
 const cat = { at: null, ok: null, error: '', errorFix: '', stripeCount: 0, issues: [], items: [], allItems: [], ms: 0 };
 const hasFile = p => [p.id, p.alias].some(n => n && ['pdf', 'zip', 'xlsx'].some(ext => storedFileKeys.has('dl:' + n + '.' + ext) || fs.existsSync(path.join(DL, n + '.' + ext)))) || storedFileKeys.has('dl:default-pack.zip') || !!defaultPackFile();
+function applySavedProductImages(list) {
+  const map = (db.settings && db.settings.productImages) || {};
+  (list || []).forEach(p => {
+    if (!p || !p.id) return;
+    if (map[p.id]) {
+      p.image = map[p.id];
+      if (Array.isArray(p.images)) p.images = [map[p.id]];
+    } else if (!p.image) {
+      p.image = catalog.PLACEHOLDER_IMG;
+    }
+  });
+  return list;
+}
 function applyCatalog(list) {
   if (!db.settings.slugByStripe) db.settings.slugByStripe = {};
-  const r = catalog.build(baseProducts, list, db.settings.slugByStripe);
+  if (!db.settings.productImages) db.settings.productImages = {};
+  const cleanMap = {};
+  Object.keys(db.settings.slugByStripe).forEach(k => {
+    if (catalog.cleanSlug(db.settings.slugByStripe[k])) cleanMap[k] = db.settings.slugByStripe[k];
+  });
+  db.settings.slugByStripe = cleanMap;
+  const r = catalog.build(baseProducts, list, db.settings.slugByStripe, db.settings.productImages);
   if (Object.keys(r.slugAdds).length) {
     Object.assign(db.settings.slugByStripe, r.slugAdds);
     if (pg) pg.putAppState('settings', db.settings).catch(() => { });
@@ -581,6 +638,7 @@ function applyCatalog(list) {
     if (r.allProducts && r.allProducts.length) {
       catalogProducts.length = 0; r.allProducts.forEach(p => catalogProducts.push(p));
       applyPriceOverride(catalogProducts);
+      applySavedProductImages(catalogProducts);
       cat.allItems = applyPriceOverride((r.allItems || []).map(i => Object.assign({}, i, { file: hasFile(i) })));
     }
     cat.issues = r.issues.concat([{ level: 'warn', product: '', text: 'Stripe would leave the shop empty, so the previous product list was kept.' }]);
@@ -588,8 +646,10 @@ function applyCatalog(list) {
   }
   products.length = 0; r.products.forEach(p => products.push(p));
   applyPriceOverride(products);
+  applySavedProductImages(products);
   catalogProducts.length = 0; (r.allProducts || r.products).forEach(p => catalogProducts.push(p));
   applyPriceOverride(catalogProducts);
+  applySavedProductImages(catalogProducts);
   cat.items = applyPriceOverride(r.items.map(i => Object.assign({}, i, { file: hasFile(i) })));
   cat.allItems = applyPriceOverride((r.allItems || []).map(i => Object.assign({}, i, { file: hasFile(i) })));
   cat.issues = r.issues; cat.stripeCount = list.length;
@@ -621,6 +681,8 @@ function refreshCatalog() {
   return catBusy;
 }
 if (!pg && catalogOn()) { try { const c = JSON.parse(fs.readFileSync(CATFILE, 'utf8')); if (Array.isArray(c.list)) { applyCatalog(c.list); cat.at = c.at; } } catch { } } // last known Stripe data, so a restart never shows stale products.json prices
+applySavedProductImages(products);
+applySavedProductImages(catalogProducts);
 const absImg = (b, i) => /^https?:\/\//.test(i) ? i : b + i;
 
 const app = express();
@@ -724,9 +786,31 @@ app.get('/healthz', async (req, res) => {
     res.status(503).json({ ok: false, mode: 'postgres', error: 'Database unavailable' });
   }
 });
-app.get('/api/config', (req, res) => res.json({ refundDays: REFUND_DAYS }));
-app.get('/api/products', (req, res) => { res.set('Cache-Control', 'no-store'); res.json(products.map(p => { const q = Object.assign({}, p); delete q.stripe_id; delete q.price_id; delete q.stripe_description; return q; })); });
-const postCard = p => ({ slug: p.slug, title: p.title, category: p.category, excerpt: p.excerpt, image: p.image, date: p.date, readMin: p.readMin });
+app.get('/api/config', (req, res) => res.json({ refundDays: REFUND_DAYS, activeDiscount: publicDiscountView() }));
+app.get('/api/discount/active', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const d = publicDiscountView();
+  res.json({ active: !!d, discount: d });
+});
+app.get('/api/products', async (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  if (pg && !(db.codes && db.codes.length)) { try { await pg.hydrateDb(db); } catch { } }
+  const d = getActiveGlobalDiscount();
+  res.json(products.map(p => {
+    const q = Object.assign({}, p);
+    delete q.stripe_id; delete q.price_id; delete q.stripe_description;
+    const orig = Number(q.price || 0);
+    const discPct = d ? Number(d.percent || 0) : 0;
+    const discPrice = d ? Math.max(0.5, Math.round(orig * (100 - discPct)) / 100) : orig;
+    q.originalPrice = orig;
+    q.discountPercent = discPct;
+    q.discountCode = d ? d.code : '';
+    q.discountedPrice = discPrice;
+    q.isSale = discPct > 0;
+    return q;
+  }));
+});
+const postCard = p => ({ slug: p.slug, title: p.title, category: p.category, excerpt: p.excerpt, image: p.image || catalog.PLACEHOLDER_IMG, date: p.date, readMin: p.readMin });
 app.get('/api/posts', (req, res) => res.json(db.posts.filter(p => p.published).sort((a, b) => b.date.localeCompare(a.date)).map(postCard)));
 app.get('/api/posts/:slug', (req, res) => {
   const p = db.posts.find(x => x.slug === req.params.slug && x.published);
@@ -735,15 +819,16 @@ app.get('/api/posts/:slug', (req, res) => {
 
 app.post('/api/discount', (req, res) => {
   const ci = cartItems((req.body || {}).items); if (ci.error) return err(res, 400, ci.error);
-  const f = findCode((req.body || {}).code); if (f.error || !f.code) return err(res, 400, f.error || 'Enter a code.');
-  const pr = priceCart(ci.saved, f.code);
-  res.json({ ok: true, code: f.code.code, percent: f.code.percent, subtotal: pr.subtotal, total: pr.total, combo: pr.combo });
+  const activeDisc = getActiveGlobalDiscount();
+  if (!activeDisc) return err(res, 400, 'No active global discount right now.');
+  const pr = priceCart(ci.saved, activeDisc);
+  res.json({ ok: true, code: activeDisc.code, percent: activeDisc.percent, subtotal: pr.subtotal, total: pr.total, combo: pr.combo });
 });
 
 app.post('/api/checkout', async (req, res) => {
   const ci = cartItems((req.body || {}).items); if (ci.error) return err(res, 400, ci.error);
-  const f = findCode((req.body || {}).code); if (f.error) return err(res, 400, f.error);
-  const pr = priceCart(ci.saved, f.code);
+  const activeDisc = getActiveGlobalDiscount();
+  const pr = priceCart(ci.saved, activeDisc);
   try {
     const b = baseUrl(req);
     const me = await resolveCurrentUser(req);
@@ -752,7 +837,7 @@ app.post('/api/checkout', async (req, res) => {
     if (extras.payment_intent_data) extras.payment_intent_data.metadata = { tws_order_id: String(oid) };
     const session = await stripe.checkout.sessions.create(Object.assign({ mode: 'payment', line_items: pr.lines, client_reference_id: String(oid), metadata: { tws_order_id: String(oid) }, success_url: b + '/success.html?session_id={CHECKOUT_SESSION_ID}', cancel_url: b + '/cancel.html' }, extras, me ? { customer_email: me.email } : {}));
     lastCheckoutError = null;
-    const ord = { id: oid, session_id: session.id, token: crypto.randomBytes(16).toString('hex'), payment_intent: null, email: me ? me.email : '', customer_name: me ? me.name : '', amount: pr.total, status: 'pending', items: ci.saved, licenses: [], code: f.code ? f.code.code : '', discount: pr.subtotal - pr.total, base: b, userId: me ? me.id : null, refund_reason: '', admin_note: '', created_at: now(), paid_at: null };
+    const ord = { id: oid, session_id: session.id, token: crypto.randomBytes(16).toString('hex'), payment_intent: null, email: me ? me.email : '', customer_name: me ? me.name : '', amount: pr.total, original_amount: pr.subtotal, status: 'pending', items: ci.saved, licenses: [], code: activeDisc ? activeDisc.code : '', discount: pr.subtotal - pr.total, discount_percent: activeDisc ? activeDisc.percent : 0, base: b, userId: me ? me.id : null, refund_reason: '', admin_note: '', created_at: now(), paid_at: null };
     if (pg) syncOrderCache(await pg.insertOrder(ord));
     else { db.orders.push(ord); save(); }
     res.json({ url: session.url });
@@ -1456,12 +1541,14 @@ function validateProductFields(b, existing) {
   } else if (b.allowedActiveSessions === undefined && existing && existing.allowedActiveSessions) {
     allowedActiveSessions = existing.allowedActiveSessions;
   }
-  const image = String(b.image != null ? b.image : (existing && existing.image) || '').trim().slice(0, 500);
-  if (image && !/^https?:\/\/\S+$/i.test(image) && !/^\/images\/[\w.\-\/]+$/i.test(image)) {
-    return { error: 'Image must be a valid https:// URL or /images/... path.' };
+  const image = b.image !== undefined
+    ? String(b.image || '').trim().slice(0, 500)
+    : String((existing && existing.image) || '').trim().slice(0, 500);
+  if (image && !/^https?:\/\/\S+$/i.test(image) && !/^\/(?:images|product-images)\/[\w.\-\/]+$/i.test(image)) {
+    return { error: 'Image must be an uploaded product image, /images/... path, or https:// URL.' };
   }
-  const slug = existing ? existing.id : slugify(b.slug || b.id || name);
-  if (!slug || slug.length < 2) return { error: 'Product slug must contain at least 2 letters or numbers.' };
+  const slug = existing ? existing.id : catalog.cleanSlug(b.slug || b.id || name);
+  if (!slug || slug.length < 2) return { error: 'Product name must contain at least 2 valid letters or numbers.' };
   return { name, description, tagline, category, format, alias, tradestation, indicator, allowedActiveSessions, image, slug };
 }
 function findProductCollision(name, slug, alias, excludeId) {
@@ -1484,6 +1571,22 @@ async function persistSlugBinding(stripeId, slug) {
     else save();
   }
 }
+async function persistProductImageBinding(slug, imageUrl) {
+  if (!slug) return;
+  if (!db.settings.productImages) db.settings.productImages = {};
+  const clean = String(imageUrl || '').trim();
+  if (clean) db.settings.productImages[slug] = clean;
+  else delete db.settings.productImages[slug];
+  if (pg) await pg.putAppState('settings', db.settings).catch(() => { });
+  else save();
+}
+async function recordAudit(actor, action, target, details) {
+  if (!db.settings.auditLogs) db.settings.auditLogs = [];
+  const entry = { at: now(), actor: String(actor || 'Admin'), action: String(action), target: String(target || ''), details: details || {} };
+  db.settings.auditLogs = db.settings.auditLogs.concat(entry).slice(-300);
+  if (pg) await pg.putAppState('settings', db.settings).catch(() => { });
+  else save();
+}
 function buildStripeMeta(fields, slug, extra) {
   return Object.assign({
     slug,
@@ -1494,6 +1597,7 @@ function buildStripeMeta(fields, slug, extra) {
     alias: fields.alias || '',
     indicator: fields.indicator || '',
     allowed_active_sessions: fields.allowedActiveSessions ? String(fields.allowedActiveSessions) : '',
+    local_image: fields.image || '',
     archived: 'false',
     archived_at: ''
   }, extra || {});
@@ -1510,7 +1614,8 @@ async function ensureStripeBacked(record) {
     tradestation: !!record.tradestation,
     alias: record.alias || '',
     indicator: record.indicator || '',
-    allowedActiveSessions: record.allowedActiveSessions || null
+    allowedActiveSessions: record.allowedActiveSessions || null,
+    image: record.image || ''
   }, record.id, {
     archived: record.archived ? 'true' : 'false',
     archived_at: record.archivedAt || ''
@@ -1533,6 +1638,19 @@ async function ensureStripeBacked(record) {
     throw e;
   }
 }
+async function applyStripePriceChange(sp, target, nextCents) {
+  const dp = sp.default_price;
+  const oldPid = (dp && typeof dp === 'object' ? dp.id : (typeof dp === 'string' ? dp : '')) || (target && target.price_id) || '';
+  if (dp && typeof dp === 'object' && dp.unit_amount === nextCents && String(dp.currency || '').toLowerCase() === 'usd' && dp.active !== false) {
+    return { unchanged: true, oldPriceId: oldPid, priceId: oldPid };
+  }
+  const newPr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: nextCents });
+  await stripe.products.update(sp.id, { default_price: newPr.id });
+  if (oldPid && oldPid !== newPr.id) {
+    try { await stripe.prices.update(oldPid, { active: false }); } catch { }
+  }
+  return { unchanged: false, oldPriceId: oldPid, priceId: newPr.id };
+}
 const sendStripeWriteErr = (res, e, fallback) => {
   const code = e && e.statusCode >= 400 && e.statusCode < 500 ? 400 : 502;
   const hh = sh.hint(e);
@@ -1544,7 +1662,7 @@ async function updateStripeProductLifecycle(id, nextActive, metaPatchFn) {
     if (!target) return { status: 404, error: 'Product not found.' };
     const sp = await ensureStripeBacked(target);
     const exMd = sp.metadata || {};
-    const slug = slugify(exMd.slug) || target.id.replace(/--archived-[a-z0-9]+$/i, '');
+    const slug = catalog.cleanSlug(exMd.slug) || target.id.replace(/--archived-[a-z0-9]+$/i, '');
     if (nextActive) {
       const collision = products.find(p => p.id === slug && p.stripe_id && p.stripe_id !== sp.id);
       if (collision) return { status: 409, error: 'Another active product already uses the slug "' + slug + '".' };
@@ -1555,6 +1673,115 @@ async function updateStripeProductLifecycle(id, nextActive, metaPatchFn) {
     return { status: 200, product: findCatalogRecord(slug) || findCatalogRecord(target.id) };
   });
 }
+
+// Persistent Image Upload & Serving shared by Product Images and Blog Images (Neon PostgreSQL stored_files or DATA subdirs)
+const PROD_IMG_DIR = path.join(DATA, 'product-images');
+const BLOG_IMG_DIR = path.join(DATA, 'blog-images');
+if (!pg) { fs.mkdirSync(PROD_IMG_DIR, { recursive: true }); fs.mkdirSync(BLOG_IMG_DIR, { recursive: true }); }
+const IMG_MIME_MAP = { jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+function receiveStoredImage(req, res, opts) {
+  const orig = path.basename(String(req.query.name || 'image.jpg')).replace(/[^\w.\- ]/g, '_').slice(0, 120);
+  const ext = (orig.split('.').pop() || '').toLowerCase();
+  if (!IMG_MIME_MAP[ext]) return err(res, 400, 'Upload a JPG, PNG, or WebP image file.');
+  const max = Math.min(8 * 1048576, PG_MAX_FILE_BYTES);
+  if (+req.get('content-length') > max) return err(res, 413, 'Image is too large (limit ' + Math.round(max / 1048576) + ' MB).');
+  const basePart = String(opts.baseName || 'img').slice(0, 40) || 'img';
+  const bufs = []; let size = 0, head = Buffer.alloc(0), done = false;
+  const reject = (code, msg) => { if (done) return; done = true; if (!res.headersSent) err(res, code, msg); };
+  req.on('data', c => {
+    size += c.length;
+    if (head.length < 16) head = Buffer.concat([head, c]).slice(0, 16);
+    if (size > max) reject(413, 'Image is too large (limit ' + Math.round(max / 1048576) + ' MB).');
+    else if (!done) bufs.push(c);
+  });
+  req.on('aborted', () => reject(400, 'Upload interrupted.'));
+  req.on('error', () => reject(400, 'Upload interrupted.'));
+  req.on('end', async () => {
+    if (done) return;
+    if (!size) return reject(400, 'The image file is empty.');
+    if (!magicOk('image', ext, head)) return reject(400, 'That file does not look like a real ' + ext.toUpperCase() + ' image.');
+    const buf = Buffer.concat(bufs);
+    const file = basePart + '-' + crypto.randomBytes(6).toString('hex') + '.' + ext;
+    const urlPath = opts.urlPrefix + file;
+    const mime = IMG_MIME_MAP[ext];
+    try {
+      if (pg) {
+        const sk = opts.storagePrefix + file;
+        await pg.putStoredFile({ storageKey: sk, category: opts.category, filename: file, mime, data: buf });
+        storedFileKeys.add(sk);
+      } else {
+        fs.mkdirSync(opts.dir, { recursive: true });
+        const tmpFile = path.join(opts.dir, file + '.tmp');
+        fs.writeFileSync(tmpFile, buf);
+        fs.renameSync(tmpFile, path.join(opts.dir, file));
+      }
+      if (opts.onSaved) await opts.onSaved({ urlPath, file, size, mime });
+      done = true;
+      res.json({ ok: true, url: urlPath, filename: file, size, mime });
+    } catch (e) {
+      reject(500, 'Could not save the uploaded image.');
+    }
+  });
+}
+async function serveStoredImage(req, res, next, opts) {
+  try {
+    const file = String(req.params.file || '').trim();
+    if (!/^[a-z0-9._-]+\.(jpg|jpeg|png|webp)$/i.test(file)) return res.status(404).send('Not found');
+    const ext = file.split('.').pop().toLowerCase();
+    if (pg) {
+      const row = await pg.getStoredFile(opts.storagePrefix + file);
+      if (!row) return res.status(404).send('Not found');
+      res.setHeader('Content-Type', row.mime || IMG_MIME_MAP[ext] || 'image/jpeg');
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader('Cache-Control', 'public, max-age=3600');
+      return res.send(row.data);
+    }
+    const full = path.join(opts.dir, file);
+    if (!fs.existsSync(full)) return res.status(404).send('Not found');
+    res.setHeader('Content-Type', IMG_MIME_MAP[ext] || 'image/jpeg');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.sendFile(full);
+  } catch (e) { next(e); }
+}
+
+app.put('/api/admin/product-images', nathan, (req, res) => {
+  const productId = catalog.cleanSlug(req.query.productId || '');
+  receiveStoredImage(req, res, {
+    baseName: productId || 'prod',
+    storagePrefix: 'prodimg:',
+    category: 'product-image',
+    dir: PROD_IMG_DIR,
+    urlPrefix: '/product-images/',
+    onSaved: async ({ urlPath, file, size }) => {
+      if (productId) {
+        await persistProductImageBinding(productId, urlPath);
+        applySavedProductImages(products);
+        applySavedProductImages(catalogProducts);
+      }
+      await recordAudit(req.actor, 'product.image_upload', productId || file, { url: urlPath, size });
+    }
+  });
+});
+app.get('/product-images/:file', (req, res, next) => serveStoredImage(req, res, next, { storagePrefix: 'prodimg:', dir: PROD_IMG_DIR }));
+app.put('/api/admin/blog-images', admin, (req, res) => {
+  const postSlug = catalog.cleanSlug(req.query.postSlug || '') || 'blog';
+  receiveStoredImage(req, res, {
+    baseName: postSlug,
+    storagePrefix: 'blogimg:',
+    category: 'blog-image',
+    dir: BLOG_IMG_DIR,
+    urlPrefix: '/blog-images/',
+    onSaved: async ({ urlPath, file, size }) => {
+      await recordAudit(req.actor, 'blog.image_upload', postSlug || file, { url: urlPath, size });
+    }
+  });
+});
+app.get('/blog-images/:file', (req, res, next) => serveStoredImage(req, res, next, { storagePrefix: 'blogimg:', dir: BLOG_IMG_DIR }));
+app.get('/api/admin/audit', nathan, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ items: ((db.settings && db.settings.auditLogs) || []).slice().reverse().slice(0, 100) });
+});
 
 app.get('/api/admin/products', nathan, async (req, res) => {
   res.set('Cache-Control', 'no-store');
@@ -1579,15 +1806,19 @@ app.post('/api/admin/products', nathan, async (req, res) => {
     const result = await withProductLock(async () => {
       const dup = findProductCollision(fields.name, fields.slug, fields.alias, null);
       if (dup) return { status: 409, error: dup };
+      const chosenImg = fields.image || catalog.PLACEHOLDER_IMG;
+      fields.image = chosenImg;
       const md = buildStripeMeta(fields, fields.slug);
       const createBody = { name: fields.name, description: fields.description, active: b.active !== false, metadata: md };
-      if (/^https?:\/\/\S+$/i.test(fields.image)) createBody.images = [fields.image];
+      if (/^https?:\/\/\S+$/i.test(chosenImg)) createBody.images = [chosenImg];
       const sp = await stripe.products.create(createBody);
       try {
         const pr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: prCheck.cents });
         await stripe.products.update(sp.id, { default_price: pr.id });
         await persistSlugBinding(sp.id, fields.slug);
+        await persistProductImageBinding(fields.slug, chosenImg);
         await syncCatalogForce();
+        await recordAudit(req.actor, 'product.create', fields.slug, { name: fields.name, priceUsd: prCheck.usd, image: chosenImg });
         return { status: 201, product: findCatalogRecord(fields.slug), stripeId: sp.id, priceId: pr.id };
       } catch (e) {
         await stripe.products.update(sp.id, { active: false, metadata: Object.assign({}, md, { archived: 'true' }) }).catch(() => { });
@@ -1604,6 +1835,11 @@ app.post('/api/admin/products', nathan, async (req, res) => {
 app.put('/api/admin/products/:id', nathan, async (req, res) => {
   if (!catalogOn()) return err(res, 400, 'Stripe catalog sync is switched off (STRIPE_CATALOG=off).');
   const b = req.body || {};
+  let prCheck = null;
+  if (b.price !== undefined && b.price !== null && String(b.price).trim() !== '') {
+    prCheck = parsePriceCents(b.price);
+    if (prCheck.error) return err(res, 400, prCheck.error);
+  }
   try {
     const result = await withProductLock(async () => {
       const target = findCatalogRecord(req.params.id);
@@ -1614,17 +1850,33 @@ app.put('/api/admin/products/:id', nathan, async (req, res) => {
       if (dup) return { status: 409, error: dup };
       const sp = await ensureStripeBacked(target);
       const exMd = sp.metadata || {};
-      const slug = slugify(exMd.slug) || target.id;
+      const slug = catalog.cleanSlug(exMd.slug) || target.id.replace(/--archived-[a-z0-9]+$/i, '');
+      const hasActiveFlag = typeof b.active === 'boolean';
+      const nextActive = hasActiveFlag ? b.active : (sp.active !== false);
+      const nextImage = fields.image || target.image || catalog.PLACEHOLDER_IMG;
+      fields.image = nextImage;
       const md = buildStripeMeta(fields, slug, {
-        archived: exMd.archived || (target.archived ? 'true' : 'false'),
-        archived_at: exMd.archived_at || target.archivedAt || ''
+        archived: hasActiveFlag && b.active ? 'false' : (exMd.archived || (target.archived ? 'true' : 'false')),
+        archived_at: hasActiveFlag && b.active ? '' : (exMd.archived_at || target.archivedAt || '')
       });
-      const patch = { name: fields.name, description: fields.description, metadata: md };
-      if (/^https?:\/\/\S+$/i.test(fields.image)) patch.images = [fields.image];
+      const patch = { name: fields.name, description: fields.description, active: nextActive, metadata: md };
+      if (/^https?:\/\/\S+$/i.test(nextImage)) patch.images = [nextImage];
       await stripe.products.update(sp.id, patch);
+      let priceChange = null;
+      if (prCheck) {
+        priceChange = await applyStripePriceChange(sp, target, prCheck.cents);
+      }
       await persistSlugBinding(sp.id, slug);
+      await persistProductImageBinding(slug, nextImage);
       await syncCatalogForce();
-      return { status: 200, product: findCatalogRecord(target.id) || findCatalogRecord(slug) };
+      await recordAudit(req.actor, 'product.update', slug, {
+        name: fields.name,
+        category: fields.category,
+        image: nextImage,
+        active: nextActive,
+        ...(priceChange && !priceChange.unchanged ? { priceUsd: prCheck.usd, newPriceId: priceChange.priceId } : {})
+      });
+      return { status: 200, product: findCatalogRecord(slug) || findCatalogRecord(target.id) };
     });
     if (result.error) return err(res, result.status, result.error);
     res.json({ ok: true, actor: req.actor, product: result.product, catalog: catView() });
@@ -1639,18 +1891,11 @@ app.post('/api/admin/products/:id/price', nathan, async (req, res) => {
       const target = findCatalogRecord(req.params.id);
       if (!target) return { status: 404, error: 'Product not found.' };
       const sp = await ensureStripeBacked(target);
-      const dp = sp.default_price;
-      const oldPid = (dp && typeof dp === 'object' ? dp.id : (typeof dp === 'string' ? dp : '')) || target.price_id || '';
-      if (dp && typeof dp === 'object' && dp.unit_amount === prCheck.cents && String(dp.currency || '').toLowerCase() === 'usd' && dp.active !== false) {
-        return { status: 400, error: 'The new price is already the current Stripe price.' };
-      }
-      const newPr = await stripe.prices.create({ product: sp.id, currency: 'usd', unit_amount: prCheck.cents });
-      await stripe.products.update(sp.id, { default_price: newPr.id });
-      if (oldPid && oldPid !== newPr.id) {
-        try { await stripe.prices.update(oldPid, { active: false }); } catch { }
-      }
+      const changed = await applyStripePriceChange(sp, target, prCheck.cents);
+      if (changed.unchanged) return { status: 400, error: 'The new price is already the current Stripe price.' };
       await syncCatalogForce();
-      return { status: 200, priceId: newPr.id, oldPriceId: oldPid, unitAmount: prCheck.cents, product: findCatalogRecord(target.id) };
+      await recordAudit(req.actor, 'product.price', target.id, { priceUsd: prCheck.usd, priceId: changed.priceId, oldPriceId: changed.oldPriceId });
+      return { status: 200, priceId: changed.priceId, oldPriceId: changed.oldPriceId, unitAmount: prCheck.cents, product: findCatalogRecord(target.id) };
     });
     if (result.error) return err(res, result.status, result.error);
     res.json({ ok: true, actor: req.actor, priceId: result.priceId, oldPriceId: result.oldPriceId, unitAmount: result.unitAmount, product: result.product, catalog: catView() });
@@ -1663,6 +1908,7 @@ app.post('/api/admin/products/:id/status', nathan, async (req, res) => {
   try {
     const result = await updateStripeProductLifecycle(req.params.id, nextActive, () => ({ archived: 'false', archived_at: '' }));
     if (result.error) return err(res, result.status, result.error);
+    await recordAudit(req.actor, nextActive ? 'product.activate' : 'product.deactivate', req.params.id, { active: nextActive });
     res.json({ ok: true, actor: req.actor, active: nextActive, product: result.product, catalog: catView() });
   } catch (e) { sendStripeWriteErr(res, e, 'Could not update product status in Stripe.'); }
 });
@@ -1671,6 +1917,7 @@ app.post('/api/admin/products/:id/archive', nathan, async (req, res) => {
   try {
     const result = await updateStripeProductLifecycle(req.params.id, false, () => ({ archived: 'true', archived_at: now() }));
     if (result.error) return err(res, result.status, result.error);
+    await recordAudit(req.actor, 'product.archive', req.params.id, { archived: true });
     res.json({ ok: true, actor: req.actor, archived: true, product: result.product, catalog: catView() });
   } catch (e) { sendStripeWriteErr(res, e, 'Could not archive product in Stripe.'); }
 });
@@ -1985,18 +2232,75 @@ app.post('/api/admin/reviews', admin, async (req, res, next) => {
     save(); res.json({ ok: true });
   } catch (e) { next(e); }
 });
-app.get('/api/admin/codes', admin, (req, res) => res.json(db.codes));
+app.get('/api/admin/codes', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    res.set('Cache-Control', 'no-store');
+    const items = (db.codes || []).map(c => Object.assign({}, c, { status: discountStatus(c) }));
+    res.json({ items, activeDiscount: publicDiscountView() });
+  } catch (e) { next(e); }
+});
+async function upsertAdminDiscount(req, res, overrideCode) {
+  const b = req.body || {};
+  const code = String(overrideCode || b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30);
+  const pct = Math.round(+b.percent);
+  if (!code || !(pct >= 1 && pct <= 90)) return err(res, 400, 'Enter a discount name/code and a percent from 1 to 90.');
+  const sd = parseDateBound(b.starts, false); if (sd.error) return err(res, 400, sd.error);
+  const ed = parseDateBound(b.expires, true); if (ed.error) return err(res, 400, ed.error);
+  if (sd.value && ed.value && new Date(ed.value) <= new Date(sd.value)) return err(res, 400, 'Expiry date must be after start date.');
+  const mu = Math.round(+b.maxUses) || 0;
+  const wantActive = b.active !== false;
+  if (wantActive && ed.value && new Date(ed.value) <= new Date()) return err(res, 400, 'Cannot activate an already expired discount.');
+  let existing = db.codes.find(x => x.code === code);
+  if (overrideCode && !existing) return err(res, 404, 'Discount not found.');
+  if (!overrideCode && b.action !== 'edit' && existing) return err(res, 400, 'That discount code already exists.');
+  if (wantActive) await deactivateOtherDiscounts(code);
+  const ts = now();
+  if (existing) {
+    Object.assign(existing, {
+      percent: pct,
+      active: wantActive,
+      max_uses: mu > 0 ? mu : null,
+      starts_at: sd.value,
+      expires_at: ed.value,
+      updated_at: ts
+    });
+    if (pg) await pg.upsertCode(existing); else save();
+    await recordAudit(req.actor, 'discount.update', code, { percent: pct, active: wantActive });
+    return res.json({ ok: true, item: Object.assign({}, existing, { status: discountStatus(existing) }), activeDiscount: publicDiscountView() });
+  }
+  const codeRec = { code, percent: pct, active: wantActive, used: 0, max_uses: mu > 0 ? mu : null, starts_at: sd.value, expires_at: ed.value, created_at: ts, updated_at: ts };
+  if (pg) await pg.upsertCode(codeRec);
+  db.codes.push(codeRec); save();
+  await recordAudit(req.actor, 'discount.create', code, { percent: pct, active: wantActive });
+  res.json({ ok: true, item: Object.assign({}, codeRec, { status: discountStatus(codeRec) }), activeDiscount: publicDiscountView() });
+}
+app.put('/api/admin/codes/:code', admin, async (req, res, next) => {
+  try { await upsertAdminDiscount(req, res, req.params.code); } catch (e) { next(e); }
+});
 app.post('/api/admin/codes', admin, async (req, res, next) => {
   try {
-    const b = req.body || {}, code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30), pct = Math.round(+b.percent);
-    if (b.action === 'toggle') { const c = db.codes.find(x => x.code === code); if (!c) return err(res, 404, 'Code not found'); c.active = !c.active; if (pg) await pg.upsertCode(c); else save(); return res.json({ ok: true }); }
-    if (b.action === 'delete') { if (pg) await pg.deleteCode(code); db.codes = db.codes.filter(x => x.code !== code); save(); return res.json({ ok: true }); }
-    if (!code || !(pct >= 1 && pct <= 90)) return err(res, 400, 'Enter a code and a percent from 1 to 90.');
-    if (db.codes.some(x => x.code === code)) return err(res, 400, 'That code already exists.');
-    const mu = Math.round(+b.maxUses) || 0, ex = b.expires ? new Date(b.expires + 'T23:59:59').toISOString() : null;
-    const codeRec = { code, percent: pct, active: true, used: 0, max_uses: mu > 0 ? mu : null, expires_at: ex, created_at: now() };
-    if (pg) await pg.upsertCode(codeRec);
-    db.codes.push(codeRec); save(); res.json({ ok: true });
+    const b = req.body || {}, code = String(b.code || '').trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 30);
+    if (b.action === 'toggle') {
+      const c = db.codes.find(x => x.code === code); if (!c) return err(res, 404, 'Discount not found');
+      const nextActive = !c.active;
+      if (nextActive) {
+        if (c.expires_at && new Date(c.expires_at) <= new Date()) return err(res, 400, 'That discount has expired. Edit the expiry date before activating it.');
+        if (c.max_uses && (c.used || 0) >= c.max_uses) return err(res, 400, 'That discount has reached its usage limit.');
+        await deactivateOtherDiscounts(code);
+      }
+      c.active = nextActive; c.updated_at = now();
+      if (pg) await pg.upsertCode(c); else save();
+      await recordAudit(req.actor, 'discount.toggle', code, { active: nextActive });
+      return res.json({ ok: true, active: nextActive, activeDiscount: publicDiscountView() });
+    }
+    if (b.action === 'delete') {
+      if (pg) await pg.deleteCode(code);
+      db.codes = db.codes.filter(x => x.code !== code); save();
+      await recordAudit(req.actor, 'discount.delete', code, {});
+      return res.json({ ok: true, activeDiscount: publicDiscountView() });
+    }
+    await upsertAdminDiscount(req, res, b.action === 'edit' ? code : null);
   } catch (e) { next(e); }
 });
 app.get('/api/admin/posts', admin, (req, res) => res.json(db.posts.slice().sort((a, b) => b.date.localeCompare(a.date))));
@@ -2006,17 +2310,24 @@ app.post('/api/admin/posts', admin, async (req, res, next) => {
     if (b.action === 'delete') { if (pg) await pg.deletePost(b.id); db.posts = db.posts.filter(p => p.id !== b.id); save(); return res.json({ ok: true }); }
     const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000);
     if (!title || !body) return err(res, 400, 'A title and text are required.');
+    const rawImg = b.image !== undefined ? String(b.image || '').trim().slice(0, 500) : undefined;
+    if (rawImg !== undefined && rawImg !== '' && !/^https?:\/\/\S+$/i.test(rawImg) && !/^\/(?:images|blog-images)\/[\w.\-\/]+$/i.test(rawImg)) {
+      return err(res, 400, 'Blog image must be an uploaded blog image, /images/... path, or https:// URL.');
+    }
     const cat = String(b.category || 'Strategy').slice(0, 30), excerpt = String(b.excerpt || body.replace(/^## .*$/gm, '').trim().slice(0, 140)).slice(0, 220);
     const readMin = Math.max(1, Math.round(body.split(/\s+/).length / 200)), pub = b.published !== false;
     let p = b.id && db.posts.find(x => x.id === b.id);
-    if (p) { Object.assign(p, { title, body, category: cat, excerpt, readMin, published: pub }); if (pg) await pg.upsertPost(p); }
-    else {
+    if (p) {
+      const nextImg = rawImg !== undefined ? (rawImg || catalog.PLACEHOLDER_IMG) : (p.image || catalog.PLACEHOLDER_IMG);
+      Object.assign(p, { title, body, category: cat, excerpt, readMin, published: pub, image: nextImg });
+      if (pg) await pg.upsertPost(p);
+    } else {
       let slug = slugify(title) || 'post', n = 2; while (db.posts.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
-      p = { id: await nextId(), slug, title, body, category: cat, excerpt, readMin, published: pub, date: now(), image: '/images/guide-' + (1 + db.posts.length % 4) + '.jpg' };
+      p = { id: await nextId(), slug, title, body, category: cat, excerpt, readMin, published: pub, date: now(), image: (rawImg && rawImg.length) ? rawImg : catalog.PLACEHOLDER_IMG };
       if (pg) await pg.upsertPost(p);
       db.posts.push(p);
     }
-    save(); res.json({ ok: true });
+    save(); res.json({ ok: true, post: p });
   } catch (e) { next(e); }
 });
 
@@ -2157,49 +2468,6 @@ async function ttsMp3(text) {
   }
   return Buffer.concat(bufs);
 }
-const FKEYS = ['pdf', 'video', 'audio', 'captions', 'image'];
-const upMeta = id => { const u = db.uploads[id]; return u ? { id: u.id, name: u.name, size: u.size } : null; };
-app.get('/api/admin/strategies', admin, (req, res) => res.json({
-  ttsAvailable: !!process.env.OPENAI_API_KEY, maxVideoMb: MAXV,
-  items: db.strategies.slice().sort((a, b) => b.date.localeCompare(a.date)).map(s => Object.assign({}, s, { files: Object.fromEntries(FKEYS.map(k => [k, upMeta(s.files[k])])) }))
-}));
-app.post('/api/admin/strategies', admin, async (req, res, next) => {
-  try {
-    const b = req.body || {};
-    if (b.action === 'delete') {
-      const s = db.strategies.find(x => x.id === b.id);
-      if (s) { FKEYS.forEach(k => s.files[k] && dropUpload(s.files[k])); if (pg) await pg.deleteStrategy(s.id); db.strategies = db.strategies.filter(x => x !== s); save(); }
-      return res.json({ ok: true });
-    }
-    if (b.action === 'tts') {
-      const text = String(b.text || '').trim().slice(0, 20000); if (!text) return err(res, 400, 'Write the text first, then generate the voice.');
-      try {
-        const buf = await ttsMp3(text), u = addUpload('audio', 'ai-narration.mp3', 'mp3', buf.length);
-        if (pg) {
-          await pg.putStoredFile({ storageKey: u.storageKey, category: 'upload', filename: u.name, mime: u.mime, data: buf });
-          await pg.insertUploadMeta(u);
-          storedFileKeys.add(u.storageKey);
-        } else { fs.writeFileSync(upFile(u), buf); save(); }
-        return res.json({ id: u.id, name: u.name, size: u.size, kind: 'audio' });
-      }
-      catch (e) { console.error('tts failed:', e.message); return err(res, 502, e.message); }
-    }
-    const title = String(b.title || '').trim().slice(0, 140), body = String(b.body || '').trim().slice(0, 20000), files = {};
-    for (const k of FKEYS) { const id = String((b.files || {})[k] || ''); if (id) { const u = db.uploads[id]; if (!u || u.kind !== k) return err(res, 400, 'A file is missing. Upload it again.'); files[k] = id; } }
-    if (!title) return err(res, 400, 'A title is required.');
-    if (!body && !files.pdf && !files.video && !files.audio) return err(res, 400, 'Add some text or at least one file.');
-    const cat = String(b.category || 'Strategy').slice(0, 30), summary = String(b.summary || body.replace(/^## .*$/gm, '').trim().slice(0, 160)).slice(0, 240), pub = b.published !== false, ai = !!b.aiAudio;
-    let s = b.id && db.strategies.find(x => x.id === b.id);
-    if (s) { FKEYS.forEach(k => { if (s.files[k] && s.files[k] !== files[k]) dropUpload(s.files[k]); }); Object.assign(s, { title, body, category: cat, summary, published: pub, aiAudio: ai, files }); if (pg) await pg.upsertStrategy(s); }
-    else {
-      let slug = slugify(title) || 'strategy', n = 2; while (db.strategies.some(x => x.slug === slug)) slug = slugify(title) + '-' + n++;
-      s = { id: await nextId(), slug, title, body, category: cat, summary, published: pub, aiAudio: ai, files, date: now() };
-      if (pg) await pg.upsertStrategy(s);
-      db.strategies.push(s);
-    }
-    save(); res.json({ ok: true });
-  } catch (e) { next(e); }
-});
 const stratImg = s => s.files.image ? '/media/' + s.files.image : '/images/guide-' + (s.id % 4 + 1) + '.jpg';
 const stratCard = s => ({ slug: s.slug, title: s.title, category: s.category, summary: s.summary, image: stratImg(s), date: s.date, has: { video: !!s.files.video, pdf: !!s.files.pdf, audio: !!s.files.audio, captions: !!s.files.captions } });
 app.get('/api/strategies', (req, res) => res.json(db.strategies.filter(s => s.published).sort((a, b) => b.date.localeCompare(a.date)).map(stratCard)));
@@ -2304,6 +2572,8 @@ async function initPostgresApp() {
     const cached = await pg.getAppState('catalog_cache', null);
     if (cached && Array.isArray(cached.list)) { applyCatalog(cached.list); cat.at = cached.at || null; }
   }
+  applySavedProductImages(products);
+  applySavedProductImages(catalogProducts);
 }
 
 function startServer() {

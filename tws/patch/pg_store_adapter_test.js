@@ -45,13 +45,13 @@ function makeFakePgPool() {
     if (/^INSERT INTO orders/.test(s)) {
       const row = {
         id: params[0], session_id: params[1], token: params[2], payment_intent: params[3],
-        user_id: params[4], email: params[5], customer_name: params[6], amount: params[7], status: params[8],
-        code: params[9], discount: params[10], base_url: params[11], card_brand: params[12], card_last4: params[13],
-        receipt_url: params[14], refund_id: params[15], refund_reason: params[16], admin_note: params[17],
-        last_payment_error: params[18], items: JSON.parse(params[19]), licenses: JSON.parse(params[20]),
-        ts: params[21] ? JSON.parse(params[21]) : null, refund_request: params[22] ? JSON.parse(params[22]) : null,
-        subscription_from_date: params[23], subscription_to_date: params[24], created_at: params[25],
-        paid_at: params[26], downloaded_at: params[27], extra: JSON.parse(params[28]),
+        user_id: params[4], email: params[5], customer_name: params[6], amount: params[7], original_amount: params[8],
+        status: params[9], code: params[10], discount: params[11], base_url: params[12], card_brand: params[13], card_last4: params[14],
+        receipt_url: params[15], refund_id: params[16], refund_reason: params[17], admin_note: params[18],
+        last_payment_error: params[19], items: JSON.parse(params[20]), licenses: JSON.parse(params[21]),
+        ts: params[22] ? JSON.parse(params[22]) : null, refund_request: params[23] ? JSON.parse(params[23]) : null,
+        subscription_from_date: params[24], subscription_to_date: params[25], created_at: params[26],
+        paid_at: params[27], downloaded_at: params[28], extra: JSON.parse(params[29]),
       };
       tables.orders.set(row.id, row);
       return { rows: [row], rowCount: 1 };

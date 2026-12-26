@@ -56,6 +56,7 @@ function rowToOrder(r) {
     email: r.email || '',
     customer_name: r.customer_name || '',
     amount: Number(r.amount || 0),
+    original_amount: r.original_amount != null ? Number(r.original_amount) : (Number(r.amount || 0) + Number(r.discount || 0)),
     status: r.status || 'pending',
     items: Array.isArray(r.items) ? r.items : [],
     licenses: Array.isArray(r.licenses) ? r.licenses : [],
@@ -124,7 +125,7 @@ function rowToPartnerKey(r) {
 
 const ORDER_CORE_KEYS = new Set([
   'id', 'session_id', 'token', 'payment_intent', 'userId', 'email', 'customer_name',
-  'amount', 'status', 'code', 'discount', 'base', 'card_brand', 'card_last4',
+  'amount', 'original_amount', 'status', 'code', 'discount', 'base', 'card_brand', 'card_last4',
   'receipt_url', 'refund_id', 'refund_reason', 'admin_note', 'last_payment_error',
   'items', 'licenses', 'ts', 'refund_request', 'subscriptionFromDate',
   'subscriptionToDate', 'created_at', 'paid_at', 'downloaded_at',
@@ -199,7 +200,17 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     targetDb.users = usersRes.rows.map(rowToUser);
     targetDb.logins = loginsRes.rows.map(r => ({ h: r.token_hash, userId: r.user_id, created: toIso(r.created_at), expires: toIso(r.expires_at) }));
     targetDb.lookups = lookupsRes.rows.map(r => ({ token: r.token, email: r.email, expires: toIso(r.expires_at) }));
-    targetDb.codes = codesRes.rows.map(r => ({ code: r.code, percent: r.percent, active: !!r.active, used: Number(r.used || 0), max_uses: r.max_uses, expires_at: toIso(r.expires_at), created_at: toIso(r.created_at) }));
+    targetDb.codes = codesRes.rows.map(r => ({
+      code: r.code,
+      percent: r.percent,
+      active: !!r.active,
+      used: Number(r.used || 0),
+      max_uses: r.max_uses,
+      starts_at: toIso(r.starts_at),
+      expires_at: toIso(r.expires_at),
+      created_at: toIso(r.created_at),
+      updated_at: toIso(r.updated_at),
+    }));
     targetDb.sessions = sessionsRes.rows.map(rowToSession);
     targetDb.inbox = inboxRes.rows.map(r => Object.assign({ id: r.id, kind: r.kind, name: r.name, email: r.email, message: r.message, created_at: toIso(r.created_at), sessionId: r.session_id }, r.tz ? { tz: r.tz } : {}));
     targetDb.reviews = reviewsRes.rows.map(r => ({ id: r.id, order_id: r.order_id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: toIso(r.created_at) }));
@@ -223,19 +234,19 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
   async function insertOrder(o) {
     const res = await getRuntime().query(
       `INSERT INTO orders (
-        id, session_id, token, payment_intent, user_id, email, customer_name, amount, status,
+        id, session_id, token, payment_intent, user_id, email, customer_name, amount, original_amount, status,
         code, discount, base_url, card_brand, card_last4, receipt_url, refund_id, refund_reason,
         admin_note, last_payment_error, items, licenses, ts, refund_request,
         subscription_from_date, subscription_to_date, created_at, paid_at, downloaded_at, extra
       ) VALUES (
-        $1, $2, $3, $4, $5, $6, $7, $8, $9,
-        $10, $11, $12, $13, $14, $15, $16, $17,
-        $18, $19, $20::jsonb, $21::jsonb, $22::jsonb, $23::jsonb,
-        $24, $25, $26, $27, $28, $29::jsonb
+        $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+        $11, $12, $13, $14, $15, $16, $17, $18,
+        $19, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24::jsonb,
+        $25, $26, $27, $28, $29, $30::jsonb
       ) RETURNING *`,
       [
         o.id, o.session_id || null, o.token, o.payment_intent || null, o.userId == null ? null : o.userId,
-        o.email || '', o.customer_name || '', o.amount || 0, o.status || 'pending',
+        o.email || '', o.customer_name || '', o.amount || 0, o.original_amount != null ? o.original_amount : (o.amount || 0), o.status || 'pending',
         o.code || '', o.discount || 0, o.base || '', o.card_brand || '', o.card_last4 || '',
         o.receipt_url || '', o.refund_id || '', o.refund_reason || '', o.admin_note || '',
         o.last_payment_error || '', JSON.stringify(o.items || []), JSON.stringify(o.licenses || []),
@@ -570,10 +581,17 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
 
   async function upsertCode(c) {
     await getRuntime().query(
-      `INSERT INTO discount_codes (code, percent, active, used, max_uses, expires_at, created_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7)
-       ON CONFLICT (code) DO UPDATE SET active = EXCLUDED.active, used = EXCLUDED.used, max_uses = EXCLUDED.max_uses, expires_at = EXCLUDED.expires_at`,
-      [c.code, c.percent, c.active !== false, c.used || 0, c.max_uses == null ? null : c.max_uses, c.expires_at || null, c.created_at || new Date().toISOString()]
+      `INSERT INTO discount_codes (code, percent, active, used, max_uses, starts_at, expires_at, created_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       ON CONFLICT (code) DO UPDATE SET
+         percent = EXCLUDED.percent,
+         active = EXCLUDED.active,
+         used = EXCLUDED.used,
+         max_uses = EXCLUDED.max_uses,
+         starts_at = EXCLUDED.starts_at,
+         expires_at = EXCLUDED.expires_at,
+         updated_at = EXCLUDED.updated_at`,
+      [c.code, c.percent, c.active !== false, c.used || 0, c.max_uses == null ? null : c.max_uses, c.starts_at || null, c.expires_at || null, c.created_at || new Date().toISOString(), c.updated_at || new Date().toISOString()]
     );
   }
 

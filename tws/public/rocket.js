@@ -34,14 +34,19 @@
 
   // ---- product + article cards (same classes as the Rocket-style home page) ----
   function pcard(p) {
-    var onSale = p.isSale && p.originalPrice;
+    var pct = Number(p.discountPercent || 0);
+    var autoSale = pct > 0 && p.discountedPrice != null;
+    var finalPrice = autoSale ? Number(p.discountedPrice) : Number(p.price);
+    var origPrice = autoSale ? Number(p.originalPrice != null ? p.originalPrice : p.price) : (p.isSale && p.originalPrice ? Number(p.originalPrice) : 0);
+    var onSale = autoSale || (p.isSale && p.originalPrice);
+    var imgSrc = p.image || '/images/product-placeholder.svg';
     return h('article', { class: 'product-card' },
-      h('div', { class: 'card-media' }, h('a', { href: '/p/' + p.id }, h('img', { src: p.image, alt: p.name, decoding: 'async' })),
-        h('div', { class: 'card-badges' }, p.badge ? h('span', { class: 'badge-bestseller', text: p.badge }) : null, onSale ? h('span', { class: 'badge-sale', text: 'Sale' }) : null),
+      h('div', { class: 'card-media' }, h('a', { href: '/p/' + p.id }, h('img', { src: imgSrc, alt: p.name, decoding: 'async', onerror: function () { this.src = '/images/product-placeholder.svg'; } })),
+        h('div', { class: 'card-badges' }, p.badge ? h('span', { class: 'badge-bestseller', text: p.badge }) : null, onSale ? h('span', { class: 'badge-sale', text: autoSale ? ('−' + pct + '% OFF') : 'Sale' }) : null),
         h('span', { class: 'badge-format', text: p.format })),
       h('div', { class: 'card-body' },
         h('div', { class: 'card-meta' }, h('span', { class: 'category-pill ' + p.category, text: p.category }),
-          h('div', { class: 'price-box' }, h('span', { class: 'price-current', text: money(p.price) }), onSale ? h('span', { class: 'price-original', text: money(p.originalPrice) }) : null)),
+          h('div', { class: 'price-box' }, h('span', { class: 'price-current', text: money(finalPrice) }), onSale && origPrice > finalPrice ? h('span', { class: 'price-original', text: money(origPrice) }) : null)),
         h('h3', { class: 'card-title' }, h('a', { href: '/p/' + p.id, style: 'color:inherit;text-decoration:none', text: p.name })),
         h('p', { class: 'card-desc', text: p.description }),
         h('div', { class: 'card-footer-meta' },
@@ -51,7 +56,7 @@
   }
   function postcard(p) {
     var d = new Date(p.date).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
-    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/blog/' + p.slug }, h('img', { src: p.image, alt: p.title, decoding: 'async' }))),
+    return h('article', { class: 'blog-card' }, h('div', { class: 'blog-card-img' }, h('a', { href: '/blog/' + p.slug }, h('img', { src: p.image || '/images/product-placeholder.svg', alt: p.title, decoding: 'async', onerror: function () { this.src = '/images/product-placeholder.svg'; } }))),
       h('div', { class: 'blog-card-body' }, h('span', { class: 'blog-tag', text: p.category }), h('div', { class: 'blog-read-time', text: p.readMin + ' min read' }),
         h('h3', { class: 'blog-title' }, h('a', { href: '/blog/' + p.slug, style: 'color:inherit', text: p.title })), h('p', { class: 'blog-desc', text: p.excerpt }),
         h('div', { class: 'blog-footer' }, h('span', { text: d }), h('a', { class: 'blog-read-more', href: '/blog/' + p.slug }, 'Read more ', svg(ICON.arrow(13))))));
@@ -246,9 +251,28 @@
     return null;
   }
   Object.keys(cart).forEach(function (id) { var e = normEntry(cart[id]); if (e) cart[id] = e; else delete cart[id]; });
-  var store = [], applied = null, productsP = null;
-  function products() { return productsP || (productsP = fetch('/api/products').then(function (r) { return r.json(); }).then(function (a) { store = a; return a; })); }
-  function saveCart() { setLS('tws_cart', JSON.stringify(cart)); applied = null; render(); try { window.dispatchEvent(new Event('tws-cart')); } catch (e) {} }
+  var store = [], globalDiscount = null, productsP = null;
+  function syncGlobalDiscountFromProducts(a) {
+    var first = Array.isArray(a) && a.find(function (p) { return Number(p.discountPercent || 0) > 0; });
+    globalDiscount = first ? { code: first.discountCode || 'DISCOUNT', percent: Number(first.discountPercent) } : null;
+  }
+  function products(force) {
+    if (!force && productsP) return productsP;
+    productsP = fetch('/api/products', { cache: 'no-store' }).then(function (r) { return r.json(); }).then(function (a) {
+      store = a;
+      syncGlobalDiscountFromProducts(a);
+      return a;
+    });
+    return productsP;
+  }
+  function refreshDiscountState() {
+    return fetch('/api/discount/active', { cache: 'no-store' }).then(function (r) { return r.ok ? r.json() : null; }).then(function (d) {
+      if (d) globalDiscount = (d.active && d.discount) ? d.discount : null;
+      render();
+      try { window.dispatchEvent(new Event('tws-cart')); } catch (e) {}
+    }).catch(function () {});
+  }
+  function saveCart() { setLS('tws_cart', JSON.stringify(cart)); render(); try { window.dispatchEvent(new Event('tws-cart')); } catch (e) {} }
   function add(id, qty, durationMonths) {
     var n = Number(qty), step = (Number.isInteger(n) && n >= 1) ? Math.min(10, n) : 1;
     var d = durationMonths != null ? Number(durationMonths) : null;
@@ -283,17 +307,18 @@
     var hd = { 'Content-Type': 'application/json' }; if (token) hd.Authorization = 'Bearer ' + token;
     return fetch(url, { method: 'POST', headers: hd, body: JSON.stringify(body) }).then(function (r) { return r.json().then(function (d) { if (!r.ok) throw new Error(d.error || 'Something went wrong.'); return d; }); });
   }
-  function checkout(its, btn, msg, code) {
+  function checkout(its, btn, msg) {
     if (btn) btn.disabled = true; if (msg) msg.textContent = '';
-    return post('/api/checkout', { items: its, code: code || '' }).then(function (d) { location.href = d.url; })
+    return post('/api/checkout', { items: its }).then(function (d) { location.href = d.url; })
       .catch(function (e) { if (btn) btn.disabled = false; if (msg) { msg.textContent = e.message; msg.className = (msg.className || '').replace(/ bad/g, '') + ' bad'; } });
   }
-  var overlay, drawer, badge, list, totals, codeIn, codeMsg, payBtn, payMsg;
-  function openCart() { drawer.classList.add('open'); overlay.classList.add('open'); }
+  var overlay, drawer, badge, list, totals, payBtn, payMsg;
+  function openCart() { drawer.classList.add('open'); overlay.classList.add('open'); refreshDiscountState(); }
   function closeCart() { drawer.classList.remove('open'); overlay.classList.remove('open'); }
   function render() {
     if (!badge) return;
-    var count = 0, total = 0, ids = Object.keys(cart), cartEntries = [];
+    var count = 0, subtotalCents = 0, discountedTotalCents = 0, ids = Object.keys(cart), cartEntries = [];
+    var discPct = globalDiscount ? Number(globalDiscount.percent || 0) : 0;
     list.textContent = ''; totals.textContent = '';
     if (!ids.length) list.appendChild(h('li', { class: 'cart-empty-text', text: 'Your cart is currently empty.' }));
     ids.forEach(function (id) {
@@ -301,10 +326,15 @@
       var cur = normEntry(cart[id]);
       if (!p || !cur) return;
       var pkgMonths = cur.months != null ? cur.months : 1;
-      var unitPkg = planMonthly(p.price, pkgMonths) * pkgMonths;
-      total += unitPkg * cur.qty; count += cur.qty;
-      cartEntries.push({ id: id, qty: cur.qty, pkgCents: Math.round(unitPkg * 100) });
-      var priceDesc = money(planMonthly(p.price, pkgMonths)) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + money(unitPkg) + ' each';
+      var unitPkgCents = Math.round(planMonthly(p.price, pkgMonths) * 100) * pkgMonths;
+      var finalUnitCents = discPct > 0 ? Math.max(50, Math.round(unitPkgCents * (100 - discPct) / 100)) : unitPkgCents;
+      subtotalCents += unitPkgCents * cur.qty;
+      discountedTotalCents += finalUnitCents * cur.qty;
+      count += cur.qty;
+      cartEntries.push({ id: id, qty: cur.qty, pkgCents: finalUnitCents });
+      var priceDesc = discPct > 0
+        ? (cents(finalUnitCents) + ' each (' + pkgMonths + (pkgMonths === 1 ? ' mo' : ' mos') + ', −' + discPct + '% off ' + cents(unitPkgCents) + ')')
+        : (money(planMonthly(p.price, pkgMonths)) + '/mo × ' + pkgMonths + ' mo' + (pkgMonths > 1 ? 's' : '') + ' = ' + cents(unitPkgCents) + ' each');
       var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { setMonths(id, this.value ? Number(this.value) : null); } },
         [1, 2, 3, 4, 6, 12].map(function (m) {
           return h('option', { value: String(m), selected: pkgMonths === m ? 'selected' : null, text: m + (m === 1 ? ' mo' : ' mos') });
@@ -316,19 +346,16 @@
     });
     var combo = bestCombo(ids);
     var comboOffCents = combo ? comboSave(combo, cartEntries) : 0;
-    if (combo && comboOffCents > 0) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + cents(comboOffCents) })));
+    var discSavedCents = Math.max(0, subtotalCents - discountedTotalCents);
+    var payableCents = Math.max(0, discountedTotalCents - comboOffCents);
     badge.textContent = count; badge.style.display = count ? '' : 'none';
-    if (applied) {
-      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Subtotal' }), h('span', { text: cents(applied.subtotal) })));
-      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Code ' + applied.code + ' (−' + applied.percent + '%)' }), h('span', { text: '−' + cents(applied.subtotal - applied.total - (applied.combo ? applied.combo.off : 0)) })));
-      totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(applied.total) })));
-    } else totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(Math.round(total * 100) - comboOffCents) })));
+    if (discPct > 0 && discSavedCents > 0) {
+      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Original Subtotal' }), h('span', { class: 'price-original', text: cents(subtotalCents) })));
+      totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: 'Automatic Discount (' + (globalDiscount.code || 'SALE') + ' −' + discPct + '%)' }), h('span', { style: 'color:var(--success);font-weight:700', text: '−' + cents(discSavedCents) })));
+    }
+    if (combo && comboOffCents > 0) totals.appendChild(h('div', { class: 'tot-line' }, h('span', { text: combo.name }), h('span', { text: '−' + cents(comboOffCents) })));
+    totals.appendChild(h('div', { class: 'cart-total-row' }, h('span', { class: 'cart-total-label', text: 'Total:' }), h('span', { class: 'cart-total-value', text: cents(payableCents) })));
     payBtn.disabled = !ids.length;
-  }
-  function applyCode() {
-    codeMsg.textContent = ''; codeMsg.style.color = '';
-    post('/api/discount', { items: items(), code: codeIn.value }).then(function (d) { applied = d; render(); codeMsg.textContent = 'Code applied.'; codeMsg.style.color = 'var(--success)'; })
-      .catch(function (e) { applied = null; render(); codeMsg.textContent = e.message; codeMsg.style.color = 'var(--danger)'; });
   }
 
   function build() {
@@ -417,13 +444,12 @@
 
     overlay = h('div', { class: 'cart-overlay', id: 'cartOverlay', onclick: closeCart });
     list = h('ul', { class: 'cart-items-list', id: 'cartItemsList' }); totals = h('div');
-    codeIn = h('input', { type: 'text', placeholder: 'Discount code', 'aria-label': 'Discount code', maxlength: 30 }); codeMsg = h('p', { class: 'cart-code-msg', role: 'status' });
     payMsg = h('p', { class: 'cart-error-msg', role: 'alert' });
-    payBtn = h('button', { class: 'btn-checkout', id: 'checkoutBtn', disabled: 'disabled', onclick: function () { checkout(items(), payBtn, payMsg, applied ? applied.code : ''); } }, h('span', { text: 'Pay with Stripe' }), svg(ICON.arrow(17)));
+    payBtn = h('button', { class: 'btn-checkout', id: 'checkoutBtn', disabled: 'disabled', onclick: function () { checkout(items(), payBtn, payMsg); } }, h('span', { text: 'Pay with Stripe' }), svg(ICON.arrow(17)));
     drawer = h('aside', { class: 'cart-drawer', id: 'cartDrawer', 'aria-label': 'Shopping Cart' },
       h('div', { class: 'cart-header' }, h('h3', { text: 'Your Cart' }), h('button', { class: 'cart-close-btn', 'aria-label': 'Close cart', onclick: closeCart, text: '✕' })), list,
-      h('div', { class: 'cart-footer' }, h('div', { class: 'code-row' }, codeIn, h('button', { class: 'btn-sm ghost', text: 'Apply', onclick: applyCode })), codeMsg, totals, payMsg, payBtn,
-        h('p', { class: 'note', style: 'margin-top:10px', text: 'Secure checkout by Stripe. Full refund within the refund window.' })));
+      h('div', { class: 'cart-footer' }, totals, payMsg, payBtn,
+        h('p', { class: 'note', style: 'margin-top:10px', text: 'Active global discounts apply automatically. Secure checkout by Stripe.' })));
     document.body.appendChild(overlay); document.body.appendChild(drawer);
     document.addEventListener('keydown', function (e) { if (e.key === 'Escape') closeCart(); });
     fetch('/api/config').then(function (r) { return r.json(); }).then(function (c) { document.querySelectorAll('.refund-days').forEach(function (el) { el.textContent = c.refundDays; }); }).catch(function () {});
@@ -445,6 +471,6 @@
       .sort(function (a, b) { return ((a.qty > 1) - (b.qty > 1)) || (b.pkgCents - a.pkgCents); })[0];
     return match ? Math.max(0, Math.min(combo.off * 100, match.pkgCents - 50)) : 0;
   }
-  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, comboSave: comboSave, planMonthly: planMonthly, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
+  window.TWS = { COMBOS: COMBOS, bestCombo: bestCombo, comboSave: comboSave, planMonthly: planMonthly, activeDiscount: function () { return globalDiscount; }, refreshDiscountState: refreshDiscountState, h: h, svg: svg, ICON: ICON, money: money, cents: cents, pcard: pcard, postcard: postcard, stratcard: stratcard, openLogin: openLogin, auth: auth, add: add, setQty: setQty, setMonths: setMonths, items: items, openCart: openCart, checkout: checkout, post: post, products: products };
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', build); else build();
 })();

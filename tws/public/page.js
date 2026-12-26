@@ -158,6 +158,20 @@
       }
       if (withSearch) { var s = $('#q'); if (s) s.addEventListener('input', function (e) { q = e.target.value.toLowerCase().trim(); show(); }); }
       show();
+      var gridNode = $(gridSel);
+      var actDisc = all[0] && Number(all[0].discountPercent || 0) > 0 ? all[0] : null;
+      if (gridNode && actDisc) {
+        var existingBan = document.getElementById('twsActiveDiscountBanner');
+        if (!existingBan) {
+          existingBan = h('div', {
+            id: 'twsActiveDiscountBanner',
+            class: 'msg ok',
+            style: 'margin-bottom:18px;padding:12px 16px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'
+          }, h('strong', { text: 'Active Storewide Offer: −' + actDisc.discountPercent + '% OFF (' + (actDisc.discountCode || 'AUTO') + ')' }),
+             h('span', { text: 'Applied automatically to all eligible products — no promo code needed at checkout.' }));
+          gridNode.parentNode.insertBefore(existingBan, gridNode);
+        }
+      }
       document.querySelectorAll('.count').forEach(function (e) { e.textContent = all.length; });
       var topics = $('#topics');
       if (topics) { var cc = {}; all.forEach(function (p) { cc[p.category] = (cc[p.category] || 0) + 1; }); Object.keys(cc).forEach(function (c) { topics.appendChild(h('div', { class: 'tp-item' }, h('span', { class: 'tp-name', text: c }), h('span', { class: 'tp-sales', text: cc[c] + (cc[c] > 1 ? ' guides' : ' guide') }))); }); }
@@ -192,7 +206,6 @@
       };
       var activeProd = (focusId && all.filter(function (x) { return x.id === focusId || x.alias === focusId; })[0]) || all[0] || null;
       var cardQtyMap = {};
-      var bagDiscount = null;
 
       function qtyStepper(val, onChange, labelPrefix) {
         var cur = Math.min(10, Math.max(1, Number(val) || 1));
@@ -349,6 +362,20 @@
             priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - save) }));
           }
           show();
+      var gridNode = $(gridSel);
+      var actDisc = all[0] && Number(all[0].discountPercent || 0) > 0 ? all[0] : null;
+      if (gridNode && actDisc) {
+        var existingBan = document.getElementById('twsActiveDiscountBanner');
+        if (!existingBan) {
+          existingBan = h('div', {
+            id: 'twsActiveDiscountBanner',
+            class: 'msg ok',
+            style: 'margin-bottom:18px;padding:12px 16px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'
+          }, h('strong', { text: 'Active Storewide Offer: −' + actDisc.discountPercent + '% OFF (' + (actDisc.discountCode || 'AUTO') + ')' }),
+             h('span', { text: 'Applied automatically to all eligible products — no promo code needed at checkout.' }));
+          gridNode.parentNode.insertBefore(existingBan, gridNode);
+        }
+      }
           return h('article', { class: 'plan-card sub-tier-galaxy' },
             h('h3', { class: 'plan-dur-heading', text: c.name }),
             h('ul', { class: 'plan-benefits' }, items.map(function (p) { return h('li', { text: p.name }); })),
@@ -374,20 +401,24 @@
             h('a', { class: 'btn-sm ghost', href: '/dashboard.html#subscriptions', text: 'My Subscriptions →' })));
           return;
         }
-        var subCents = 0;
+        var subCents = 0, discountedSubCents = 0;
         var bagEntries = [];
+        var actDisc = (T.activeDiscount && T.activeDiscount()) || (all[0] && all[0].discountPercent ? { code: all[0].discountCode || 'SALE', percent: Number(all[0].discountPercent) } : null);
+        var discPct = actDisc ? Number(actDisc.percent || 0) : 0;
         var rowsEl = h('div', { class: 'sub-bag-rows' });
         listItems.forEach(function (it) {
           var p = all.filter(function (x) { return x.id === it.id; })[0]; if (!p) return;
           var dur = it.durationMonths != null ? it.durationMonths : 1;
           var pkgCents = Math.round(T.planMonthly(p.price, dur) * 100) * dur;
-          var lineCents = pkgCents * it.quantity;
-          subCents += lineCents;
-          bagEntries.push({ id: it.id, qty: it.quantity, pkgCents: pkgCents });
-          var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { bagDiscount = null; T.setMonths(it.id, Number(this.value)); } },
+          var discUnitCents = discPct > 0 ? Math.max(50, Math.round(pkgCents * (100 - discPct) / 100)) : pkgCents;
+          var lineCents = discUnitCents * it.quantity;
+          subCents += pkgCents * it.quantity;
+          discountedSubCents += lineCents;
+          bagEntries.push({ id: it.id, qty: it.quantity, pkgCents: discUnitCents });
+          var durSel = h('select', { class: 'cart-dur-sel', 'aria-label': 'Duration for ' + p.name, onchange: function () { T.setMonths(it.id, Number(this.value)); } },
             PRESETS.map(function (m) { return h('option', { value: String(m), selected: dur === m ? 'selected' : null, text: m + (m === 1 ? ' month' : ' months') }); }));
-          var qtyCtl = qtyStepper(it.quantity, function (nq) { bagDiscount = null; T.setQty(it.id, nq); }, p.name + ' bag licenses');
-          var rmBtn = h('button', { type: 'button', class: 'btn-sm ghost', text: 'Remove', onclick: function () { bagDiscount = null; T.setQty(it.id, 0); } });
+          var qtyCtl = qtyStepper(it.quantity, function (nq) { T.setQty(it.id, nq); }, p.name + ' bag licenses');
+          var rmBtn = h('button', { type: 'button', class: 'btn-sm ghost', text: 'Remove', onclick: function () { T.setQty(it.id, 0); } });
           rowsEl.appendChild(h('div', { class: 'sub-bag-row' },
             h('div', {},
               h('strong', { text: p.name, style: 'color:#fff' }),
@@ -395,17 +426,12 @@
             h('div', { class: 'sub-bag-controls' }, durSel, qtyCtl.el, rmBtn)));
         });
 
-        var codeInp = h('input', { type: 'text', class: 'form-input', placeholder: 'Promo code (optional)', maxlength: 30, value: bagDiscount ? bagDiscount.code : '' });
-        var codeMsg = h('p', { class: 'msg', role: 'status', style: 'margin:6px 0 0' });
-        var applyBtn = h('button', { type: 'button', class: 'btn-sm ghost', text: 'Apply Code', onclick: function () {
-          T.post('/api/discount', { items: listItems, code: codeInp.value }).then(function (d) { bagDiscount = d; renderBagSummary(); })
-            .catch(function (er) { bagDiscount = null; status(codeMsg, er.message, false); });
-        } });
         var payMsg = h('p', { class: 'msg', role: 'alert', style: 'margin:6px 0 0' });
         var combo = T.bestCombo(listItems.map(function (x) { return x.id; }));
         var comboOffCents = combo ? T.comboSave(combo, bagEntries) : 0;
-        var finalCents = bagDiscount ? bagDiscount.total : subCents - comboOffCents;
-        var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg, bagDiscount ? bagDiscount.code : ''); } });
+        var discOffCents = Math.max(0, subCents - discountedSubCents);
+        var finalCents = Math.max(0, discountedSubCents - comboOffCents);
+        var payBtn = h('button', { type: 'button', class: 'btn-primary', text: 'Proceed to Stripe Checkout (' + T.cents(finalCents) + ')', onclick: function () { T.checkout(listItems, payBtn, payMsg); } });
 
         bagBox.appendChild(h('div', { class: 'sub-bag-head' },
           h('div', {},
@@ -413,10 +439,10 @@
             h('div', { class: 'note', style: 'color:#94a3b8', text: 'Each product keeps its own duration and license count.' })),
           h('button', { type: 'button', class: 'btn-sm ghost', text: 'Open Side Cart', onclick: function () { if (T.openCart) T.openCart(); } })));
         bagBox.appendChild(rowsEl);
+        if (discPct > 0 && discOffCents > 0) bagBox.appendChild(h('div', { class: 'plan-save' }, h('s', { text: T.cents(subCents) }), h('span', { text: 'Automatic Global Discount (' + actDisc.code + ' −' + discPct + '%): −' + T.cents(discOffCents) })));
         if (combo && comboOffCents > 0) bagBox.appendChild(h('div', { class: 'plan-save' }, h('span', { text: combo.name + ': you save ' + T.cents(comboOffCents) })));
-        if (bagDiscount) status(codeMsg, 'Code ' + bagDiscount.code + ' applied (−' + bagDiscount.percent + '%): ' + T.cents(bagDiscount.total), true);
         bagBox.appendChild(h('div', { class: 'sub-bag-foot' },
-          h('div', {}, h('div', { class: 'sub-bag-code' }, codeInp, applyBtn), codeMsg),
+          h('div', { class: 'note', style: 'color:#94a3b8', text: discPct > 0 ? ('Global discount ' + actDisc.code + ' (−' + discPct + '%) applied automatically.') : 'Active global discounts apply automatically at checkout.' }),
           h('div', { style: 'text-align:right' },
             h('div', { style: 'font-size:1.15rem;font-weight:800;color:#fff;margin-bottom:8px', text: 'Total: ' + T.cents(finalCents) }),
             payBtn, payMsg)));
@@ -459,7 +485,7 @@
     var mediaEl;
     if (p.images && Array.isArray(p.images) && p.images.length > 0) {
       var currentIdx = 0;
-      var mainImg = h('img', { src: p.images[0], alt: p.name, class: 'gallery-main-img' });
+      var mainImg = h('img', { src: p.images[0] || '/images/product-placeholder.svg', alt: p.name, class: 'gallery-main-img', onerror: function () { this.src = '/images/product-placeholder.svg'; } });
       var mainWrap = h('div', { class: 'gallery-main' }, mainImg);
       var thumbs = p.images.map(function (src, idx) {
         return h('button', {
@@ -495,7 +521,7 @@
       thumbs.forEach(function (t) { thumbsBar.appendChild(t); });
       mediaEl = h('div', { class: 'gallery-container' }, mainWrap, thumbsBar);
     } else {
-      mediaEl = h('div', { class: 'img' }, h('img', { src: p.image, alt: p.name }));
+      mediaEl = h('div', { class: 'img' }, h('img', { src: p.image || '/images/product-placeholder.svg', alt: p.name, onerror: function () { this.src = '/images/product-placeholder.svg'; } }));
     }
 
     w.appendChild(h('div', {}, mediaEl,
@@ -511,8 +537,16 @@
       '-day refund · One licence per user'
     );
 
-    var aside = h('aside', { class: 'panel order-box', 'aria-label': 'Order' }, h('p', { class: 'big', text: T.money(p.price) }),
-      h('p', { class: 'note', style: 'margin:4px 0 16px', text: p.format + ' · instant download and licence key after payment' }), buy,
+    var dPct = Number(p.discountPercent || 0);
+    var dSale = dPct > 0 && p.discountedPrice != null;
+    var asidePriceEl = dSale
+      ? h('div', { style: 'display:flex;align-items:baseline;gap:10px;flex-wrap:wrap;margin:0' },
+          h('p', { class: 'big', style: 'margin:0', text: T.money(p.discountedPrice) }),
+          h('span', { class: 'price-original', style: 'font-size:1.05rem', text: T.money(p.originalPrice != null ? p.originalPrice : p.price) }),
+          h('span', { class: 'badge-sale', text: '−' + dPct + '% OFF' }))
+      : h('p', { class: 'big', text: T.money(p.price) });
+    var aside = h('aside', { class: 'panel order-box', 'aria-label': 'Order' }, asidePriceEl,
+      h('p', { class: 'note', style: 'margin:4px 0 16px', text: p.format + ' · instant download and licence key after payment' + (dSale ? (' · Automatic ' + dPct + '% store discount applied') : '') }), buy,
       h('p', { style: 'margin-top:10px' }, h('button', { class: 'btn-glass', style: 'width:100%;justify-content:center;cursor:pointer', onclick: function () { T.add(p.id); } }, T.svg(T.ICON.cart(15)), h('span', { text: 'Add to Cart' }))),
       trustLine, msg);
     aside.appendChild(h('h4', { text: "What's included" }));
@@ -564,7 +598,7 @@
     document.title = p.title + ' | Trader WorkStation';
     box.appendChild(h('p', {}, h('a', { class: 'link', href: '/blog', text: '← All articles' })));
     box.appendChild(h('div', {}, h('span', { class: 'blog-tag', text: p.category }), ' ', h('span', { class: 'note', text: p.readMin + ' min read · ' + new Date(p.date).toLocaleDateString() })));
-    box.appendChild(h('h1', { text: p.title })); box.appendChild(h('div', { class: 'hero-img' }, h('img', { src: p.image, alt: '' })));
+    box.appendChild(h('h1', { text: p.title })); box.appendChild(h('div', { class: 'hero-img' }, h('img', { src: p.image || '/images/product-placeholder.svg', alt: '', onerror: function () { this.src = '/images/product-placeholder.svg'; } })));
     p.body.split(/\n\s*\n/).forEach(function (blk) { blk = blk.trim(); if (!blk) return; box.appendChild(/^## /.test(blk) ? h('h2', { text: blk.slice(3) }) : h('p', { text: blk })); });
     box.appendChild(h('p', { class: 'note', text: 'Educational use only. Not financial advice. Trading involves substantial risk of loss.' }));
   });

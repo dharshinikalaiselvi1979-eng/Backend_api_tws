@@ -184,11 +184,11 @@ async function run() {
     ok(sourceBuf[0] === 0x50 && sourceBuf[1] === 0x4b && zipEntries.length === 3 && zipEntries.includes('dummy_document.pdf') && zipEntries.includes('dummy_script.py') && zipEntries.includes('dummy_video.mp4'),
       'Existing Order Flow dummy ZIP valid (' + sourceBuf.length + ' B, sha256=' + sha256(sourceBuf).slice(0, 12) + '..., entries: ' + parsedEntries.map(e => e.name + ':' + e.bytes + 'B').join(', ') + ')');
 
-    // 2. Admin catalog shows file:true for all 9 products using DEFAULT_PACK_FILE
+    // 2. Admin catalog shows file:true for all 8 real products (orphan "undefined" Stripe duplicate cleanly filtered out)
     const cat = await J('/api/admin/catalog', undefined, 'adm_defzip_tok');
     const prods = await J('/api/products');
-    ok(cat.s === 200 && prods.s === 200 && prods.d.length === 9 && cat.d.items.length === 9 && cat.d.items.every(i => i.file === true),
-      'All 9 catalog products report deliverable file:true using shared Order Flow dummy ZIP');
+    ok(cat.s === 200 && prods.s === 200 && prods.d.length === 8 && cat.d.items.length === 8 && cat.d.items.every(i => i.file === true),
+      'All 8 catalog products report deliverable file:true using shared Order Flow dummy ZIP');
 
     // 3. Test all 8 non-TradeStation products end-to-end (including institutional-order-flow-mastery)
     const nonTs = prods.d.filter(p => !p.tradestation);

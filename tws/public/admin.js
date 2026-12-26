@@ -179,7 +179,7 @@
     }
     json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (onDone) onDone(); if (e.auth) { if (!onDone) { handleAuthExpired(); return; } try { sessionStorage.removeItem(SKEY); } catch (x) {} tok = null; login('Wrong token.'); } else login(e.message); });
   }
-  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['products', 'Product Management'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discount codes'], ['blog', 'Blog'], ['strategies', 'Strategies'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
+  var ALL_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['products', 'Product Management'], ['reviews', 'Reviews'], ['users', 'Users'], ['messages', 'Messages'], ['live', 'Live sessions'], ['refunds', 'Refunds'], ['registrations', 'Registrations'], ['codes', 'Discounts'], ['blog', 'Blog'], ['assistant', 'Assistant'], ['stripe', 'Stripe'], ['emails', 'Emails'], ['invitations', 'Invitations & Reminders'], ['partner', 'Partner API']];
   var NATHAN_TABS = [['dashboard', 'Dashboard'], ['orders', 'Orders'], ['products', 'Product Management'], ['reviews', 'Reviews'], ['live', 'Live sessions'], ['registrations', 'Registrations'], ['invitations', 'Invitations & Reminders']];
   var TABS = NATH ? NATHAN_TABS : ALL_TABS;
   function shell() {
@@ -195,7 +195,7 @@
   }
   function view(main) {
     if (NATH && !NATHAN_TABS.some(function (t) { return t[0] === tab; })) tab = 'dashboard';
-    var f = { dashboard: dash, orders: orders, products: productManagementTab, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, strategies: strategies, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
+    var f = { dashboard: dash, orders: orders, products: productManagementTab, reviews: reviewsTab, users: users, messages: messages, live: liveSessions, refunds: refundsTab, registrations: registrationsTab, codes: codes, blog: blog, assistant: assistant, stripe: stripeTab, emails: emails, invitations: invitationsTab, partner: partnerTab }[tab];
     f(main);
   }
 
@@ -1008,73 +1008,214 @@
   }
 
   function codes(m) {
-    m.appendChild(h('h1', { text: 'Discount codes' })); m.appendChild(h('p', { class: 'sub', text: 'Customers enter a code in the cart. A percent is taken off every item.' }));
-    var msg = h('p', { class: 'msg', role: 'status' }), c = h('input', { placeholder: 'LAUNCH10', maxlength: 30 }), p = h('input', { type: 'number', min: 1, max: 90, placeholder: '10' }), u = h('input', { type: 'number', min: 1, placeholder: 'No limit' }), e = h('input', { type: 'date' });
-    var createCodeBtn = h('button', { class: 'btn', type: 'button', text: 'Create code' });
+    m.appendChild(h('h1', { text: 'Discount Management' }));
+    m.appendChild(h('p', { class: 'sub', text: 'Create and activate global website-wide discounts. Active discounts apply automatically to all eligible products across the store and Stripe checkout without promo codes. Only one global discount can be active at a time.' }));
+    var liveBanner = h('div', { class: 'card', style: 'margin-bottom:16px' }, h('p', { text: 'Loading active discount…' }));
+    m.appendChild(liveBanner);
+    var msg = h('p', { class: 'msg', role: 'status' }),
+      c = h('input', { placeholder: 'SPRING20', maxlength: 30 }),
+      p = h('input', { type: 'number', min: 1, max: 90, placeholder: '20' }),
+      sd = h('input', { type: 'date' }),
+      e = h('input', { type: 'date' }),
+      u = h('input', { type: 'number', min: 1, placeholder: 'Unlimited' }),
+      actCb = h('input', { type: 'checkbox' });
+    actCb.checked = true;
+    var createCodeBtn = h('button', { class: 'btn', type: 'button', text: 'Create Discount' });
     createCodeBtn.addEventListener('click', function () {
       runAction(createCodeBtn, {
-        confirm: { title: 'Create Discount Code', text: 'Create discount code "' + (c.value.trim().toUpperCase() || '(unnamed)') + '"?', yesText: 'Yes, create' },
-        busyText: 'Creating…',
-        task: function () { return json('/api/admin/codes', { code: c.value, percent: p.value, maxUses: u.value, expires: e.value }); },
-        success: { title: 'Code Created', text: 'Discount code saved.' },
+        confirm: { title: 'Create Global Discount', text: 'Save discount "' + (c.value.trim().toUpperCase() || '(unnamed)') + '"' + (actCb.checked ? ' and activate it on the live website immediately (replacing any other active global discount)?' : ' as inactive?'), yesText: 'Yes, save' },
+        busyText: 'Saving…',
+        task: function () { return json('/api/admin/codes', { code: c.value, percent: p.value, starts: sd.value, expires: e.value, maxUses: u.value, active: !!actCb.checked }); },
+        success: { title: 'Discount Saved', text: actCb.checked ? 'Global discount created and active across the website.' : 'Discount created as inactive.' },
         errorTitle: 'Create Failed',
         msgEl: msg
       }).then(function (res) { if (res) { tab = 'codes'; view2(); } });
     });
-    m.appendChild(h('div', { class: 'form' }, h('div', { class: 'grid2' }, h('div', {}, h('label', { text: 'Code' }), c), h('div', {}, h('label', { text: 'Percent off (1–90)' }), p), h('div', {}, h('label', { text: 'Max uses' }), u), h('div', {}, h('label', { text: 'Expires (optional)' }), e)),
+    m.appendChild(h('div', { class: 'form' },
+      h('div', { class: 'grid2' },
+        h('div', {}, h('label', { text: 'Discount Name / Code *' }), c),
+        h('div', {}, h('label', { text: 'Percentage Off (1–90%) *' }), p),
+        h('div', {}, h('label', { text: 'Start Date (optional)' }), sd),
+        h('div', {}, h('label', { text: 'Expiry Date (optional)' }), e),
+        h('div', {}, h('label', { text: 'Max Uses (optional)' }), u),
+        h('div', { style: 'display:flex;align-items:flex-end;padding-bottom:6px' }, h('label', { class: 'chk' }, actCb, 'Activate on live website immediately'))),
       h('p', {}, createCodeBtn), msg));
     var holder = h('div', { style: 'margin-top:18px' }); m.appendChild(holder);
     function view2() { var mm = document.getElementById('view'); mm.textContent = ''; codes(mm); }
-    json('/api/admin/codes').then(function (a) { holder.appendChild(table(['Code', 'Percent', 'Used', 'Limit', 'Expires', 'Status', ''], a.map(function (x) {
-      var togBtn = h('button', { class: 'btn g s', type: 'button', text: x.active ? 'Turn off' : 'Turn on' });
-      var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
-      togBtn.addEventListener('click', function () {
-        runAction(togBtn, {
-          confirm: { title: (x.active ? 'Turn Off' : 'Turn On') + ' Code', text: (x.active ? 'Turn off' : 'Turn on') + ' discount code ' + x.code + '?', yesText: 'Yes' },
-          busyText: 'Updating…',
-          lockBtns: [togBtn, delBtn],
-          task: function () { return json('/api/admin/codes', { action: 'toggle', code: x.code }); },
-          success: { title: 'Code Updated', text: 'Discount code ' + x.code + ' is now ' + (x.active ? 'off.' : 'active.') },
+    function openDiscountEdit(x) {
+      var overlay = h('div', {
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Edit Discount ' + x.code,
+        style: 'position:fixed;inset:0;z-index:10010;background:rgba(2,3,8,.78);backdrop-filter:blur(8px);display:grid;place-items:center;padding:20px'
+      });
+      var box = h('div', {
+        class: 'card',
+        style: 'background:linear-gradient(155deg,rgba(15,21,46,.98) 0%,rgba(20,11,42,.98) 56%,rgba(4,6,13,.99) 100%);border:1px solid rgba(139,92,246,.5);border-radius:20px;padding:24px;width:min(520px,100%);max-height:90vh;overflow:auto'
+      });
+      var pctInp = h('input', { type: 'number', min: 1, max: 90, value: String(x.percent || '') });
+      var startInp = h('input', { type: 'date', value: x.starts_at ? String(x.starts_at).slice(0, 10) : '' });
+      var expInp = h('input', { type: 'date', value: x.expires_at ? String(x.expires_at).slice(0, 10) : '' });
+      var maxInp = h('input', { type: 'number', min: 1, placeholder: 'Unlimited', value: x.max_uses ? String(x.max_uses) : '' });
+      var edAct = h('input', { type: 'checkbox' }); edAct.checked = !!x.active;
+      var fMsg = h('p', { class: 'msg', role: 'alert' });
+      var saveBtn = h('button', { type: 'button', class: 'btn', text: 'Save Changes' });
+      var cancelBtn = h('button', { type: 'button', class: 'btn g', text: 'Cancel', onclick: function () { overlay.remove(); } });
+      saveBtn.addEventListener('click', function () {
+        runAction(saveBtn, {
+          disabledButtons: [saveBtn, cancelBtn],
+          busyText: 'Saving…',
+          task: function () {
+            return json('/api/admin/codes/' + encodeURIComponent(x.code), {
+              percent: pctInp.value,
+              starts: startInp.value,
+              expires: expInp.value,
+              maxUses: maxInp.value,
+              active: !!edAct.checked
+            }, 'PUT');
+          },
+          success: function () { overlay.remove(); view2(); return { title: 'Discount Updated', text: 'Updated global discount ' + x.code + '.' }; },
           errorTitle: 'Update Failed',
-          msgEl: msg
-        }).then(function (res) { if (res) view2(); });
+          msgEl: fMsg
+        });
       });
-      delBtn.addEventListener('click', function () {
-        runAction(delBtn, {
-          confirm: { title: 'Delete Code', text: 'Delete code ' + x.code + '?', danger: true, yesText: 'Yes, delete' },
-          busyText: 'Deleting…',
-          lockBtns: [togBtn, delBtn],
-          task: function () { return json('/api/admin/codes', { action: 'delete', code: x.code }); },
-          success: { title: 'Code Deleted', text: 'Discount code ' + x.code + ' deleted.' },
-          errorTitle: 'Delete Failed',
-          msgEl: msg
-        }).then(function (res) { if (res) view2(); });
-      });
-      return td(x.code, x.percent + '%', String(x.used || 0), x.max_uses ? String(x.max_uses) : '—', x.expires_at ? when(x.expires_at) : '—', h('span', { class: 'st ' + (x.active ? 'paid' : 'expired'), text: x.active ? 'Active' : 'Off' }),
-        h('div', { class: 'row' }, togBtn, delBtn));
-    }))); }).catch(function (err) { if (err && err.auth) handleAuthExpired(); else { msg.textContent = err.message; msg.className = 'msg bad'; } });
+      box.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:12px' },
+        h('h2', { text: 'Edit Discount: ' + x.code, style: 'margin:0' }),
+        h('button', { type: 'button', class: 'btn g s', text: 'Close', onclick: function () { overlay.remove(); } })));
+      box.appendChild(h('div', { class: 'grid2' },
+        h('div', {}, h('label', { text: 'Percentage Off (1–90%) *' }), pctInp),
+        h('div', {}, h('label', { text: 'Max Uses (optional)' }), maxInp),
+        h('div', {}, h('label', { text: 'Start Date (optional)' }), startInp),
+        h('div', {}, h('label', { text: 'Expiry Date (optional)' }), expInp)));
+      box.appendChild(h('label', { class: 'chk', style: 'margin-top:12px' }, edAct, 'Active on live website'));
+      box.appendChild(h('div', { class: 'row', style: 'margin-top:16px' }, saveBtn, cancelBtn));
+      box.appendChild(fMsg);
+      overlay.appendChild(box);
+      overlay.addEventListener('click', function (ev) { if (ev.target === overlay) overlay.remove(); });
+      document.body.appendChild(overlay);
+    }
+    json('/api/admin/codes').then(function (resp) {
+      var a = Array.isArray(resp) ? resp : (resp.items || []);
+      var act = resp && resp.activeDiscount;
+      liveBanner.textContent = '';
+      if (act) {
+        liveBanner.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:8px' },
+          h('div', {}, h('strong', { text: 'Live on Website Right Now: ' + act.code + ' (−' + act.percent + '% OFF)' }),
+            h('div', { class: 'note', text: 'Automatically applied across Products, Product Details, Cart, and Stripe Checkout.' })),
+          h('span', { class: 'st paid', text: 'Active Global Discount' })));
+      } else {
+        liveBanner.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;flex-wrap:wrap;gap:8px' },
+          h('div', {}, h('strong', { text: 'No Active Global Discount' }),
+            h('div', { class: 'note', text: 'Create or activate a discount below to apply automatic store-wide savings.' })),
+          h('span', { class: 'st expired', text: 'None Active' })));
+      }
+      var stLabel = { active: 'Active', scheduled: 'Scheduled', expired: 'Expired', used_up: 'Used Up', off: 'Off' };
+      var stClass = { active: 'paid', scheduled: 'pending', expired: 'refunded', used_up: 'refund_requested', off: 'expired' };
+      holder.appendChild(table(['Discount', 'Percent', 'Usage', 'Starts', 'Expires', 'Status', 'Actions'], a.map(function (x) {
+        var st = x.status || (x.active ? 'active' : 'off');
+        var editBtn = h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { openDiscountEdit(x); } });
+        var togBtn = h('button', { class: x.active ? 'btn g s' : 'btn s', type: 'button', text: x.active ? 'Deactivate' : 'Activate' });
+        var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
+        togBtn.addEventListener('click', function () {
+          runAction(togBtn, {
+            confirm: { title: (x.active ? 'Deactivate' : 'Activate') + ' Discount', text: x.active ? ('Deactivate "' + x.code + '"? Products will immediately return to regular prices.') : ('Activate "' + x.code + '" (−' + x.percent + '%) across all eligible products immediately? Any other active discount will be turned off.'), yesText: 'Yes' },
+            busyText: 'Updating…',
+            lockBtns: [editBtn, togBtn, delBtn],
+            task: function () { return json('/api/admin/codes', { action: 'toggle', code: x.code }); },
+            success: { title: 'Discount Updated', text: 'Discount ' + x.code + ' updated cleanly.' },
+            errorTitle: 'Update Failed',
+            msgEl: msg
+          }).then(function (res) { if (res) view2(); });
+        });
+        delBtn.addEventListener('click', function () {
+          runAction(delBtn, {
+            confirm: { title: 'Delete Discount', text: 'Delete discount ' + x.code + '? Historical orders stay preserved.', danger: true, yesText: 'Yes, delete' },
+            busyText: 'Deleting…',
+            lockBtns: [editBtn, togBtn, delBtn],
+            task: function () { return json('/api/admin/codes', { action: 'delete', code: x.code }); },
+            success: { title: 'Discount Deleted', text: 'Discount ' + x.code + ' deleted.' },
+            errorTitle: 'Delete Failed',
+            msgEl: msg
+          }).then(function (res) { if (res) view2(); });
+        });
+        return td(
+          h('strong', { text: x.code }),
+          x.percent + '%',
+          String(x.used || 0) + (x.max_uses ? ' / ' + x.max_uses : ' uses'),
+          x.starts_at ? when(x.starts_at) : 'Immediate',
+          x.expires_at ? when(x.expires_at) : 'No expiry',
+          h('span', { class: 'st ' + (stClass[st] || 'expired'), text: stLabel[st] || 'Off' }),
+          h('div', { class: 'row' }, editBtn, togBtn, delBtn));
+      })));
+    }).catch(function (err) { if (err && err.auth) handleAuthExpired(); else { msg.textContent = err.message; msg.className = 'msg bad'; } });
   }
 
   function blog(m) {
     var view2 = function () { var mm = document.getElementById('view'); mm.textContent = ''; blog(mm); };
     if (editing !== null) {
-      var p = editing || { title: '', category: 'Strategy', excerpt: '', body: '', published: true };
+      var p = editing || { title: '', category: 'Strategy', excerpt: '', body: '', published: true, image: '/images/product-placeholder.svg' };
       var t = h('input', { value: p.title, maxlength: 140 }), cat = h('select', {}, ['Strategy', 'Technical', 'Psychology', 'Risk', 'Crypto', 'Forex'].map(function (x) { return h('option', { value: x, selected: x === p.category ? 'selected' : null, text: x }); }));
       var ex = h('input', { value: p.excerpt, maxlength: 220, placeholder: 'Short summary (optional)' }), body = h('textarea', { rows: 16 }); body.value = p.body;
       var pub = h('input', { type: 'checkbox' }); pub.checked = p.published !== false; var msg = h('p', { class: 'msg', role: 'alert' });
+      var currentBlogImg = p.image || '/images/product-placeholder.svg', uploadingBlogImg = false;
+      var blogPrevImg = h('img', { src: currentBlogImg, alt: 'Blog cover preview', style: 'width:160px;height:94px;object-fit:cover;border-radius:10px;border:1px solid rgba(148,163,184,.28);background:#0b1024;flex-shrink:0', onerror: function () { this.src = '/images/product-placeholder.svg'; } });
+      var blogImgText = h('div', { class: 'note', style: 'word-break:break-all', text: currentBlogImg });
+      var blogImgStatus = h('div', { class: 'note', style: 'margin-top:4px' });
+      var blogImgFile = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp', style: 'max-width:260px' });
+      var blogResetImg = h('button', { type: 'button', class: 'btn g s', text: 'Use Placeholder' });
+      blogResetImg.addEventListener('click', function () {
+        currentBlogImg = '/images/product-placeholder.svg';
+        blogPrevImg.src = currentBlogImg;
+        blogImgText.textContent = currentBlogImg;
+        blogImgStatus.textContent = 'Reset to clean placeholder (save article to apply).';
+        blogImgStatus.style.color = '';
+      });
+      blogImgFile.addEventListener('change', function () {
+        var f = blogImgFile.files && blogImgFile.files[0];
+        if (!f) return;
+        uploadingBlogImg = true;
+        blogImgFile.disabled = true;
+        blogImgStatus.textContent = 'Uploading image… 0%';
+        blogImgStatus.style.color = '';
+        uploadBlogImage(f, p.slug || '', function (pct) {
+          blogImgStatus.textContent = 'Uploading image… ' + pct + '%';
+        }).then(function (r) {
+          uploadingBlogImg = false;
+          blogImgFile.disabled = false;
+          currentBlogImg = r.url;
+          blogPrevImg.src = currentBlogImg;
+          blogImgText.textContent = currentBlogImg;
+          blogImgStatus.textContent = 'Uploaded (' + Math.max(1, Math.round((r.size || 0) / 1024)) + ' KB). Save article to apply.';
+          blogImgStatus.style.color = '#34d399';
+        }).catch(function (er) {
+          uploadingBlogImg = false;
+          blogImgFile.disabled = false;
+          if (er && er.auth) { handleAuthExpired(); return; }
+          blogImgStatus.textContent = er.message;
+          blogImgStatus.style.color = '#f87171';
+        });
+      });
+
       m.appendChild(h('h1', { text: p.id ? 'Edit article' : 'New article' }));
       var saveBlogBtn = h('button', { class: 'btn', type: 'button', text: 'Save article' });
       saveBlogBtn.addEventListener('click', function () {
+        if (uploadingBlogImg) { msg.textContent = 'Please wait for the image upload to finish.'; msg.className = 'msg bad'; return; }
         runAction(saveBlogBtn, {
           confirm: { title: p.id ? 'Save Article' : 'Publish Article', text: p.id ? 'Save changes to this article?' : 'Save this new article?', yesText: 'Yes, save' },
           busyText: 'Saving…',
-          task: function () { return json('/api/admin/posts', { id: p.id, title: t.value, category: cat.value, excerpt: ex.value, body: body.value, published: pub.checked }); },
+          task: function () { return json('/api/admin/posts', { id: p.id, title: t.value, category: cat.value, excerpt: ex.value, body: body.value, published: pub.checked, image: currentBlogImg }); },
           success: { title: 'Article Saved', text: 'Blog article saved.' },
           errorTitle: 'Save Failed',
           msgEl: msg
         }).then(function (res) { if (res) { editing = null; view2(); } });
       });
-      m.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Category' }), cat, h('label', { text: 'Summary' }), ex, h('label', { text: 'Text' }), body,
+      m.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Category' }), cat, h('label', { text: 'Summary' }), ex,
+        h('label', { text: 'Upload Blog Image (JPG, PNG, or WebP)', style: 'margin-top:10px' }),
+        h('div', { class: 'row', style: 'gap:14px;align-items:center;margin:6px 0 10px;flex-wrap:wrap' },
+          blogPrevImg,
+          h('div', { style: 'flex:1;min-width:210px' },
+            h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, blogImgFile, blogResetImg),
+            blogImgText,
+            blogImgStatus)),
+        h('label', { text: 'Text' }), body,
         h('p', { class: 'note', text: 'Leave a blank line between paragraphs. Start a line with ## to make a heading. Do not include performance claims or advice.' }),
         h('label', { class: 'chk' }, pub, 'Published (visible on the website)'),
         h('div', { class: 'row', style: 'margin-top:14px' }, saveBlogBtn,
@@ -1083,7 +1224,7 @@
     }
     m.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', { text: 'Blog' }), h('p', { class: 'sub', text: 'Articles shown on the website blog.' })), h('button', { class: 'btn', type: 'button', text: 'New article', onclick: function () { editing = false; view2(); } })));
     var holder = h('div'); m.appendChild(holder);
-    json('/api/admin/posts').then(function (a) { holder.appendChild(table(['Title', 'Category', 'Date', 'Status', ''], a.map(function (x) {
+    json('/api/admin/posts').then(function (a) { holder.appendChild(table(['Image', 'Title', 'Category', 'Date', 'Status', ''], a.map(function (x) {
       var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
       delBtn.addEventListener('click', function () {
         runAction(delBtn, {
@@ -1094,121 +1235,31 @@
           errorTitle: 'Delete Failed'
         }).then(function (res) { if (res) view2(); });
       });
-      return td(h('a', { href: '/blog/' + x.slug, target: '_blank', text: x.title }), x.category, when(x.date), h('span', { class: 'st ' + (x.published ? 'paid' : 'expired'), text: x.published ? 'Published' : 'Draft' }),
+      var thumb = h('img', { src: x.image || '/images/product-placeholder.svg', alt: x.title, style: 'width:68px;height:40px;object-fit:cover;border-radius:8px;border:1px solid rgba(148,163,184,.25);background:#0b1024', onerror: function () { this.src = '/images/product-placeholder.svg'; } });
+      return td(thumb, h('a', { href: '/blog/' + x.slug, target: '_blank', text: x.title }), x.category, when(x.date), h('span', { class: 'st ' + (x.published ? 'paid' : 'expired'), text: x.published ? 'Published' : 'Draft' }),
         h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { editing = x; view2(); } }), delBtn));
     }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
   }
 
-  var sinfo = { ttsAvailable: false, maxVideoMb: 1000 };
   var mb = function (n) { return (n / 1048576).toFixed(1) + ' MB'; };
-  function upload(kind, file, onp) {
+  function uploadImageFile(endpoint, file, onp) {
     return new Promise(function (res, rej) {
-      var x = new XMLHttpRequest(); x.open('PUT', '/api/admin/upload?kind=' + kind + '&name=' + encodeURIComponent(file.name)); x.setRequestHeader('Authorization', 'Bearer ' + tok);
-      x.upload.onprogress = function (e) { if (e.lengthComputable) onp(Math.round(e.loaded * 100 / e.total)); };
+      var x = new XMLHttpRequest(); x.open('PUT', endpoint); x.setRequestHeader('Authorization', 'Bearer ' + tok);
+      x.upload.onprogress = function (e) { if (e.lengthComputable && onp) onp(Math.round(e.loaded * 100 / e.total)); };
       x.onload = function () {
         if (x.status === 401) { var ae = new Error('Login expired. Please sign in again.'); ae.auth = true; rej(ae); return; }
-        var d = {}; try { d = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? res(d) : rej(new Error(d.error || 'Upload failed.'));
+        var d = {}; try { d = JSON.parse(x.responseText); } catch (e) {} x.status === 200 ? res(d) : rej(new Error(d.error || 'Image upload failed.'));
       };
-      x.onerror = function () { rej(new Error('Upload failed. Is the server still running?')); }; x.send(file);
+      x.onerror = function () { rej(new Error('Image upload failed. Is the server running?')); }; x.send(file);
     });
   }
-  function strategies(m) {
-    var view2 = function () { var mm = document.getElementById('view'); mm.textContent = ''; strategies(mm); };
-    if (editing !== null) return strategyEditor(m, editing, view2);
-    m.appendChild(h('div', { class: 'row', style: 'justify-content:space-between' }, h('div', {}, h('h1', { text: 'Strategies' }), h('p', { class: 'sub', text: 'Publish video lessons with English captions, PDFs and audio. They appear in the Strategies section of the website.' })),
-      h('button', { class: 'btn', type: 'button', text: 'New strategy', onclick: function () { editing = false; view2(); } })));
-    var holder = h('div'); m.appendChild(holder);
-    json('/api/admin/strategies').then(function (d) { sinfo = d; holder.appendChild(table(['Title', 'Category', 'Files', 'Status', ''], d.items.map(function (x) {
-      var f = x.files, chips = ['video', 'captions', 'audio', 'pdf'].filter(function (k) { return f[k]; }).map(function (k) { return k === 'captions' ? 'English captions' : k.toUpperCase() === 'PDF' ? 'PDF' : k[0].toUpperCase() + k.slice(1); }).join(', ');
-      var delBtn = h('button', { class: 'btn d s', type: 'button', text: 'Delete' });
-      delBtn.addEventListener('click', function () {
-        runAction(delBtn, {
-          confirm: { title: 'Delete Strategy', text: 'Delete "' + x.title + '" and its files?', danger: true, yesText: 'Yes, delete' },
-          busyText: 'Deleting…',
-          task: function () { return json('/api/admin/strategies', { action: 'delete', id: x.id }); },
-          success: { title: 'Strategy Deleted', text: 'The strategy has been deleted.' },
-          errorTitle: 'Delete Failed'
-        }).then(function (res) { if (res) view2(); });
-      });
-      return td(x.published ? h('a', { href: '/strategies/' + x.slug, target: '_blank', text: x.title }) : x.title, x.category, chips || 'Text only', h('span', { class: 'st ' + (x.published ? 'paid' : 'expired'), text: x.published ? 'Published' : 'Draft' }),
-        h('div', { class: 'row' }, h('button', { class: 'btn g s', type: 'button', text: 'Edit', onclick: function () { editing = x; view2(); } }), delBtn));
-    }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else holder.appendChild(h('p', { class: 'msg bad', text: e.message })); });
+  function uploadProductImage(file, productId, onp) {
+    var q = 'name=' + encodeURIComponent(file.name) + (productId ? ('&productId=' + encodeURIComponent(productId)) : '');
+    return uploadImageFile('/api/admin/product-images?' + q, file, onp);
   }
-  function strategyEditor(m, s0, back) {
-    var s = s0 ? JSON.parse(JSON.stringify(s0)) : { title: '', category: 'Strategy', summary: '', body: '', published: true, aiAudio: false, files: { pdf: null, video: null, audio: null, captions: null, image: null } };
-    var t = h('input', { value: s.title, maxlength: 140 }), cat = h('select', {}, ['Strategy', 'Technical', 'Psychology', 'Risk', 'Crypto', 'Forex'].map(function (x) { return h('option', { value: x, selected: x === s.category ? 'selected' : null, text: x }); }));
-    var sum = h('input', { value: s.summary, maxlength: 240, placeholder: 'Short summary (optional)' }), body = h('textarea', { rows: 12 }); body.value = s.body;
-    var pub = h('input', { type: 'checkbox' }); pub.checked = s.published !== false; var ai = h('input', { type: 'checkbox' }); ai.checked = !!s.aiAudio; var msg = h('p', { class: 'msg', role: 'alert' });
-    var audioNote = h('p', { class: 'note' });
-    function fileRow(kind, label, accept, help, extra) {
-      var info = h('span', { class: 'note' }), bar = h('div', { class: 'note' }), fi = h('input', { type: 'file', accept: accept });
-      var rm = h('button', { class: 'btn d s', type: 'button', text: 'Remove' });
-      rm.addEventListener('click', function () {
-        runAction(rm, {
-          confirm: { title: 'Remove File', text: 'Remove "' + (s.files[kind] ? s.files[kind].name : 'this file') + '" from this strategy?', danger: true, yesText: 'Yes, remove' },
-          task: function () { s.files[kind] = null; show(); },
-          success: { title: 'File Removed', text: 'Click Save strategy to apply this change.' }
-        });
-      });
-      function show() { var f = s.files[kind]; info.textContent = f ? f.name + ' (' + mb(f.size) + ')' : 'No file yet'; rm.style.display = f ? '' : 'none'; }
-      fi.addEventListener('change', function () {
-        var f = fi.files[0]; if (!f) return;
-        bar.style.color = ''; fi.disabled = true; rm.disabled = true;
-        upload(kind, f, function (p) { bar.textContent = 'Uploading… ' + p + '%'; }).then(function (r) {
-          fi.disabled = false; rm.disabled = false;
-          s.files[kind] = r; bar.textContent = 'Uploaded.'; show();
-          noticePopup('success', 'Upload Complete', '"' + f.name + '" uploaded.');
-        }).catch(function (e) {
-          fi.disabled = false; rm.disabled = false;
-          if (e && e.auth) { handleAuthExpired(); return; }
-          bar.textContent = e.message; bar.style.color = 'var(--bad)';
-          noticePopup('error', 'Upload Failed', e.message);
-        });
-      });
-      show(); var row = h('div', { class: 'filerow' }, h('label', { style: 'margin-top:0', text: label }), fi, h('div', { class: 'row', style: 'margin-top:6px' }, info, rm), bar, h('p', { class: 'note', text: help }), extra || null);
-      row.refresh = show; return row;
-    }
-    var gen = h('button', { class: 'btn g s', type: 'button', text: 'Generate AI audio from the text above' });
-    gen.addEventListener('click', function () {
-      audioNote.textContent = 'Generating voice… this can take a minute.'; audioNote.style.color = '';
-      runAction(gen, {
-        confirm: { title: 'Generate AI Audio', text: 'Generate AI voice narration from the text above?', yesText: 'Yes, generate' },
-        busyText: 'Generating…',
-        task: function () {
-          return json('/api/admin/strategies', { action: 'tts', text: body.value }).then(function (r) {
-            s.files.audio = r; ai.checked = true; audioRow.refresh(); audioNote.textContent = 'AI audio created.'; return r;
-          });
-        },
-        success: { title: 'AI Audio Created', text: 'AI audio narration has been generated and attached.' },
-        errorTitle: 'Audio Generation Failed'
-      }).catch(function () {});
-    });
-    var audioExtra = h('div', { style: 'margin-top:8px' }, h('label', { class: 'chk', style: 'margin:0 0 8px' }, ai, 'This audio is an AI voice (the website will say so)'), sinfo.ttsAvailable ? gen : h('p', { class: 'note', text: 'To generate a voice here, add OPENAI_API_KEY to the .env file and restart. Or upload an audio file made with any AI voice tool.' }), audioNote);
-    var audioRow = fileRow('audio', 'AI audio narration (MP3, M4A, WAV or OGG)', '.mp3,.m4a,.wav,.ogg,audio/*', 'Optional. If you skip it, visitors can still press Listen to hear the text read by their browser.', audioExtra);
-    m.appendChild(h('h1', { text: s.id ? 'Edit strategy' : 'New strategy' }));
-    var saveStratBtn = h('button', { class: 'btn', type: 'button', text: 'Save strategy' });
-    saveStratBtn.addEventListener('click', function () {
-      var f = {}; ['pdf', 'video', 'audio', 'captions', 'image'].forEach(function (k) { f[k] = s.files[k] ? s.files[k].id : ''; });
-      runAction(saveStratBtn, {
-        confirm: { title: s.id ? 'Save Strategy' : 'Create Strategy', text: s.id ? 'Save changes to this strategy?' : 'Save this new strategy?', yesText: 'Yes, save' },
-        busyText: 'Saving…',
-        task: function () { return json('/api/admin/strategies', { id: s.id, title: t.value, category: cat.value, summary: sum.value, body: body.value, published: pub.checked, aiAudio: ai.checked && !!f.audio, files: f }); },
-        success: { title: 'Strategy Saved', text: 'Your strategy has been saved.' },
-        errorTitle: 'Save Failed',
-        msgEl: msg
-      }).then(function (res) { if (res) { editing = null; back(); } });
-    });
-    m.appendChild(h('div', { class: 'form' }, h('label', { text: 'Title' }), t, h('label', { text: 'Category' }), cat, h('label', { text: 'Summary' }), sum,
-      h('label', { text: 'Text / transcript' }), body, h('p', { class: 'note', text: 'Shown under the video as the transcript. Blank line between paragraphs; start a line with ## for a heading. Educational wording only, no profit promises or advice.' }),
-      h('h2', { text: 'Files' }),
-      fileRow('video', 'Video (MP4 or WebM, up to ' + sinfo.maxVideoMb + ' MB)', '.mp4,.m4v,.webm,video/mp4,video/webm', 'Large files can take a while to upload. Keep this tab open until it says Uploaded.'),
-      fileRow('captions', 'English captions (VTT or SRT)', '.vtt,.srt', 'Shown on the video with an English label. SRT files are converted automatically.'),
-      audioRow,
-      fileRow('pdf', 'PDF document', '.pdf,application/pdf', 'Visitors can open or download it.'),
-      fileRow('image', 'Cover image (optional, JPG, PNG or WebP)', '.jpg,.jpeg,.png,.webp', 'If you skip it, a default image is used.'),
-      h('label', { class: 'chk', style: 'margin-top:16px' }, pub, 'Published (visible on the website)'),
-      h('div', { class: 'row', style: 'margin-top:14px' }, saveStratBtn,
-        h('button', { class: 'btn g', type: 'button', text: 'Cancel', onclick: function () { editing = null; back(); } })), msg));
+  function uploadBlogImage(file, postSlug, onp) {
+    var q = 'name=' + encodeURIComponent(file.name) + (postSlug ? ('&postSlug=' + encodeURIComponent(postSlug)) : '');
+    return uploadImageFile('/api/admin/blog-images?' + q, file, onp);
   }
 
   function assistant(m) {
@@ -1420,13 +1471,13 @@
 
   function productManagementTab(m) {
     m.appendChild(h('h1', { text: 'Product Management' }));
-    m.appendChild(h('p', { class: 'sub', text: 'Manage public website products via Stripe. Adding, editing, changing price, deactivating, or archiving never deletes historical customer orders, licences, or subscriptions.' }));
+    m.appendChild(h('p', { class: 'sub', text: 'Manage public website products via Stripe. Adding, editing, changing price, uploading images, deactivating, or archiving never deletes historical customer orders, licences, or subscriptions.' }));
     var statusBox = h('div', { class: 'card', style: 'margin-bottom:16px' }, h('p', { text: 'Loading catalog…' }));
-    var formBox = h('div', { style: 'margin-bottom:18px' });
     var listBox = h('div', { class: 'card' }, h('p', { text: 'Loading products…' }));
-    m.appendChild(statusBox); m.appendChild(formBox); m.appendChild(listBox);
+    m.appendChild(statusBox); m.appendChild(listBox);
 
-    var state = null, filter = 'all', formMode = null, editingItem = null, submitSeq = 0;
+    var state = null, filter = 'all', submitSeq = 0;
+    var CATEGORY_OPTS = ['General', 'Strategy', 'Technical', 'Psychology', 'Risk', 'Crypto', 'Forex'];
     function newReqId() { submitSeq += 1; return 'pm-' + Date.now() + '-' + submitSeq + '-' + Math.random().toString(16).slice(2, 8); }
     function visibleItems() {
       var arr = (state && state.allItems) ? state.allItems : [];
@@ -1437,116 +1488,146 @@
         return true;
       });
     }
-    function closeForm() { formMode = null; editingItem = null; renderForm(); }
-    function openAddForm() { formMode = 'add'; editingItem = null; renderForm(); }
-    function openEditForm(item) { formMode = 'edit'; editingItem = item; renderForm(); }
 
-    function renderForm() {
-      formBox.textContent = '';
-      if (!formMode) return;
-      var isEdit = formMode === 'edit' && editingItem;
+    function openProductModal(mode, item) {
+      var isEdit = mode === 'edit' && item;
       var reqId = newReqId();
-      var card = h('div', { class: 'card', style: 'border-color:rgba(139,92,246,.45)' });
-      var hdr = h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:12px' },
-        h('h2', { text: isEdit ? ('Edit Product: ' + editingItem.name) : 'Add New Product', style: 'margin:0' }),
-        h('button', { type: 'button', class: 'btn g s', text: 'Close', onclick: closeForm }));
-      card.appendChild(hdr);
-      var msgEl = h('p', { class: 'note', style: 'margin:4px 0 12px' });
-      if (isEdit) {
-        msgEl.textContent = 'Permanent Slug / ID: "' + editingItem.id + '" (locked so downloads and historical orders stay linked). Use "Change Price" in the table to create a new Stripe price.';
-      } else {
-        msgEl.textContent = 'Creates a Stripe Product and one-time USD Price, sets it as the default price, and publishes immediately to the website.';
+      var startPrice = isEdit ? Number(item.catalogPrice != null ? item.catalogPrice : item.price).toFixed(2) : '';
+      var currentImg = (isEdit && item.image) ? item.image : '/images/product-placeholder.svg';
+
+      var overlay = h('div', {
+        role: 'dialog', 'aria-modal': 'true', 'aria-label': isEdit ? ('Edit ' + item.name) : 'Add New Product',
+        'data-pm-modal': isEdit ? 'edit' : 'add',
+        style: 'position:fixed;inset:0;z-index:10010;background:rgba(2,3,8,.80);backdrop-filter:blur(8px);display:grid;place-items:center;padding:18px'
+      });
+      var box = h('div', {
+        class: 'card',
+        style: 'background:linear-gradient(155deg,rgba(15,21,46,.98) 0%,rgba(20,11,42,.98) 56%,rgba(4,6,13,.99) 100%);border:1px solid rgba(139,92,246,.52);border-radius:20px;padding:24px 26px;width:min(620px,100%);max-height:92vh;overflow:auto;box-shadow:0 24px 64px rgba(0,0,0,.78)'
+      });
+
+      var nameInp = h('input', { type: 'text', 'data-pm-field': 'name', placeholder: 'e.g. Volatility Edge Indicator', value: isEdit ? (item.name || '') : '' });
+      var descInp = h('textarea', { rows: '3', 'data-pm-field': 'description', placeholder: 'Full product description displayed on the website' }, isEdit ? (item.description || '') : '');
+      var priceInp = h('input', { type: 'number', 'data-pm-field': 'price', step: '0.01', min: '0.50', max: '50000', placeholder: '49.00', value: startPrice });
+      var catSel = h('select', { 'data-pm-field': 'category' },
+        CATEGORY_OPTS.concat((isEdit && item.category && CATEGORY_OPTS.indexOf(item.category) < 0) ? [item.category] : []).map(function (c) {
+          return h('option', { value: c, selected: (isEdit ? (item.category || 'General') : 'General') === c ? 'selected' : null, text: c });
+        }));
+      var activeCb = h('input', { type: 'checkbox', 'data-pm-field': 'active' });
+      activeCb.checked = isEdit ? !!item.active : true;
+
+      var prevImg = h('img', { src: currentImg, alt: 'Product image preview', style: 'width:136px;height:80px;object-fit:cover;border-radius:10px;border:1px solid rgba(148,163,184,.28);background:#0b1024;flex-shrink:0' });
+      var imgUrlText = h('div', { class: 'note', style: 'word-break:break-all', text: currentImg });
+      var imgStatus = h('div', { class: 'note', style: 'margin-top:4px' });
+      var fileInp = h('input', { type: 'file', accept: '.jpg,.jpeg,.png,.webp,image/jpeg,image/png,image/webp', style: 'max-width:250px' });
+      var resetImgBtn = h('button', { type: 'button', class: 'btn g s', text: 'Use Placeholder' });
+      var uploadingImg = false;
+
+      function setPreviewImg(u) {
+        currentImg = u || '/images/product-placeholder.svg';
+        prevImg.src = currentImg;
+        imgUrlText.textContent = currentImg;
       }
-      card.appendChild(msgEl);
+      resetImgBtn.addEventListener('click', function () {
+        setPreviewImg('/images/product-placeholder.svg');
+        imgStatus.textContent = 'Reset to clean placeholder (click Save to apply).';
+        imgStatus.style.color = '';
+      });
+      fileInp.addEventListener('change', function () {
+        var f = fileInp.files && fileInp.files[0];
+        if (!f) return;
+        uploadingImg = true;
+        fileInp.disabled = true;
+        imgStatus.textContent = 'Uploading image… 0%';
+        imgStatus.style.color = '';
+        uploadProductImage(f, isEdit ? item.id : '', function (pct) {
+          imgStatus.textContent = 'Uploading image… ' + pct + '%';
+        }).then(function (r) {
+          uploadingImg = false;
+          fileInp.disabled = false;
+          setPreviewImg(r.url);
+          imgStatus.textContent = 'Image uploaded cleanly (' + Math.max(1, Math.round((r.size || 0) / 1024)) + ' KB).';
+          imgStatus.style.color = '#34d399';
+        }).catch(function (er) {
+          uploadingImg = false;
+          fileInp.disabled = false;
+          if (er && er.auth) { overlay.remove(); handleAuthExpired(); return; }
+          imgStatus.textContent = er.message;
+          imgStatus.style.color = '#f87171';
+        });
+      });
 
-      var nameInp = h('input', { type: 'text', placeholder: 'e.g. Volatility Edge Indicator', value: isEdit ? (editingItem.name || '') : '' });
-      var slugInp = h('input', { type: 'text', placeholder: 'Auto-generated from name if blank', value: isEdit ? (editingItem.id || '') : '' });
-      if (isEdit) slugInp.disabled = true;
-      var priceInp = h('input', { type: 'number', step: '0.01', min: '0.50', max: '50000', placeholder: '49.00', value: isEdit ? String(Number(editingItem.catalogPrice != null ? editingItem.catalogPrice : editingItem.price).toFixed(2)) : '' });
-      if (isEdit) priceInp.disabled = true;
-      var catInp = h('input', { type: 'text', placeholder: 'Strategy, Technical, Psychology, Risk, Crypto, Forex, General', value: isEdit ? (editingItem.category || 'General') : 'General' });
-      var fmtInp = h('input', { type: 'text', placeholder: 'PDF, Excel, Indicator Pack', value: isEdit ? (editingItem.format || 'PDF') : 'PDF' });
-      var tagInp = h('input', { type: 'text', placeholder: 'Short one-line summary for product cards', value: isEdit ? (editingItem.tagline || '') : '' });
-      var descInp = h('textarea', { rows: '3', placeholder: 'Full product description displayed on product pages' }, isEdit ? (editingItem.description || '') : '');
-      var imgInp = h('input', { type: 'text', placeholder: '/images/guide-1.jpg or https://... (optional)', value: isEdit ? (editingItem.image || '') : '' });
-      var aliasInp = h('input', { type: 'text', placeholder: 'Optional short alias slug', value: isEdit ? (editingItem.alias || '') : '' });
-      var indInp = h('input', { type: 'text', placeholder: 'Optional API indicator ID (e.g. 3Box)', value: isEdit ? (editingItem.indicator || '') : '' });
-      var sessInp = h('input', { type: 'number', min: '1', max: '100', placeholder: 'e.g. 2 (optional)', value: (isEdit && editingItem.allowedActiveSessions) ? String(editingItem.allowedActiveSessions) : '' });
-      var tsCb = h('input', { type: 'checkbox' });
-      tsCb.checked = isEdit ? !!editingItem.tradestation : false;
-      var activeCb = h('input', { type: 'checkbox' });
-      activeCb.checked = isEdit ? !!editingItem.active : true;
-
-      var formGrid = h('div', { class: 'grid2' },
-        h('div', {}, h('label', { text: 'Product Name *' }), nameInp),
-        h('div', {}, h('label', { text: isEdit ? 'Slug / ID (Locked)' : 'Custom Slug / ID (Optional)' }), slugInp),
-        h('div', {}, h('label', { text: isEdit ? 'Current Stripe Base Price (USD)' : 'Price (USD, min $0.50) *' }), priceInp),
-        h('div', {}, h('label', { text: 'Category' }), catInp),
-        h('div', {}, h('label', { text: 'Format' }), fmtInp),
-        h('div', {}, h('label', { text: 'Tagline' }), tagInp),
-        h('div', {}, h('label', { text: 'Image URL or /images/... path (Optional)' }), imgInp),
-        h('div', {}, h('label', { text: 'URL Alias (Optional)' }), aliasInp),
-        h('div', {}, h('label', { text: 'API Indicator Identifier (Optional)' }), indInp),
-        h('div', {}, h('label', { text: 'Allowed Active Sessions (Optional)' }), sessInp)
-      );
-      card.appendChild(formGrid);
-      card.appendChild(h('label', { text: 'Description *', style: 'margin-top:8px' }));
-      card.appendChild(descInp);
-      var checks = h('div', { class: 'row', style: 'margin-top:10px;gap:18px' },
-        h('label', { class: 'chk' }, tsCb, 'TradeStation indicator pack (emails/downloads ZIP pack)'));
-      if (!isEdit) checks.appendChild(h('label', { class: 'chk' }, activeCb, 'Publish immediately as Active on website'));
-      card.appendChild(checks);
-
-      var saveBtn = h('button', { type: 'button', class: 'btn', text: isEdit ? 'Save Product Changes' : 'Create Product in Stripe' });
-      var cancelBtn = h('button', { type: 'button', class: 'btn g', text: 'Cancel', onclick: closeForm });
       var formFeedback = h('div', { style: 'margin-top:10px' });
+      var saveBtn = h('button', { type: 'button', class: 'btn', 'data-pm-save': '1', text: isEdit ? 'Save Changes' : 'Create Product' });
+      var cancelBtn = h('button', { type: 'button', class: 'btn g', 'data-pm-cancel': '1', text: 'Cancel', onclick: function () { overlay.remove(); } });
+
       saveBtn.addEventListener('click', function () {
         formFeedback.textContent = '';
-        var name = nameInp.value.trim(), desc = descInp.value.trim();
+        if (uploadingImg) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Please wait for image upload to finish.' })); return; }
+        var name = nameInp.value.trim(), desc = descInp.value.trim(), pVal = Number(priceInp.value);
         if (name.length < 2) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Product name must be at least 2 characters.' })); return; }
-        if (desc.length < 5) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Description must be at least 5 characters.' })); return; }
+        if (desc.length < 5) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Product description must be at least 5 characters.' })); return; }
+        if (!Number.isFinite(pVal) || pVal < 0.5 || pVal > 50000) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Enter a valid USD price between $0.50 and $50,000.00.' })); return; }
         var payload = {
           name: name,
           description: desc,
-          tagline: tagInp.value.trim(),
-          category: catInp.value.trim() || 'General',
-          format: fmtInp.value.trim() || 'PDF',
-          image: imgInp.value.trim(),
-          alias: aliasInp.value.trim(),
-          tradestation: !!tsCb.checked,
-          indicator: indInp.value.trim(),
-          allowedActiveSessions: sessInp.value.trim() ? Number(sessInp.value.trim()) : null
+          price: pVal,
+          image: currentImg,
+          category: catSel.value || 'General',
+          active: !!activeCb.checked
         };
-        if (!isEdit) {
-          var pVal = Number(priceInp.value);
-          if (!Number.isFinite(pVal) || pVal < 0.5) { formFeedback.appendChild(h('p', { class: 'msg bad', text: 'Enter a valid USD price of at least $0.50.' })); return; }
-          payload.price = pVal;
-          payload.slug = slugInp.value.trim();
-          payload.active = !!activeCb.checked;
-          payload.requestId = reqId;
-        }
+        if (!isEdit) payload.requestId = reqId;
+        var priceChanged = isEdit && Math.round(pVal * 100) !== Math.round(Number(startPrice) * 100);
         runAction(saveBtn, {
+          confirm: priceChanged ? {
+            title: 'Confirm Product & Price Update',
+            text: 'Save edits to "' + name + '" and update its Stripe Price from $' + startPrice + ' USD to $' + pVal.toFixed(2) + ' USD?\nHistorical customer orders remain unchanged.',
+            yesText: 'Yes, save changes'
+          } : null,
           disabledButtons: [saveBtn, cancelBtn],
-          busyText: isEdit ? 'Saving…' : 'Creating…',
+          busyText: isEdit ? 'Saving Changes…' : 'Creating Product…',
           task: function () {
             return isEdit
-              ? json('/api/admin/products/' + encodeURIComponent(editingItem.id), payload, 'PUT')
+              ? json('/api/admin/products/' + encodeURIComponent(item.id), payload, 'PUT')
               : json('/api/admin/products', payload, 'POST');
           },
           success: function (res) {
             state = res.catalog || state;
             if (res.actor) state.actor = res.actor;
-            closeForm();
+            overlay.remove();
             render();
-            return { title: isEdit ? 'Product Updated' : 'Product Created', text: '"' + ((res.product && res.product.name) || payload.name) + '" was synced with Stripe and updated on the public website.' };
+            return { title: isEdit ? 'Product Updated' : 'Product Created', text: '"' + ((res.product && res.product.name) || payload.name) + '" was saved and synced with the public website.' };
           },
-          errorTitle: isEdit ? 'Update Failed' : 'Creation Failed',
+          errorTitle: isEdit ? 'Save Failed' : 'Creation Failed',
           msgEl: formFeedback
         });
       });
-      card.appendChild(h('div', { class: 'row', style: 'margin-top:14px' }, saveBtn, cancelBtn));
-      card.appendChild(formFeedback);
-      formBox.appendChild(card);
+
+      box.appendChild(h('div', { class: 'row', style: 'justify-content:space-between;margin-bottom:10px' },
+        h('h2', { text: isEdit ? ('Edit Product: ' + item.name) : 'Add New Product', style: 'margin:0' }),
+        h('button', { type: 'button', class: 'btn g s', text: 'Close', onclick: function () { overlay.remove(); } })));
+      if (isEdit) {
+        box.appendChild(h('p', { class: 'note', style: 'margin:0 0 12px', text: 'Product ID: "' + item.id + '" (preserved to keep existing orders, licences, and downloads linked).' }));
+      }
+      box.appendChild(h('label', { text: 'Product Name *' })); box.appendChild(nameInp);
+      box.appendChild(h('label', { text: 'Product Description *' })); box.appendChild(descInp);
+      box.appendChild(h('div', { class: 'grid2' },
+        h('div', {}, h('label', { text: 'Product Price (USD, min $0.50) *' }), priceInp),
+        h('div', {}, h('label', { text: 'Product Category (optional)' }), catSel)));
+      box.appendChild(h('label', { text: 'Product Image (JPG, PNG, or WebP)', style: 'margin-top:10px' }));
+      box.appendChild(h('div', { class: 'row', style: 'gap:14px;align-items:center;margin-top:6px;flex-wrap:wrap' },
+        prevImg,
+        h('div', { style: 'flex:1;min-width:210px' },
+          h('div', { class: 'row', style: 'gap:8px;flex-wrap:wrap' }, fileInp, resetImgBtn),
+          imgUrlText,
+          imgStatus)));
+      box.appendChild(h('label', { class: 'chk', style: 'margin-top:14px' }, activeCb, 'Active / Published on public website'));
+      box.appendChild(h('div', { class: 'row', style: 'margin-top:16px;justify-content:flex-end' }, cancelBtn, saveBtn));
+      box.appendChild(formFeedback);
+
+      overlay.appendChild(box);
+      overlay.addEventListener('click', function (ev) { if (ev.target === overlay) overlay.remove(); });
+      document.body.appendChild(overlay);
+      nameInp.focus();
     }
 
     function openPriceAction(item, triggerBtn) {
@@ -1631,7 +1712,7 @@
       var inactiveCnt = all.filter(function (x) { return !x.active && !x.archived; }).length;
       var archivedCnt = all.filter(function (x) { return !!x.archived; }).length;
 
-      var addBtn = h('button', { type: 'button', class: 'btn', text: '+ Add New Product', 'data-pm-add': '1', onclick: openAddForm });
+      var addBtn = h('button', { type: 'button', class: 'btn', text: '+ Add New Product', 'data-pm-add': '1', onclick: function () { openProductModal('add', null); } });
       var syncBtn = h('button', { type: 'button', class: 'btn g s', text: 'Sync from Stripe', 'data-pm-sync': '1' });
       syncBtn.addEventListener('click', function () {
         runAction(syncBtn, {
@@ -1653,7 +1734,7 @@
         h('div', { class: 'row' }, addBtn, syncBtn));
       statusBox.appendChild(topRow);
       if (state.overridePriceUsd != null) {
-        statusBox.appendChild(h('p', { class: 'msg', style: 'margin-top:10px', text: 'Price override active: storefront checkout uses $' + Number(state.overridePriceUsd).toFixed(2) + ' USD (OVERRIDE_PRICE_USD), while real Stripe base prices are shown and edited below.' }));
+        statusBox.appendChild(h('p', { class: 'msg', style: 'margin-top:10px', text: 'Price override active: storefront checkout uses $' + Number(state.overridePriceUsd).toFixed(2) + ' USD (OVERRIDE_PRICE_USD), while Stripe base prices are shown and edited below.' }));
       }
       if (state.ok === false && state.error) {
         statusBox.appendChild(h('p', { class: 'msg bad', style: 'margin-top:10px', text: 'Stripe sync note: ' + state.error }));
@@ -1672,24 +1753,32 @@
       if (!rows.length) {
         listBox.appendChild(h('p', { class: 'note', text: 'No products match this filter.' }));
       } else {
-        listBox.appendChild(table(['Product', 'Category & Format', 'Base Price', 'Status', 'Source', 'Actions'], rows.map(function (item) {
+        listBox.appendChild(table(['Image', 'Product', 'Product ID & Stripe', 'Price', 'Status', 'Actions'], rows.map(function (item) {
           var stText = item.archived ? 'Archived' : (item.active ? 'Active' : 'Inactive');
           var stCls = item.archived ? 'refunded' : (item.active ? 'paid' : 'expired');
+          var thumb = h('img', {
+            src: item.image || '/images/product-placeholder.svg',
+            alt: item.name,
+            style: 'width:68px;height:40px;object-fit:cover;border-radius:8px;border:1px solid rgba(148,163,184,.25);background:#0b1024',
+            onerror: function () { this.src = '/images/product-placeholder.svg'; }
+          });
           var nameCell = h('div', {},
             h('strong', { text: item.name }),
-            h('div', { class: 'note', text: '/p/' + item.id + (item.tradestation ? ' · TradeStation pack' : '') + (item.indicator ? (' · API: ' + item.indicator) : '') }),
-            item.description ? h('div', { class: 'note', text: item.description.slice(0, 90) + (item.description.length > 90 ? '…' : '') }) : null);
-          var catCell = h('div', {}, item.category || 'General', h('div', { class: 'note', text: item.format || 'PDF' }));
+            item.category ? h('span', { class: 'note', text: ' · ' + item.category }) : null,
+            item.description ? h('div', { class: 'note', text: item.description.slice(0, 95) + (item.description.length > 95 ? '…' : '') }) : null);
+          var idCell = h('div', {},
+            h('code', { text: item.id }),
+            h('div', { style: 'margin-top:4px' },
+              h('span', { class: 'st ' + (item.stripe_id ? 'paid' : 'pending'), text: item.stripe_id ? ('Stripe: ' + item.stripe_id) : 'Local fallback' })));
           var priceCell = h('div', {},
             h('strong', { text: '$' + Number(item.catalogPrice != null ? item.catalogPrice : item.price).toFixed(2) }),
             item.price_id ? h('div', { class: 'note', text: item.price_id }) : null);
           var stCell = h('div', {},
             h('span', { class: 'st ' + stCls, text: stText }),
             item.archivedAt ? h('div', { class: 'note', text: when(item.archivedAt) }) : null);
-          var srcCell = h('span', { class: 'st ' + (item.source === 'stripe' ? 'paid' : 'pending'), text: item.source === 'stripe' ? 'Stripe' : 'products.json' });
 
           var acts = h('div', { class: 'row', style: 'flex-wrap:wrap;gap:6px' });
-          var editBtn = h('button', { type: 'button', class: 'btn g s', text: 'Edit', onclick: function () { openEditForm(item); } });
+          var editBtn = h('button', { type: 'button', class: 'btn g s', text: 'Edit', onclick: function () { openProductModal('edit', item); } });
           var priceBtn = h('button', { type: 'button', class: 'btn g s', text: 'Change Price' });
           priceBtn.addEventListener('click', function () { openPriceAction(item, priceBtn); });
           var toggleBtn = h('button', { type: 'button', class: item.active ? 'btn g s' : 'btn s', text: item.active ? 'Deactivate' : 'Activate' });
@@ -1705,7 +1794,7 @@
           if (item.active && !item.archived) {
             acts.appendChild(h('a', { class: 'btn g s', href: '/p/' + encodeURIComponent(item.id), target: '_blank', rel: 'noopener', text: 'View ↗' }));
           }
-          return td(nameCell, catCell, priceCell, stCell, srcCell, acts);
+          return td(thumb, nameCell, idCell, priceCell, stCell, acts);
         })));
       }
     }
@@ -1713,7 +1802,6 @@
     function load() {
       json('/api/admin/products').then(function (d) {
         state = d;
-        renderForm();
         render();
       }).catch(function (e) {
         if (e && e.auth) { handleAuthExpired(); return; }

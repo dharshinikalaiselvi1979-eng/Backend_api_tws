@@ -16,12 +16,9 @@
    "A journaling template for your own review"
   ],
   "images": [
-   "/images/guide-1.jpg",
-   "/images/guide-2.jpg",
-   "/images/guide-3.jpg",
-   "/images/guide-4.jpg"
+   "/images/products/order-flow-mastery.jpg"
   ],
-  "image": "/images/guide-1.jpg"
+  "image": "/images/products/order-flow-mastery.jpg"
  },
  {
   "id": "technical-analysis-blueprint",
@@ -38,7 +35,7 @@
    "Building a written chart checklist",
    "How to review your own trades"
   ],
-  "image": "/images/guide-2.jpg"
+  "image": "/images/products/technical-analysis-blueprint.jpg"
  },
  {
   "id": "trader-psychology-discipline",
@@ -55,7 +52,7 @@
    "Handling losing streaks calmly",
    "Journal prompts"
   ],
-  "image": "/images/guide-3.jpg"
+  "image": "/images/products/trader-psychology-discipline.jpg"
  },
  {
   "id": "risk-management-playbook",
@@ -72,7 +69,7 @@
    "Drawdown limits",
    "Excel worksheet for your own numbers"
   ],
-  "image": "/images/guide-4.jpg"
+  "image": "/images/products/risk-management-playbook.jpg"
  },
  {
   "id": "crypto-market-structure",
@@ -89,7 +86,7 @@
    "Funding and derivatives basics",
    "Custody and operational risks"
   ],
-  "image": "/images/guide-1.jpg"
+  "image": "/images/products/crypto-market-structure.jpg"
  },
  {
   "id": "forex-fundamentals-macro",
@@ -106,7 +103,7 @@
    "Reading economic calendars",
    "Costs: spreads and swaps"
   ],
-  "image": "/images/guide-2.jpg"
+  "image": "/images/products/forex-fundamentals-macro.jpg"
  },
  {
   "id": "scalping-day-trading",
@@ -123,7 +120,7 @@
    "Risks of frequent trading",
    "Tracking results honestly"
   ],
-  "image": "/images/guide-3.jpg"
+  "image": "/images/products/scalping-day-trading.jpg"
  },
  {
   "id": "swing-trading-masterclass",
@@ -140,6 +137,6 @@
    "Holding through news and gaps",
    "Trade review template"
   ],
-  "image": "/images/guide-4.jpg"
+  "image": "/images/products/swing-trading-masterclass.jpg"
  }
 ]
