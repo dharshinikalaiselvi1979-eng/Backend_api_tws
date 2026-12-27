@@ -96,8 +96,13 @@ async function run() {
     // Accessible by both Admin token and Nathan token
     const dAdm = await fetch(B2 + '/api/admin/invitations', { headers: admAuth }).then((r) => r.json());
     const dNath = await fetch(B2 + '/api/admin/invitations', { headers: nathAuth }).then((r) => r.json());
-    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 12, 'All 12 active template cards registered in admin');
-    ok(Array.isArray(dNath.templates) && dNath.templates.length === 12, 'All 12 active template cards accessible to Nathan role');
+    ok(Array.isArray(dAdm.templates) && dAdm.templates.length === 14, 'All 14 active template cards registered in admin');
+    ok(Array.isArray(dNath.templates) && dNath.templates.length === 14, 'All 14 active template cards accessible to Nathan role');
+    const subPendTpl = dAdm.templates.find((t) => t.id === 'subscriptionPending');
+    const subActTpl = dAdm.templates.find((t) => t.id === 'subscriptionActivated');
+    ok(subPendTpl && subPendTpl.title === 'Subscription Pending Activation' && subPendTpl.kind === 'Notification'
+      && subActTpl && subActTpl.title === 'Subscription Activated' && subActTpl.kind === 'Notification',
+    'subscriptionPending and subscriptionActivated registered as Notification templates in Admin & Nathan Invitations');
     ok(dAdm.publicSiteUrl === 'https://store.traderworkstation.example', 'Uses PUBLIC_SITE_URL and ignores tunnel/localhost');
 
     // Preview every template: zero localhost, zero trycloudflare, zero personal gmail, zero sample order/device data, and zero paid download links
@@ -116,6 +121,18 @@ async function run() {
       if (tpl.id === 'welcome' && !blob.includes('https://store.traderworkstation.example')) {
         cleanPreviews = false;
         console.error('Missing PUBLIC_SITE_URL in welcome preview');
+      }
+      if (tpl.id === 'subscriptionPending') {
+        if (!/72 hours/i.test(blob) || !/not counted/i.test(blob) || !/Customer name/i.test(blob) || !/Product name/i.test(blob) || !/Payment status/i.test(blob) || !/Scheduled activation/i.test(blob) || !/Subscription duration/i.test(blob) || !/Expected expiry date/i.test(blob)) {
+          cleanPreviews = false;
+          console.error('Missing required fields in subscriptionPending preview:', blob);
+        }
+      }
+      if (tpl.id === 'subscriptionActivated') {
+        if (!/now active/i.test(blob) || !/Customer name/i.test(blob) || !/Product name/i.test(blob) || !/Activation date/i.test(blob) || !/Subscription duration/i.test(blob) || !/Expiry date/i.test(blob) || !/access/i.test(blob)) {
+          cleanPreviews = false;
+          console.error('Missing required fields in subscriptionActivated preview:', blob);
+        }
       }
       if (tpl.id === 'liveSession-day' || tpl.id === 'liveSession-soon') {
         const fullPrev = (prev.subject || '') + '\n' + blob;
@@ -188,7 +205,7 @@ async function run() {
     ok(tzPrev.status === 200, 'Live session preview safely falls back if SESSION_TIMEZONE is invalid');
     if (prevTz === undefined) delete process.env.SESSION_TIMEZONE; else process.env.SESSION_TIMEZONE = prevTz;
 
-    for (const nonSafe of ['signedIn', 'orderPlaced', 'paymentReceived', 'paymentFailed', 'packSent', 'orderCompleted', 'refundVerified', 'refundIssued', 'refundNotVerified']) {
+    for (const nonSafe of ['signedIn', 'orderPlaced', 'paymentReceived', 'subscriptionPending', 'subscriptionActivated', 'paymentFailed', 'packSent', 'orderCompleted', 'refundVerified', 'refundIssued', 'refundNotVerified']) {
       const rAll = await fetch(B2 + '/api/admin/invitations/send', {
         method: 'POST',
         headers: admAuth,
@@ -455,8 +472,34 @@ async function run() {
       if (prevEmailLog === undefined) delete process.env.EMAIL_LOG_FILE; else process.env.EMAIL_LOG_FILE = prevEmailLog;
     }
 
-    // Failed send status check (unreachable SMTP port)
+    // Failed send status check (unreachable SMTP port) + verify manual test send does NOT activate pending subscriptions
+    const preSubOrdersCount = app._db.orders.length;
+    app._db.orders.push({
+      id: 9901,
+      session_id: 'cs_pending_test_9901',
+      status: 'paid',
+      email: 'pending-test@example.com',
+      customer_name: 'Pending Test Buyer',
+      amount: 4900,
+      items: [{ id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 1, durationMonths: 1, scheduledActivationAt: '2027-02-01T12:00:00.000Z', subscriptionFromDate: '2027-02-01T12:00:00.000Z', subscriptionToDate: '2027-03-01T12:00:00.000Z', activatedAt: null }],
+      created_at: '2027-01-29T12:00:00.000Z',
+      paid_at: '2027-01-29T12:00:00.000Z',
+      scheduledActivationAt: '2027-02-01T12:00:00.000Z',
+      subscriptionFromDate: '2027-02-01T12:00:00.000Z',
+      subscriptionToDate: '2027-03-01T12:00:00.000Z',
+      activatedAt: null,
+    });
     process.env.DRY_RUN = 'false';
+    const actTestSend = await fetch(B2 + '/api/admin/invitations/send', {
+      method: 'POST',
+      headers: admAuth,
+      body: JSON.stringify({ template: 'subscriptionActivated', mode: 'single', email: 'pending-test@example.com' }),
+    }).then((r) => r.json());
+    const ord9901 = app._db.orders.find((o) => o.id === 9901);
+    ok(actTestSend.ok && actTestSend.results[0].status === 'sent' && ord9901 && ord9901.activatedAt === null && ord9901.items[0].activatedAt === null,
+      'Manual test send of subscriptionActivated succeeds without activating or modifying pending subscription');
+    app._db.orders.splice(preSubOrdersCount);
+
     const smtpPort = Number(process.env.SMTP_PORT);
     await new Promise((r) => smtp.close(r));
     const failRes = await fetch(B2 + '/api/admin/invitations/send', {
@@ -471,7 +514,7 @@ async function run() {
     const admJs = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
     const admCss = fs.readFileSync(path.join(twsDir, 'public', 'admin.css'), 'utf8');
     const nathHtml = fs.readFileSync(path.join(twsDir, 'public', 'nathan.html'), 'utf8');
-    ok(admJs.includes('Invitations & Reminders') && admJs.includes('Preview') && admJs.includes('Send now') && admJs.includes('Send History') && admJs.includes('All users (') && admJs.includes('openInvPopup'), 'admin.js implements Invitations & Reminders popups, Preview, All users target, Send confirm, and History');
+    ok(admJs.includes('Invitations & Reminders') && admJs.includes('Preview') && admJs.includes('Send now') && admJs.includes('Send History') && admJs.includes('All users (') && admJs.includes('openInvPopup') && admJs.includes('Retry'), 'admin.js implements Invitations & Reminders popups, Preview, All users target, Send confirm, History, and Retry');
     ok(nathHtml.includes("TWS_ROLE = 'nathan'") && nathHtml.includes('/admin.js'), 'nathan.html shares admin.js cleanly');
     ok(admCss.includes('.inv-grid') && admCss.includes('480px'), 'admin.css handles 375px responsive card grid');
 

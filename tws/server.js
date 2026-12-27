@@ -256,6 +256,12 @@ const orderUser = (o, fallbackName, overrideEmail) => {
   const base = byUid ? { name: byUid.name, email: targetEmail || byUid.email } : emailUser(targetEmail, (o && o.customer_name) || fallbackName);
   return { name: base.name || fallbackName || (o && o.customer_name) || 'there', email: targetEmail };
 };
+const registeredOrderUser = (o, fallbackName) => {
+  const byUid = o && o.userId ? db.users.find(x => x.id === o.userId) : null;
+  const regEmail = String((byUid && byUid.email) || (o && o.email) || '').trim();
+  const baseName = (byUid && byUid.name) || (o && o.customer_name) || fallbackName || (regEmail ? regEmail.split('@')[0] : 'Customer');
+  return { name: baseName, email: regEmail };
+};
 const shortDate = v => new Date(v || Date.now()).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 const fmtSubUtc = iso => {
   if (!iso) return '';
@@ -271,9 +277,14 @@ const buildSubEmailMeta = o => {
     const label = d === 1 ? '1 calendar month' : `${d} calendar months`;
     return norm.items.length > 1 ? `${it.name}: ${label}` : label;
   });
+  const schedIso = norm.scheduledActivationAt || norm.subscriptionFromDate;
+  const actIso = norm.activatedAt || norm.subscriptionFromDate || norm.scheduledActivationAt;
   return {
+    paymentStatus: o && o.status === 'refunded' ? 'Refunded' : 'Successful',
     paymentDateTime: fmtSubUtc(o && (o.paid_at || o.created_at)),
-    expectedActivation: fmtSubUtc(norm.scheduledActivationAt || norm.subscriptionFromDate),
+    scheduledActivation: fmtSubUtc(schedIso),
+    expectedActivation: fmtSubUtc(schedIso),
+    activationDateTime: fmtSubUtc(actIso),
     subscriptionDuration: durParts.join(' · '),
     subscriptionFrom: fmtSubUtc(norm.subscriptionFromDate),
     subscriptionTo: fmtSubUtc(norm.subscriptionToDate),
@@ -418,13 +429,68 @@ const revokeOnRefund = o => {
   if (Array.isArray(o.items)) o.items.forEach(it => { if (it) it.activatedAt = null; });
   if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); }
 };
+async function sendSubscriptionPendingNotification(o, fallbackName) {
+  if (!twsEmails || !twsEmails.sendSubscriptionPending || !o || !isPaidLike(o)) return;
+  const u = registeredOrderUser(o, fallbackName);
+  if (!u.email) return;
+  const subMeta = buildSubEmailMeta(o);
+  const meta = Object.assign({
+    id: o.id,
+    date: shortDate(o.paid_at || o.created_at),
+    product: orderProductSummary(o),
+    amount: money(o.amount),
+    paymentStatus: 'Successful',
+    orderUrl: orderLink(o),
+    receiptUrl: o.receipt_url || '',
+  }, subMeta);
+  try {
+    const r = await twsEmails.sendSubscriptionPending(u, meta);
+    if (r && r.sent) {
+      o.pending_email_sent_at = now();
+      o.pending_email_error = '';
+      o.pending_email_pending_retry = false;
+      await persistPackState(o, { pending_email_sent_at: o.pending_email_sent_at, pending_email_error: '', pending_email_pending_retry: false });
+    }
+  } catch (e) {
+    o.pending_email_error = String((e && e.message) || e || 'Subscription pending notification failed').slice(0, 200);
+    o.pending_email_pending_retry = true;
+    await persistPackState(o, { pending_email_error: o.pending_email_error, pending_email_pending_retry: true }).catch(() => { });
+  }
+}
+
+async function sendSubscriptionActivatedNotification(o, fallbackName) {
+  if (!twsEmails || !twsEmails.sendSubscriptionActivated || !o || !isPaidLike(o) || !o.activatedAt) return;
+  const u = registeredOrderUser(o, fallbackName);
+  if (!u.email) return;
+  const subMeta = buildSubEmailMeta(o);
+  const meta = Object.assign({
+    id: o.id,
+    date: shortDate(o.activatedAt || o.subscriptionFromDate || o.paid_at),
+    product: orderProductSummary(o),
+    amount: money(o.amount),
+    orderUrl: orderLink(o),
+  }, subMeta);
+  try {
+    const r = await twsEmails.sendSubscriptionActivated(u, meta);
+    if (r && r.sent) {
+      o.activated_email_sent_at = now();
+      o.activated_email_error = '';
+      o.activated_email_pending_retry = false;
+      await persistPackState(o, { activated_email_sent_at: o.activated_email_sent_at, activated_email_error: '', activated_email_pending_retry: false });
+    }
+  } catch (e) {
+    o.activated_email_error = String((e && e.message) || e || 'Subscription activated notification failed').slice(0, 200);
+    o.activated_email_pending_retry = true;
+    await persistPackState(o, { activated_email_error: o.activated_email_error, activated_email_pending_retry: true }).catch(() => { });
+  }
+}
+
 let activationSweepPromise = null;
 async function processDueActivations(nowInput = new Date()) {
   if (activationSweepPromise) return activationSweepPromise;
   activationSweepPromise = (async () => {
     const ordersList = pg ? await pg.listOrders() : db.orders;
     const res = subscriptionMod.activateDueSubscriptions(ordersList, nowInput);
-    if (!res.activated.length) return res;
     let jsonChanged = false;
     for (const entry of res.activated) {
       const ord = entry.order;
@@ -440,11 +506,23 @@ async function processDueActivations(nowInput = new Date()) {
       } else {
         jsonChanged = true;
       }
+      if (entry.newlyActivated && isPaidLike(ord) && ord.activatedAt) {
+        enqueueOrderMail(ord.id, async () => { await sendSubscriptionActivatedNotification(ord).catch(() => { }); });
+      }
       const L = ord.ts || ord;
       const shouldSendPack = entry.newlyActivated && !L.pack_sent_at && (ord.status === 'paid' || ord.status === 'refund_requested') &&
         Array.isArray(ord.items) && ord.items.some(i => (byAnyProductId(i.id) || {}).tradestation);
       if (shouldSendPack) {
         enqueueOrderMail(ord.id, async () => { await sendPack(ord).catch(() => { }); });
+      }
+    }
+    for (const ord of ordersList) {
+      if (!ord || !isPaidLike(ord)) continue;
+      if (ord.pending_email_pending_retry && !ord.pending_email_sent_at && !ord.activatedAt) {
+        enqueueOrderMail(ord.id, async () => { await sendSubscriptionPendingNotification(ord).catch(() => { }); });
+      }
+      if (ord.activated_email_pending_retry && !ord.activated_email_sent_at && ord.activatedAt) {
+        enqueueOrderMail(ord.id, async () => { await sendSubscriptionActivatedNotification(ord).catch(() => { }); });
       }
     }
     if (!pg && jsonChanged) save();
@@ -508,7 +586,11 @@ async function markPaid(o, s, stripeEv) {
   if (twsEmails) {
     enqueueOrderMail(o.id, async () => {
       await sendPaymentCards(o, s).catch(() => { });
-      if (shouldDeliverPackNow) await sendPack(o).catch(() => { });
+      if (!subActiveNow) {
+        await sendSubscriptionPendingNotification(o, s && s.customer_details && s.customer_details.name).catch(() => { });
+      } else if (shouldDeliverPackNow) {
+        await sendPack(o).catch(() => { });
+      }
     });
   } else if (o.email) {
     enqueueOrderMail(o.id, async () => {
@@ -2186,6 +2268,8 @@ const INV_META = {
   signedIn: { title: 'Sign-In Security Notice', when: 'Sent after each Google sign-in', kind: 'Notification' },
   orderPlaced: { title: 'Order Confirmation', when: 'Sent when a checkout order is confirmed', kind: 'Notification' },
   paymentReceived: { title: 'Payment Receipt', when: 'Sent after Stripe confirms payment', kind: 'Notification' },
+  subscriptionPending: { title: 'Subscription Pending Activation', when: 'Sent immediately after payment while waiting 72 hours for activation', kind: 'Notification' },
+  subscriptionActivated: { title: 'Subscription Activated', when: 'Sent when subscription becomes active after the 72-hour waiting period', kind: 'Notification' },
   paymentFailed: { title: 'Payment Failed Notice', when: 'Sent when a payment attempt fails', kind: 'Reminder' },
   packSent: { title: 'Product Pack Delivered', when: 'Sent when the indicator ZIP pack is emailed', kind: 'Notification' },
   orderCompleted: { title: 'Download & Review Invitation', when: 'Sent after real product files are downloaded', kind: 'Invitation' },
@@ -2275,6 +2359,8 @@ const matchManualOrder = (tpl, email) => {
     .sort((a, b) => String(b.paid_at || b.created_at || '').localeCompare(String(a.paid_at || a.created_at || '')));
   let o = null;
   if (tpl === 'orderPlaced' || tpl === 'paymentReceived') o = mine.find(x => isPaidLike(x)) || null;
+  else if (tpl === 'subscriptionPending') o = mine.find(x => isPaidLike(x) && !x.activatedAt) || mine.find(x => isPaidLike(x)) || null;
+  else if (tpl === 'subscriptionActivated') o = mine.find(x => isPaidLike(x) && x.activatedAt) || mine.find(x => isPaidLike(x)) || null;
   else if (tpl === 'packSent' || tpl === 'orderCompleted') o = mine.find(x => x.status === 'paid') || null;
   else if (tpl === 'paymentFailed') o = mine.find(x => x.status === 'pending' || x.status === 'failed') || null;
   else if (tpl === 'refundVerified') o = mine.find(x => x.status === 'refund_requested') || null;
@@ -2299,7 +2385,7 @@ const matchManualOrder = (tpl, email) => {
     note: (o.refund_request && o.refund_request.decision_note) || o.admin_note || '',
     orderUrl: (o.status === 'paid' && o.session_id) ? (site + '/success.html?session_id=' + encodeURIComponent(o.session_id)) : (site + '/dashboard.html'),
   };
-  if (o.status === 'paid') Object.assign(ordMeta, buildSubEmailMeta(o));
+  if (isPaidLike(o)) Object.assign(ordMeta, buildSubEmailMeta(o));
   return ordMeta;
 };
 const nextActiveSession = () => {
@@ -2362,6 +2448,7 @@ app.post('/api/admin/invitations/send', nathan, async (req, res, next) => {
           ? { registrationDate: shortDate(uRec.created_at) }
           : (tpl === 'signedIn' && uRec && uRec.last_login ? { time: shortDate(uRec.last_login) } : {});
         const order = matchManualOrder(tpl, r.email);
+        if (mode === 'single' && !order.id) extra.testSample = true;
         const out = await twsEmails.sendManualTemplate({ template: tpl, to: r.email, name: r.name, order, session: liveSess, extra, forceResend: !!b.forceResend, segment: segLabel });
         return { recipient: r.email, status: out.status || (out.sent ? 'sent' : 'failed'), reason: out.reason || '', error: out.error || '' };
       }));

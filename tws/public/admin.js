@@ -1961,9 +1961,42 @@
         histBox.appendChild(h('p', { class: 'note', text: 'No sends logged yet for this selection.' }));
         return;
       }
-      histBox.appendChild(table(['Date', 'Template', 'Recipient', 'Status'], rows.map(function (x) {
+      histBox.appendChild(table(['Date & Time', 'Template', 'Recipient', 'Status', 'Action'], rows.map(function (x) {
         var stText = x.status + (x.error ? ' (' + x.error + ')' : '');
-        return td(when(x.date), x.template, x.recipient, h('span', { class: 'st ' + x.status, text: stText }));
+        var retryCell = '';
+        if (x.status === 'failed' && x.recipient && x.template) {
+          var matchedTpl = (state.templates || []).find(function (t) { return t.id === x.template; });
+          var retryBtn = h('button', { type: 'button', class: 'btn g s', text: 'Retry' });
+          retryBtn.addEventListener('click', function () {
+            runAction(retryBtn, {
+              confirm: {
+                title: 'Retry Failed Email',
+                text: 'Safely retry sending ' + (matchedTpl ? matchedTpl.title : x.template) + ' to ' + x.recipient + ' without modifying subscriptions?',
+                yesText: 'Retry',
+                cancelText: 'Cancel'
+              },
+              busyText: 'Retrying...',
+              task: function () {
+                return json('/api/admin/invitations/send', {
+                  template: x.template,
+                  mode: 'single',
+                  email: x.recipient,
+                  forceResend: true
+                }).then(function (res) {
+                  state.history = res.history || state.history;
+                  var r = (res.results && res.results[0]) || {};
+                  renderHistory(histFilter);
+                  if (r.status === 'failed') throw new Error(r.error || 'Retry failed');
+                  return 'Email retried to ' + x.recipient + ' (Status: ' + (r.status || 'sent') + ')';
+                });
+              },
+              success: function (txt) { return { title: 'Retry Complete', text: txt }; },
+              errorTitle: 'Retry Failed'
+            });
+          });
+          retryCell = retryBtn;
+        }
+        return td(when(x.date), x.template, x.recipient, h('span', { class: 'st ' + x.status, text: stText }), retryCell);
       })));
     }
 

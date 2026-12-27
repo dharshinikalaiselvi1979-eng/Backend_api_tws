@@ -86,7 +86,10 @@ function buildManualPayload(template, user, opts = {}) {
   }
 
   const extra = Object.assign({ publicOnly: true }, opts.extra || {});
-  if (opts.preview) extra.previewLogoUrl = '/images/tws-logo.png';
+  if (opts.preview) {
+    extra.previewLogoUrl = '/images/tws-logo.png';
+    extra.isPreview = true;
+  }
   const order = opts.order && typeof opts.order === 'object' ? opts.order : {};
   return render(template, { user, order, extra });
 }
@@ -163,4 +166,10 @@ module.exports = {
 
   // 13. refund request not verified (revoked). Once per decision.
   sendRefundNotVerified: (user, order) => send('refundNotVerified', { user, order }, hasId(order) ? keyOf(`refund-not-verified:${order.id}`, order) : null),
+
+  // 14. subscription pending activation (72-hour waiting period after payment)
+  sendSubscriptionPending: (user, order) => send('subscriptionPending', { user, order }, hasId(order) ? keyOf(`sub-pending:${order.id}`, order) : null),
+
+  // 15. subscription activated after 72-hour waiting period
+  sendSubscriptionActivated: (user, order) => send('subscriptionActivated', { user, order }, hasId(order) ? keyOf(`sub-activated:${order.id}`, order) : null),
 };

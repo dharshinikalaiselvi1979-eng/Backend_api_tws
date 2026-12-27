@@ -12,6 +12,8 @@ const TEMPLATES = {
   signedIn: require('./templates/signedIn'),
   orderPlaced: require('./templates/orderPlaced'),
   paymentReceived: require('./templates/paymentReceived'),
+  subscriptionPending: require('./templates/subscriptionPending'),
+  subscriptionActivated: require('./templates/subscriptionActivated'),
   packSent: require('./templates/packSent'),
   orderCompleted: require('./templates/orderCompleted'),
   refundVerified: require('./templates/refundVerified'),
