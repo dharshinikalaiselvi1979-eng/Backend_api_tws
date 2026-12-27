@@ -1182,7 +1182,7 @@
       var cancelBtn = h('button', { type: 'button', class: 'btn g', text: 'Cancel', onclick: function () { overlay.remove(); } });
       saveBtn.addEventListener('click', function () {
         runAction(saveBtn, {
-          disabledButtons: [saveBtn, cancelBtn],
+          lockBtns: [saveBtn, cancelBtn],
           busyText: 'Saving…',
           task: function () {
             return json('/api/admin/codes/' + encodeURIComponent(x.code), {
@@ -1704,7 +1704,7 @@
             text: 'Save edits to "' + name + '" and update its Stripe Price from $' + startPrice + ' USD to $' + pVal.toFixed(2) + ' USD?\nHistorical customer orders remain unchanged.',
             yesText: 'Yes, save changes'
           } : null,
-          disabledButtons: [saveBtn, cancelBtn],
+          lockBtns: [saveBtn, cancelBtn],
           busyText: isEdit ? 'Saving Changes…' : 'Creating Product…',
           task: function () {
             return isEdit

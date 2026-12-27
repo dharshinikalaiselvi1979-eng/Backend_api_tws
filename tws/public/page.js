@@ -580,7 +580,7 @@
     var stickyBuy = h('button', { class: 'btn-primary btn-sm', style: 'border:0;cursor:pointer;white-space:nowrap;padding:8px 16px', text: 'Buy now', onclick: function () { T.checkout([{ id: p.id, quantity: 1 }], stickyBuy, msg); } });
     var stickyBar = h('div', { class: 'product-sticky-bar', id: 'productStickyBar', 'aria-hidden': 'true' },
       h('div', { class: 'sticky-bar-info' },
-        h('div', { class: 'sticky-bar-price', text: T.money(p.price) }),
+        h('div', { class: 'sticky-bar-price', text: T.money(dSale ? p.discountedPrice : p.price) }),
         h('div', { class: 'sticky-bar-name', text: p.name })
       ),
       stickyBuy
