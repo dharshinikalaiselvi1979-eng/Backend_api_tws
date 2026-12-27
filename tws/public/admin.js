@@ -202,35 +202,86 @@
   function fmtSubUtc(iso) {
     if (!iso) return '—';
     var d = new Date(iso);
-    return isNaN(d.getTime()) ? '—' : d.toLocaleDateString('en-US', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }) + ' UTC';
+    return isNaN(d.getTime())
+      ? '—'
+      : d.toLocaleString('en-US', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
   }
   function parsedOrderItems(o) {
     if (!o) return [];
+    if (Array.isArray(o.subscriptionItems)) return o.subscriptionItems;
     if (Array.isArray(o.items)) return o.items;
     try { return JSON.parse(o.items || '[]'); } catch (e) { return []; }
   }
-  function orderDateColCells(o) {
-    var items = parsedOrderItems(o);
-    if (!items.length) return { fromCell: fmtSubUtc(o.subscriptionFromDate), toCell: fmtSubUtc(o.subscriptionToDate) };
-    if (items.length === 1) {
+  function resolveItemSubDisplay(o, item) {
+    var st = String((o && (o.status || o.order_status)) || 'pending').toLowerCase();
+    var failed = Boolean(o && o.last_payment_error && st === 'pending') || st === 'failed';
+    var fromIso = (item && item.subscriptionFromDate) || (o && o.subscriptionFromDate) || null;
+    var toIso = (item && item.subscriptionToDate) || (o && o.subscriptionToDate) || null;
+    var actIso = (item && item.activatedAt) || (o && o.activatedAt) || null;
+    var schedIso = (item && item.scheduledActivationAt) || (o && o.scheduledActivationAt) || fromIso;
+    var state = (item && item.subscriptionState) || (o && o.subscriptionState) || '';
+    if (!state) {
+      if (st === 'refunded' || failed) state = 'not_applicable';
+      else if (st !== 'paid' && st !== 'refund_requested') state = 'not_activated';
+      else if (!fromIso || !toIso) state = 'not_recorded';
+      else {
+        var nowMs = Date.now(), fromMs = Date.parse(fromIso), toMs = Date.parse(toIso);
+        if (!isNaN(toMs) && nowMs >= toMs) state = 'expired';
+        else if (!actIso && !isNaN(fromMs) && nowMs < fromMs) state = 'activation_scheduled';
+        else state = 'active';
+      }
+    }
+    if (state === 'not_applicable') return { state: state, label: 'Not applicable', chipCls: 'expired', fromText: 'Not applicable', toText: 'Not applicable' };
+    if (state === 'not_activated') return { state: state, label: 'Not activated', chipCls: 'pending', fromText: 'Not activated', toText: 'Not activated' };
+    if (state === 'activation_scheduled') {
       return {
-        fromCell: fmtSubUtc(items[0].subscriptionFromDate || o.subscriptionFromDate),
-        toCell: fmtSubUtc(items[0].subscriptionToDate || o.subscriptionToDate)
+        state: state,
+        label: 'Activation scheduled',
+        chipCls: 'refund_requested',
+        fromText: 'Activation scheduled',
+        toText: 'Activation scheduled',
+        tip: schedIso ? ('Scheduled activation: ' + fmtSubUtc(schedIso)) : ''
       };
     }
-    var fromNodes = items.map(function (it) {
-      return h('div', { class: 'note', style: 'white-space:nowrap' }, h('strong', { text: it.name + ': ' }), fmtSubUtc(it.subscriptionFromDate || o.subscriptionFromDate));
-    });
-    var toNodes = items.map(function (it) {
-      return h('div', { class: 'note', style: 'white-space:nowrap' }, h('strong', { text: it.name + ': ' }), fmtSubUtc(it.subscriptionToDate || o.subscriptionToDate));
-    });
-    return { fromCell: h('div', {}, fromNodes), toCell: h('div', {}, toNodes) };
+    if (state === 'not_recorded') return { state: state, label: 'Not recorded', chipCls: 'pending', fromText: '—', toText: '—' };
+    if (state === 'expired') {
+      return {
+        state: state,
+        label: 'Expired',
+        chipCls: 'expired',
+        fromText: fmtSubUtc(actIso || fromIso),
+        toText: fmtSubUtc(toIso)
+      };
+    }
+    return {
+      state: 'active',
+      label: 'Active',
+      chipCls: 'paid',
+      fromText: fmtSubUtc(actIso || fromIso),
+      toText: fmtSubUtc(toIso)
+    };
   }
-  function subStatusBadge(o) {
-    var st = o.subscriptionStatus || (o.status === 'refunded' || o.order_status === 'refunded' ? 'refunded' : 'none');
-    var lbl = st === 'active' ? 'Active' : st === 'expired' ? 'Expired' : st === 'pending' ? 'Scheduled' : st === 'refunded' ? 'Refunded' : '—';
-    var cls = st === 'active' ? 'paid' : st === 'pending' ? 'refund_requested' : 'expired';
-    return h('span', { class: 'st ' + cls, style: 'margin-left:6px', text: lbl });
+  function expandOrderItems(o) {
+    var items = parsedOrderItems(o);
+    return items.length ? items : [{
+      name: '—',
+      quantity: 1,
+      subscriptionState: o && o.subscriptionState,
+      subscriptionFromDate: o && o.subscriptionFromDate,
+      subscriptionToDate: o && o.subscriptionToDate,
+      activatedAt: o && o.activatedAt,
+      scheduledActivationAt: o && o.scheduledActivationAt
+    }];
+  }
+  function flattenOrderRows(orderList, buildRow) {
+    var out = [];
+    (orderList || []).forEach(function (o) {
+      var items = expandOrderItems(o);
+      items.forEach(function (it, idx) {
+        out.push(buildRow(o, it, idx, items.length));
+      });
+    });
+    return out;
   }
 
   function dash(m) {
@@ -245,13 +296,17 @@
         h('button', { class: 'btn g', type: 'button', text: 'Invitations & Reminders →', onclick: function () { clearTimeout(timer); tab = 'invitations'; shell(); } })));
       m.appendChild(membersCard(true));
       m.appendChild(h('h2', { text: 'Recent paid orders' }));
-      m.appendChild(recentOrders.length
-        ? table(['Order ID', 'Customer', 'Product & Qty', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], recentOrders.slice(0, 8).map(function (x) {
-          var st = x.order_status || x.status || 'paid', dc = orderDateColCells(x), items = parsedOrderItems(x);
-          var cust = x.customer_name || x.name ? h('div', {}, h('strong', { text: x.customer_name || x.name }), h('div', { class: 'note', text: x.email })) : x.email;
-          var prod = h('div', {}, items.map(function (i) { return h('div', {}, i.name + ' ×' + (i.quantity || 1) + (i.durationMonths ? ' (' + i.durationMonths + ' mo)' : '')); }));
-          return td('#' + x.id, cust, prod, dc.fromCell, h('div', {}, dc.toCell, subStatusBadge(x)), cents(x.amount), h('span', { class: 'st ' + st, text: st.replace('_', ' ') }), when(x.placed_at));
-        }))
+      var nathDashRows = flattenOrderRows(recentOrders.slice(0, 8), function (x, it, idx, total) {
+        var st = x.order_status || x.status || 'paid';
+        var subInfo = resolveItemSubDisplay(x, it);
+        var cust = x.customer_name || x.name ? h('div', {}, h('strong', { text: x.customer_name || x.name }), h('div', { class: 'note', text: x.email })) : (x.email || '—');
+        var oidCell = total > 1 ? h('div', {}, h('span', { text: '#' + x.id }), h('div', { class: 'note', text: 'Item ' + (idx + 1) + '/' + total })) : ('#' + x.id);
+        var amtCell = total > 1 ? (typeof it.amountCents === 'number' ? cents(it.amountCents) : '—') : cents(x.amount);
+        var stBadge = h('span', Object.assign({ class: 'st ' + subInfo.chipCls, text: subInfo.label }, subInfo.tip ? { title: subInfo.tip } : {}));
+        return td(oidCell, cust, it.name || '—', String(it.quantity || 1), stBadge, h('span', { style: 'white-space:nowrap', text: subInfo.fromText }), h('span', { style: 'white-space:nowrap', text: subInfo.toText }), amtCell, h('span', { class: 'st ' + st, text: st.replace('_', ' ') }), when(x.paid_at || x.created_at || x.placed_at));
+      });
+      m.appendChild(nathDashRows.length
+        ? table(['Order ID', 'Customer', 'Product', 'Qty', 'Subscription Status', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], nathDashRows)
         : h('p', { class: 'note', text: 'No orders yet.' }));
       clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/nathan/data').then(function (d) { data.nathan = d; shell(); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); }); }, 15000);
       return;
@@ -264,12 +319,17 @@
     m.appendChild(membersCard(true));
     m.appendChild(h('p', { class: 'note', style: 'margin-top:14px', text: 'Stripe: ' + (o.stripeMode === 'live' ? 'LIVE mode (real money). ' : 'test mode (no real money). ') + (o.tickerOff ? 'Market ticker: off (TICKER=off in .env).' : 'Market ticker: crypto is live (Binance). US stocks: ' + (o.tickerStocks ? 'live (Finnhub).' : 'off. Add FINNHUB_API_KEY to .env (free key at finnhub.io) and restart.')) }));
     m.appendChild(h('h2', { text: 'Latest orders' }));
-    m.appendChild(table(['Order ID', 'Customer', 'Product & Qty', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], o.orders.slice(0, 6).map(function (x) {
-      var dc = orderDateColCells(x), its = parsedOrderItems(x);
+    var admDashRows = flattenOrderRows(o.orders.slice(0, 6), function (x, it, idx, total) {
+      var subInfo = resolveItemSubDisplay(x, it);
       var cust = x.customer_name ? h('div', {}, h('strong', { text: x.customer_name }), h('div', { class: 'note', text: x.email })) : (x.email || '—');
-      var prod = h('div', {}, its.map(function (i) { return h('div', {}, i.name + ' ×' + (i.quantity || 1)); }));
-      return td('#' + x.id, cust, prod, dc.fromCell, dc.toCell, cents(x.amount), h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') }), when(x.paid_at || x.created_at));
-    })));
+      var oidCell = total > 1 ? h('div', {}, h('span', { text: '#' + x.id }), h('div', { class: 'note', text: 'Item ' + (idx + 1) + '/' + total })) : ('#' + x.id);
+      var amtCell = total > 1 ? (typeof it.amountCents === 'number' ? cents(it.amountCents) : '—') : cents(x.amount);
+      var stBadge = h('span', Object.assign({ class: 'st ' + subInfo.chipCls, text: subInfo.label }, subInfo.tip ? { title: subInfo.tip } : {}));
+      return td(oidCell, cust, it.name || '—', String(it.quantity || 1), stBadge, h('span', { style: 'white-space:nowrap', text: subInfo.fromText }), h('span', { style: 'white-space:nowrap', text: subInfo.toText }), amtCell, h('span', { class: 'st ' + x.status, text: x.status.replace('_', ' ') }), when(x.paid_at || x.created_at));
+    });
+    m.appendChild(admDashRows.length
+      ? table(['Order ID', 'Customer', 'Product', 'Qty', 'Subscription Status', 'Subscription From', 'Subscription To', 'Amount Paid', 'Payment Status', 'Order Date'], admDashRows)
+      : h('p', { class: 'note', text: 'No orders yet.' }));
     clearTimeout(timer); timer = setTimeout(function () { if (tab === 'dashboard') json('/api/admin/orders').then(function (d) { data.orders = d; shell(); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); }); }, 15000);
   }
 
@@ -324,55 +384,61 @@
     function draw() {
       var term = q.value.toLowerCase().trim();
       var source = NATH ? ((data.nathan && data.nathan.orders) || []) : ((data.orders && data.orders.orders) || []);
-      var rows = source.filter(function (o) {
+      var filtered = source.filter(function (o) {
         if (!term) return true;
         var items = parsedOrderItems(o);
-        var hay = [o.id, o.customer_name || o.name || '', o.email || '', o.status || o.order_status || '', o.code || '', items.map(function (i) { return i.name; }).join(' ')].join(' ').toLowerCase();
+        var hay = [o.id, o.customer_name || o.name || '', o.email || '', o.status || o.order_status || '', o.subscriptionStateLabel || '', o.code || '', items.map(function (i) { return i.name; }).join(' ')].join(' ').toLowerCase();
         return hay.indexOf(term) > -1;
-      }).map(function (o) {
+      });
+      var rows = flattenOrderRows(filtered, function (o, it, idx, total) {
         var st = o.status || o.order_status || 'pending';
-        var items = parsedOrderItems(o);
-        var prodEl = h('div', {}, items.map(function (i) {
-          var dur = i.durationMonths ? ' · ' + i.durationMonths + ' mo' : '';
-          return h('div', {}, h('strong', { text: i.name }), ' ×' + (i.quantity || 1) + dur);
-        }));
-        var qtyEl = h('div', {}, items.map(function (i) { return h('div', { text: String(i.quantity || 1) }); }));
-        var dc = orderDateColCells(o);
+        var subInfo = resolveItemSubDisplay(o, it);
         var cname = o.customer_name || o.name || '—';
+        var oidCell = total > 1 ? h('div', {}, h('span', { text: '#' + o.id }), h('div', { class: 'note', text: 'Item ' + (idx + 1) + '/' + total })) : ('#' + o.id);
         var a = h('div', { class: 'row' });
-        if (!NATH && st === 'refund_requested') {
-          var appBtn = h('button', { class: 'btn s', type: 'button', text: 'Approve' });
-          var rejBtn = h('button', { class: 'btn g s', type: 'button', text: 'Reject' });
-          appBtn.addEventListener('click', function () { act(appBtn, [appBtn, rejBtn], o.id, 'approve'); });
-          rejBtn.addEventListener('click', function () { act(rejBtn, [appBtn, rejBtn], o.id, 'reject'); });
-          a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' }));
-          a.appendChild(appBtn); a.appendChild(rejBtn);
-        }
-        if (!NATH && (st === 'paid' || st === 'refund_requested') && o.email) {
-          var rsBtn = h('button', { class: 'btn g s', type: 'button', text: 'Resend receipt' });
-          rsBtn.addEventListener('click', function () {
-            runAction(rsBtn, {
-              confirm: { title: 'Resend Receipt', text: 'Send the receipt email again to ' + o.email + '?', yesText: 'Yes, send' },
-              busyText: 'Sending…',
-              task: function () { return json('/api/admin/resend', { id: o.id }); },
-              success: { title: 'Receipt Sent', text: 'Receipt sent (see Emails tab).' },
-              errorTitle: 'Resend Failed',
-              msgEl: msg
+        if (idx === 0) {
+          if (!NATH && st === 'refund_requested') {
+            var appBtn = h('button', { class: 'btn s', type: 'button', text: 'Approve' });
+            var rejBtn = h('button', { class: 'btn g s', type: 'button', text: 'Reject' });
+            appBtn.addEventListener('click', function () { act(appBtn, [appBtn, rejBtn], o.id, 'approve'); });
+            rejBtn.addEventListener('click', function () { act(rejBtn, [appBtn, rejBtn], o.id, 'reject'); });
+            a.appendChild(h('div', { class: 'note', text: o.refund_reason || 'No reason given' }));
+            a.appendChild(appBtn); a.appendChild(rejBtn);
+          }
+          if (!NATH && (st === 'paid' || st === 'refund_requested') && o.email) {
+            var rsBtn = h('button', { class: 'btn g s', type: 'button', text: 'Resend receipt' });
+            rsBtn.addEventListener('click', function () {
+              runAction(rsBtn, {
+                confirm: { title: 'Resend Receipt', text: 'Send the receipt email again to ' + o.email + '?', yesText: 'Yes, send' },
+                busyText: 'Sending…',
+                task: function () { return json('/api/admin/resend', { id: o.id }); },
+                success: { title: 'Receipt Sent', text: 'Receipt sent (see Emails tab).' },
+                errorTitle: 'Resend Failed',
+                msgEl: msg
+              });
             });
-          });
-          a.appendChild(rsBtn);
+            a.appendChild(rsBtn);
+          }
+          if (NATH) a.appendChild(h('span', { class: 'note', text: o.downloaded_at ? 'Downloaded' : o.pack_sent_at ? 'Pack sent' : '—' }));
+        } else {
+          a.appendChild(h('span', { class: 'note', text: '—' }));
         }
-        if (NATH) a.appendChild(h('span', { class: 'note', text: o.downloaded_at ? 'Downloaded' : o.pack_sent_at ? 'Pack sent' : '—' }));
-        var link = (!NATH && o.payment_intent && data.orders) ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
+        var link = (!NATH && idx === 0 && o.payment_intent && data.orders) ? h('a', { href: 'https://dashboard.stripe.com/' + (data.orders.stripeMode === 'live' ? '' : 'test/') + 'payments/' + o.payment_intent, target: '_blank', rel: 'noopener', class: 'note', text: ' · Stripe ↗' }) : null;
+        var amtCell = total > 1
+          ? (typeof it.amountCents === 'number' ? cents(it.amountCents) : (idx === 0 ? cents(o.amount) : '—'))
+          : h('span', {}, cents(o.amount) + (o.code ? ' · ' + o.code : ''), link);
+        if (total > 1 && idx === 0 && link) amtCell = h('span', {}, amtCell, link);
+        var stBadge = h('span', Object.assign({ class: 'st ' + subInfo.chipCls, text: subInfo.label }, subInfo.tip ? { title: subInfo.tip } : {}));
         return td(
-          '#' + o.id,
+          oidCell,
           cname,
           o.email || '—',
-          prodEl,
-          qtyEl,
-          dc.fromCell,
-          h('div', {}, dc.toCell, subStatusBadge(o)),
-          h('span', {}, cents(o.amount) + (o.code ? ' · ' + o.code : ''), link),
+          h('strong', { text: it.name || '—' }),
+          String(it.quantity || 1),
+          stBadge,
+          h('span', { style: 'white-space:nowrap', text: subInfo.fromText }),
+          h('span', { style: 'white-space:nowrap', text: subInfo.toText }),
+          amtCell,
           h('span', { class: 'st ' + st, text: st.replace('_', ' ') }),
           when(o.paid_at || o.created_at || o.placed_at),
           a
@@ -380,7 +446,7 @@
       });
       holder.textContent = '';
       holder.appendChild(rows.length
-        ? table(['Order ID', 'Customer name', 'Customer email', 'Product', 'Qty', 'Subscription From', 'Subscription To', 'Amount paid', 'Payment status', 'Order date', 'Actions'], rows)
+        ? table(['Order ID', 'Customer name', 'Customer email', 'Product', 'Qty', 'Subscription Status', 'Subscription From', 'Subscription To', 'Amount paid', 'Payment status', 'Order date', 'Actions'], rows)
         : h('p', { class: 'note', text: 'No matching orders found.' }));
     }
     q.addEventListener('input', draw); draw();
@@ -470,9 +536,64 @@
   }
 
   function messages(m) {
-    m.appendChild(h('h1', { text: 'Messages' })); m.appendChild(h('p', { class: 'sub', text: 'Contact form messages and live session sign-ups.' }));
-    var holder = h('div', {}, h('p', { text: 'Loading…' })); m.appendChild(holder);
-    json('/api/admin/inbox').then(function (a) { holder.textContent = ''; holder.appendChild(table(['Date', 'Type', 'Name', 'Email', 'Message'], a.map(function (x) { return td(when(x.created_at), x.kind === 'live' ? 'Live session' : 'Contact', x.name, h('a', { href: 'mailto:' + x.email, text: x.email }), x.message); }))); }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { holder.textContent = ''; holder.appendChild(h('p', { class: 'msg bad', text: e.message })); } });
+    m.appendChild(h('h1', { text: 'Messages' })); m.appendChild(h('p', { class: 'sub', text: 'Support requests, contact form messages, notification delivery statuses, and live session sign-ups.' }));
+    var msg = h('p', { class: 'msg', role: 'status' });
+    var holder = h('div', {}, h('p', { text: 'Loading…' }));
+    m.appendChild(msg);
+    m.appendChild(holder);
+    function loadMessages() {
+      json('/api/admin/inbox').then(function (a) {
+        holder.textContent = '';
+        if (!a.length) {
+          holder.appendChild(h('p', { class: 'note', text: 'No support messages yet.' }));
+          return;
+        }
+        holder.appendChild(table(['Ref ID', 'Date', 'Type', 'Subject / Category', 'Name', 'Email', 'Message', 'Notification', 'Actions'], a.map(function (x) {
+          var isContact = x.kind === 'contact';
+          var nStatus = x.notificationStatus || (isContact ? 'pending' : 'sent');
+          var nCls = nStatus === 'sent' ? 'sent' : nStatus === 'failed' ? 'failed' : 'dry-run';
+          var nNote = isContact
+            ? (nStatus === 'sent' && x.notificationSentAt
+              ? ('Sent to ' + (x.notificationRecipient || 'nvallinger@traderworkstation.com') + ' at ' + when(x.notificationSentAt))
+              : (x.notificationError ? x.notificationError : ('To: ' + (x.notificationRecipient || 'nvallinger@traderworkstation.com'))))
+            : 'Live registration';
+          var nCell = h('div', {},
+            h('span', { class: 'st ' + nCls, text: nStatus }),
+            h('div', { class: 'note', text: nNote }));
+          var actCell = h('span', { class: 'note', text: '—' });
+          if (isContact && nStatus !== 'sent') {
+            var retryBtn = h('button', { type: 'button', class: 'btn g s', text: 'Retry notification' });
+            retryBtn.addEventListener('click', function () {
+              runAction(retryBtn, {
+                confirm: { title: 'Retry Support Notification', text: 'Send notification email for ' + (x.referenceId || ('#' + x.id)) + ' to ' + (x.notificationRecipient || 'nvallinger@traderworkstation.com') + '?', yesText: 'Yes, send' },
+                busyText: 'Sending…',
+                task: function () { return json('/api/admin/inbox/' + x.id + '/retry', {}).then(function (resp) { loadMessages(); return resp; }); },
+                success: function (resp) {
+                  return resp && resp.sent
+                    ? { title: 'Notification Sent', text: 'Support alert delivered for ' + (x.referenceId || ('#' + x.id)) + '.' }
+                    : { title: 'Retry Completed', text: 'Delivery status: ' + ((resp && resp.message && resp.message.notificationStatus) || 'pending') + ((resp && resp.message && resp.message.notificationError) ? ' (' + resp.message.notificationError + ')' : '') };
+                },
+                errorTitle: 'Retry Failed',
+                msgEl: msg
+              });
+            });
+            actCell = retryBtn;
+          }
+          return td(
+            x.referenceId || ('SUP-' + String(x.id).padStart(5, '0')),
+            when(x.created_at),
+            isContact ? 'Support' : 'Live session',
+            isContact ? (x.subject || x.category || 'General Support') : '—',
+            x.name,
+            h('a', { href: 'mailto:' + x.email, text: x.email }),
+            x.message,
+            nCell,
+            actCell
+          );
+        })));
+      }).catch(function (e) { if (e && e.auth) handleAuthExpired(); else { holder.textContent = ''; holder.appendChild(h('p', { class: 'msg bad', text: e.message })); } });
+    }
+    loadMessages();
   }
 
   var sEdit = null;

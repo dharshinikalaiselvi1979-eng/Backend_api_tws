@@ -604,6 +604,10 @@ async function run() {
     const pkgPaidAt = pkgOrderPub.paid_at;
     const pkgSchedAt = subMod.computeScheduledActivationAt(pkgPaidAt);
     const pkgPartner = await fetch(base + '/api/partner/customers/' + pkgOid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
+    const admPrePkg = await fetch(base + '/api/admin/orders', { headers: { Authorization: 'Bearer adm_sub_tok' } }).then(r => r.json());
+    const nathPrePkg = await fetch(base + '/api/nathan/data', { headers: { Authorization: 'Bearer nath_sub_tok' } }).then(r => r.json());
+    const admPrePkgOrd = admPrePkg.orders.find(x => x.id === pkgOid);
+    const nathPrePkgOrd = nathPrePkg.orders.find(x => x.id === pkgOid);
     ok(stripeLineOk
       && pkgOrderPub.amount === (110400 + 13600 + 22200)
       && pkgOrderPub.licenses.length === 4
@@ -614,8 +618,11 @@ async function run() {
       && pkgOrderPub.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgSchedAt, 4)
       && pkgOrderPub.items[2].quantity === 1 && pkgOrderPub.items[2].durationMonths === 6 && pkgOrderPub.items[2].amountCents === 22200
       && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgSchedAt, 6)
-      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 110400,
-      'Multi-product 4/6/12-month packages charge exact plan-discounted & combo Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and compute dates from +72h activation');
+      && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 110400
+      && admPrePkgOrd && nathPrePkgOrd
+      && admPrePkgOrd.subscriptionStateLabel === 'Activation scheduled'
+      && nathPrePkgOrd.subscriptionStateLabel === 'Activation scheduled',
+      'Multi-product 4/6/12-month packages charge exact plan-discounted & combo Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and show Activation scheduled in Admin/Nathan');
 
     // Combo pack priority & discount stacking check: Active Trader ($5) beats Chart Reader ($4), flat once per order even with qty=2
     const activeComboChk = await fetch(base + '/api/checkout', {
@@ -817,17 +824,207 @@ async function run() {
       && !termsHtmlText.includes('[SUPPORT EMAIL]'),
       'Contact, legal pages, and shared footer open traderworkstation.com@gmail.com in Gmail Compose in a new tab with zero mailto links');
 
-    // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
+    // Verify Admin & Nathan Orders UI columns, independent multi-product rows, Subscription Status/From/To states, and Contact Gmail/Subject updates
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
     const nathanJsText = fs.readFileSync(path.join(twsDir, 'public', 'nathan.js'), 'utf8');
     const faqHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'faq.html'), 'utf8');
     const nathTabDecl = (adminJsText.match(/var NATHAN_TABS\s*=.*$/m) || [''])[0];
-    ok(nathTabDecl.includes("['orders', 'Orders']")
-      && adminJsText.includes("'Subscription From'") && adminJsText.includes("'Subscription To'")
-      && !adminJsText.includes('Customer ID records')
-      && !nathanJsText.includes('Customer ID') && !nathanJsText.includes('/api/nathan/verified-ids.csv')
-      && !faqHtmlText.includes('quantity 1 = 1 month'),
-      'Admin & Nathan Orders tabs display Subscription From/To identically and active public files have zero Customer ID workflows');
+    const dispPending = subMod.computeDashboardDisplayState({ orderStatus: 'pending', fromDate: null, toDate: null });
+    const dispFailed = subMod.computeDashboardDisplayState({ orderStatus: 'pending', paymentFailed: true, fromDate: null, toDate: null });
+    const dispRefunded = subMod.computeDashboardDisplayState({ orderStatus: 'refunded', fromDate: '2026-12-01T00:00:00.000Z', toDate: '2027-01-01T00:00:00.000Z' });
+    const dispSched = subMod.computeDashboardDisplayState({ orderStatus: 'paid', fromDate: '2026-12-20T00:00:00.000Z', toDate: '2027-01-20T00:00:00.000Z', activatedAt: null, nowInput: '2026-12-18T00:00:00.000Z' });
+    const dispActive = subMod.computeDashboardDisplayState({ orderStatus: 'paid', fromDate: '2026-12-20T00:00:00.000Z', toDate: '2027-01-20T00:00:00.000Z', activatedAt: '2026-12-20T00:00:00.000Z', nowInput: '2026-12-25T00:00:00.000Z' });
+    const dispExpired = subMod.computeDashboardDisplayState({ orderStatus: 'paid', fromDate: '2026-10-01T00:00:00.000Z', toDate: '2026-11-01T00:00:00.000Z', activatedAt: '2026-10-01T00:00:00.000Z', nowInput: '2026-12-25T00:00:00.000Z' });
+    const dispLegacyMissing = subMod.computeDashboardDisplayState({ orderStatus: 'paid', fromDate: null, toDate: null });
+    ok(dispPending.subscriptionStateLabel === 'Not activated'
+      && dispFailed.subscriptionStateLabel === 'Not applicable'
+      && dispRefunded.subscriptionStateLabel === 'Not applicable'
+      && dispSched.subscriptionStateLabel === 'Activation scheduled'
+      && dispActive.subscriptionStateLabel === 'Active'
+      && dispExpired.subscriptionStateLabel === 'Expired'
+      && dispLegacyMissing.subscriptionStateLabel === 'Not recorded',
+      'computeDashboardDisplayState maps pending, failed/refunded, scheduled, active, expired, and missing historical states accurately');
+
+    const nathDashCheck = await fetch(base + '/api/nathan/data', { headers: { Authorization: 'Bearer nath_sub_tok' } }).then(r => r.json());
+    const admDashCheck = await fetch(base + '/api/admin/orders', { headers: { Authorization: 'Bearer adm_sub_tok' } }).then(r => r.json());
+    const nathPkgOrd = nathDashCheck.orders.find(x => x.id === pkgOid);
+    const admPkgOrd = admDashCheck.orders.find(x => x.id === pkgOid);
+    const nathRefOrd = nathDashCheck.orders.find(x => x.id === oid);
+    const admFailOrd = admDashCheck.orders.find(x => x.id === failOid);
+    const admHistExpOrd = admDashCheck.orders.find(x => x.id === 1);
+    const dashChecks = {
+      nathTabDecl: nathTabDecl.includes("['orders', 'Orders']"),
+      hasHelpers: adminJsText.includes('flattenOrderRows') && adminJsText.includes('resolveItemSubDisplay'),
+      hasCols: adminJsText.includes("'Subscription Status'") && adminJsText.includes("'Subscription From'") && adminJsText.includes("'Subscription To'"),
+      noOld: !adminJsText.includes("h('strong', { text: it.name + ': ' })"),
+      noCid: !adminJsText.includes('Customer ID records') && !nathanJsText.includes('Customer ID') && !nathanJsText.includes('/api/nathan/verified-ids.csv') && !faqHtmlText.includes('quantity 1 = 1 month'),
+      hasPkg: Boolean(nathPkgOrd && admPkgOrd),
+      pkgActive: Boolean(nathPkgOrd && admPkgOrd && nathPkgOrd.subscriptionStateLabel === 'Active' && admPkgOrd.subscriptionStateLabel === 'Active'),
+      pkgItems: Boolean(nathPkgOrd && admPkgOrd && nathPkgOrd.subscriptionItems.length === 3 && admPkgOrd.subscriptionItems.length === 3),
+      refNa: Boolean(nathRefOrd && nathRefOrd.subscriptionStateLabel === 'Not applicable'),
+      failNa: Boolean(admFailOrd && admFailOrd.subscriptionStateLabel === 'Not applicable'),
+      histNa: Boolean(admHistExpOrd && admHistExpOrd.subscriptionStateLabel === 'Not activated'),
+    };
+    const dashAllOk = Object.values(dashChecks).every(Boolean);
+    if (!dashAllOk) console.log('DEBUG_DASH_CHECKS:', JSON.stringify({ dashChecks }));
+    ok(dashAllOk,
+      'Admin & Nathan dashboards enforce per-product Subscription Status/From/To alignment without mixing product names or quantities into date columns');
+
+    // End-to-end Automatic Get in Touch Support Email Notifications (including deduplication + SMTP failure + retry)
+    const { SMTPServer } = require(path.join(twsDir, 'node_modules/smtp-server'));
+    const { simpleParser } = require(path.join(twsDir, 'node_modules/mailparser'));
+    const supInbox = [];
+    let rejectSupportSmtpOnce = false;
+    const supSmtp = new SMTPServer({
+      authOptional: true,
+      disabledCommands: ['AUTH', 'STARTTLS'],
+      onData(stream, session, cb) {
+        const chunks = [];
+        stream.on('data', c => chunks.push(c));
+        stream.on('end', () => {
+          const toAddrs = session.envelope.rcptTo.map(r => r.address.toLowerCase());
+          if (rejectSupportSmtpOnce && toAddrs.includes('nvallinger@traderworkstation.com')) {
+            rejectSupportSmtpOnce = false;
+            const err = new Error('Simulated temporary SMTP failure');
+            err.responseCode = 550;
+            return cb(err);
+          }
+          supInbox.push({ to: toAddrs, raw: Buffer.concat(chunks) });
+          cb();
+        });
+      },
+    });
+    await new Promise(r => supSmtp.listen(0, '127.0.0.1', r));
+    const supTmp = fs.mkdtempSync(path.join(os.tmpdir(), 'tws-sup-mail-'));
+    const supEnvMock = path.join(supTmp, '.env.sup.mock');
+    fs.writeFileSync(supEnvMock, '');
+    const supPort = 3498;
+    const { spawn: spawnSup } = require('child_process');
+    const supDataDir = path.join(supTmp, 'data');
+    fs.mkdirSync(supDataDir, { recursive: true });
+    const supChild = spawnSup(process.execPath, [path.join(twsDir, 'server.js')], {
+      cwd: twsDir,
+      env: Object.assign({}, process.env, {
+        ENV_FILE: supEnvMock,
+        PORT: String(supPort),
+        STORAGE_MODE: 'json',
+        DATA_DIR: supDataDir,
+        DL_DIR: path.join(supTmp, 'dl'),
+        STRIPE_SECRET_KEY: 'sk_test_sup_mock',
+        STRIPE_WEBHOOK_SECRET: whSecret,
+        STRIPE_MOCK_PORT: String(mockStripe.port),
+        STRIPE_CATALOG: 'off',
+        YOUTUBE_AUTO_POLL: 'off',
+        ASSISTANT: 'off',
+        DRY_RUN: 'false',
+        SMTP_HOST: '127.0.0.1',
+        SMTP_PORT: String(supSmtp.server.address().port),
+        SMTP_SECURE: 'false',
+        SMTP_USER: '',
+        SMTP_PASS: '',
+        RESEND_API_KEY: '',
+        MAIL_FROM: 'Trader WorkStation <store@example.com>',
+        ADMIN_TOKEN: 'adm_sup_1',
+        NATHAN_TOKEN: 'nath_sup_1',
+      }),
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let supStderr = '';
+    supChild.stderr.on('data', d => { supStderr += d.toString(); });
+    try {
+      const supBase = 'http://127.0.0.1:' + supPort;
+      let supHealthy = false;
+      for (let i = 0; i < 60; i++) {
+        try { const h = await fetch(supBase + '/healthz'); if (h.ok) { supHealthy = true; break; } } catch {}
+        await new Promise(r => setTimeout(r, 120));
+      }
+      if (!supHealthy) console.log('DEBUG_SUP_BOOT_FAILED:', supStderr);
+      // 1) Normal support request + deduplication
+      const s1Raw = await fetch(supBase + '/api/inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'contact',
+          name: 'Claire Support',
+          email: 'claire@example.com',
+          subject: 'Subscriptions & Activation',
+          message: 'Please confirm when my 72-hour window finishes.',
+          requestId: 'req_claire_1',
+        }),
+      });
+      const s1Txt = await s1Raw.text();
+      let s1 = {};
+      try { s1 = JSON.parse(s1Txt); } catch { console.log('DEBUG_S1_NON_JSON:', s1Raw.status, s1Txt.slice(0, 200)); }
+      const s1Dup = await fetch(supBase + '/api/inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'contact',
+          name: 'Claire Support',
+          email: 'claire@example.com',
+          subject: 'Subscriptions & Activation',
+          message: 'Please confirm when my 72-hour window finishes.',
+          requestId: 'req_claire_1',
+        }),
+      }).then(r => r.json());
+      await new Promise(r => setTimeout(r, 150));
+      const parsedSupMails = await Promise.all(supInbox.map(async m => ({ to: m.to, p: await simpleParser(m.raw) })));
+      const adminAlerts1 = parsedSupMails.filter(m => m.to.includes('nvallinger@traderworkstation.com'));
+      const admInbox1 = await fetch(supBase + '/api/admin/inbox', { headers: { Authorization: 'Bearer adm_sup_1' } }).then(r => r.json());
+      const claireRec = admInbox1.find(x => x.email === 'claire@example.com');
+      const alertText1 = adminAlerts1[0] ? ((adminAlerts1[0].p.text || '') + ' ' + (adminAlerts1[0].p.html || '')) : '';
+      const supOk1 = Boolean(s1.ok && s1Dup.ok && s1Dup.deduplicated === true && s1Dup.referenceId === s1.referenceId
+        && admInbox1.length === 1 && claireRec && claireRec.notificationStatus === 'sent'
+        && claireRec.notificationRecipient === 'nvallinger@traderworkstation.com'
+        && adminAlerts1.length === 1
+        && adminAlerts1[0].p.subject === 'New Support Request – Trader WorkStation'
+        && alertText1.includes('Claire Support') && alertText1.includes('claire@example.com')
+        && alertText1.includes('Subscriptions & Activation') && alertText1.includes(s1.referenceId)
+        && alertText1.includes('Please confirm when my 72-hour window finishes.'));
+      if (!supOk1) console.log('DEBUG_SUP1:', JSON.stringify({ s1, s1Dup, admInbox1Len: admInbox1.length, claireRec, adminAlertsCount: adminAlerts1.length, subj: adminAlerts1[0] && adminAlerts1[0].p.subject }));
+      ok(supOk1,
+        'Support request saves to DB, appears in Admin Messages, deduplicates retries, and emails nvallinger@traderworkstation.com with full details');
+
+      // 2) Failure + persistence + safe Admin retry + no-duplicate-after-sent
+      rejectSupportSmtpOnce = true;
+      const sFail = await fetch(supBase + '/api/inbox', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'contact',
+          name: 'David Retry',
+          email: 'david@example.com',
+          subject: 'Downloads & Licence Keys',
+          message: 'ZIP download question.',
+          requestId: 'req_david_1',
+        }),
+      }).then(r => r.json());
+      const admInboxFail = await fetch(supBase + '/api/admin/inbox', { headers: { Authorization: 'Bearer adm_sup_1' } }).then(r => r.json());
+      const davidFailRec = admInboxFail.find(x => x.email === 'david@example.com');
+      const retryRes = await fetch(supBase + '/api/admin/inbox/' + davidFailRec.id + '/retry', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer adm_sup_1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).then(r => r.json());
+      const retryDupRes = await fetch(supBase + '/api/admin/inbox/' + davidFailRec.id + '/retry', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer adm_sup_1', 'Content-Type': 'application/json' },
+        body: JSON.stringify({}),
+      }).then(r => r.json());
+      const parsedAfterRetry = await Promise.all(supInbox.map(async m => ({ to: m.to, p: await simpleParser(m.raw) })));
+      const davidAlerts = parsedAfterRetry.filter(m => m.to.includes('nvallinger@traderworkstation.com') && (m.p.text || '').includes('David Retry'));
+      ok(sFail.ok && davidFailRec && davidFailRec.notificationStatus === 'failed' && /550/.test(davidFailRec.notificationError)
+        && retryRes.ok && retryRes.sent === true && retryRes.message.notificationStatus === 'sent'
+        && retryDupRes.ok && retryDupRes.alreadySent === true
+        && davidAlerts.length === 1
+        && contactHtmlText.includes('id="cSubject"')
+        && adminJsText.includes('Retry notification'),
+        'Failed support email keeps message saved with failed status and succeeds once on Admin retry without duplicate notifications');
+    } finally {
+      supChild.kill();
+      supSmtp.close();
+      fs.rmSync(supTmp, { recursive: true, force: true });
+    }
 
     // OVERRIDE_PRICE_USD=1 applies ONLY to non-plan product purchases, keeping Subscription Plans & Combos at catalog prices
     const { spawn } = require('child_process');

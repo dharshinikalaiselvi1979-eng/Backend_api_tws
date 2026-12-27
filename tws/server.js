@@ -1084,26 +1084,140 @@ app.get('/api/live', (req, res) => {
   res.json({ state: new Date() >= new Date(x.start) ? 'live' : 'scheduled', session: { title: x.title, start: x.start, end: sessEnd(x).toISOString(), tz: x.tz, when: whenText(x), description: x.description || '', capacity: x.capacity || null, spotsLeft: spotsLeft(x), open: sessOpen(x) } });
 });
 
+const SUPPORT_NOTIFICATION_EMAIL = () => String(process.env.SUPPORT_NOTIFICATION_EMAIL || 'nvallinger@traderworkstation.com').trim();
+const supportNotifyLocks = new Set();
+async function sendSupportNotification(msgRec) {
+  if (!msgRec || msgRec.kind !== 'contact') return { skipped: true };
+  if (msgRec.notificationStatus === 'sent') return { ok: true, alreadySent: true, message: msgRec };
+  if (supportNotifyLocks.has(msgRec.id)) return { ok: true, inFlight: true, message: msgRec };
+  supportNotifyLocks.add(msgRec.id);
+  try {
+    const recipient = msgRec.notificationRecipient || SUPPORT_NOTIFICATION_EMAIL();
+    const refId = msgRec.referenceId || ('SUP-' + String(msgRec.id).padStart(5, '0'));
+    const category = msgRec.subject || msgRec.category || 'General Support';
+    const submittedIso = msgRec.created_at || now();
+    const submittedUtc = new Date(submittedIso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
+    const submittedCt = new Date(submittedIso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'America/Chicago', timeZoneName: 'short' });
+    const subjectLine = 'New Support Request – Trader WorkStation';
+    const textBody = [
+      'New Support Request – Trader WorkStation',
+      '',
+      'Reference ID: ' + refId,
+      'Visitor Name: ' + (msgRec.name || ''),
+      'Visitor Email: ' + (msgRec.email || ''),
+      'Subject / Category: ' + category,
+      'Submitted: ' + submittedUtc + ' (' + submittedCt + ')',
+      '',
+      'Message:',
+      msgRec.message || '',
+      '',
+      '---',
+      'Reply directly to the visitor at: ' + (msgRec.email || ''),
+    ].join('\n');
+    const htmlBody = [
+      '<div style="font-family:Arial,Helvetica,sans-serif;max-width:620px;margin:0 auto;color:#0f172a;background:#f8fafc;padding:24px;border-radius:12px;border:1px solid #e2e8f0">',
+      '<h2 style="margin:0 0 12px;color:#1e1b4b">New Support Request – Trader WorkStation</h2>',
+      '<p style="margin:0 0 16px;font-size:14px;color:#475569">A visitor submitted a new support enquiry on the website.</p>',
+      '<table style="width:100%;border-collapse:collapse;background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;margin-bottom:16px">',
+      '<tr><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;width:160px;color:#475569">Reference ID</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700">' + esc(refId) + '</td></tr>',
+      '<tr><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#475569">Full Name</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0">' + esc(msgRec.name || '') + '</td></tr>',
+      '<tr><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#475569">Email Address</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0"><a href="mailto:' + esc(msgRec.email || '') + '">' + esc(msgRec.email || '') + '</a></td></tr>',
+      '<tr><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0;font-weight:700;color:#475569">Subject / Category</td><td style="padding:10px 12px;border-bottom:1px solid #e2e8f0">' + esc(category) + '</td></tr>',
+      '<tr><td style="padding:10px 12px;font-weight:700;color:#475569">Submitted</td><td style="padding:10px 12px">' + esc(submittedUtc) + ' (' + esc(submittedCt) + ')</td></tr>',
+      '</table>',
+      '<div style="background:#ffffff;border:1px solid #e2e8f0;border-radius:8px;padding:14px"><div style="font-weight:700;color:#475569;margin-bottom:6px;font-size:13px">MESSAGE</div><div style="white-space:pre-wrap;line-height:1.55;font-size:14px">' + esc(msgRec.message || '') + '</div></div>',
+      '</div>',
+    ].join('');
+
+    msgRec.referenceId = refId;
+    msgRec.notificationRecipient = recipient;
+    msgRec.notificationAttempts = Number(msgRec.notificationAttempts || 0) + 1;
+    let mailRec = null;
+    try {
+      mailRec = await mail(recipient, subjectLine, textBody, htmlBody);
+    } catch (e) {
+      mailRec = { sent: false, error: String((e && e.message) || e || 'Delivery failed').slice(0, 200) };
+    }
+    if (mailRec && mailRec.sent) {
+      msgRec.notificationStatus = 'sent';
+      msgRec.notificationSentAt = now();
+      msgRec.notificationError = '';
+    } else if (process.env.DRY_RUN === 'true') {
+      msgRec.notificationStatus = 'pending';
+      msgRec.notificationError = 'Dry run (email simulated)';
+    } else {
+      msgRec.notificationStatus = 'failed';
+      msgRec.notificationError = (mailRec && mailRec.error) || 'Email delivery failed.';
+    }
+    if (pg) {
+      await pg.updateInboxNotification(msgRec.id, {
+        status: msgRec.notificationStatus,
+        recipient: msgRec.notificationRecipient,
+        sentAt: msgRec.notificationSentAt || null,
+        error: msgRec.notificationError,
+        attempts: msgRec.notificationAttempts,
+      }).catch(() => { });
+    } else {
+      save();
+    }
+    return { ok: msgRec.notificationStatus === 'sent', message: msgRec };
+  } finally {
+    supportNotifyLocks.delete(msgRec.id);
+  }
+}
+
 app.post('/api/inbox', async (req, res, next) => {
   try {
     const b = req.body || {};
     if (b.website) return res.json({ ok: true }); // honeypot
     if (limited('in:' + req.ip, 5)) return err(res, 429, 'Too many messages. Please try again later.');
     const name = String(b.name || '').trim(), email = String(b.email || '').trim(), message = String(b.message || '').trim();
+    const subject = String(b.subject || b.category || '').trim().slice(0, 150);
+    const requestKey = String(b.requestId || '').trim().slice(0, 120);
     if (!['live', 'contact'].includes(b.kind) || !name || name.length > 100 || !validEmail(email) || !message || message.length > 2000) return err(res, 400, 'Please fill in every field with a valid email address.');
+    if (b.kind === 'contact' && requestKey) {
+      if (pg) await pg.hydrateDb(db);
+      const existing = db.inbox.find(m => m.kind === 'contact' && m.requestKey && m.requestKey === requestKey);
+      if (existing) {
+        return res.json({ ok: true, referenceId: existing.referenceId || ('SUP-' + String(existing.id).padStart(5, '0')), deduplicated: true });
+      }
+    }
     let sess = null;
     if (b.kind === 'live') {
       sess = activeSession();
       if (sess && regsOf(sess).some(m => m.email.toLowerCase() === email.toLowerCase())) return res.json({ ok: true }); // already registered
       if (sess && !sessOpen(sess)) return err(res, 400, spotsLeft(sess) === 0 ? 'Sorry, this session is full.' : 'Registration for this session is closed.');
     }
-    const msgRec = { id: await nextId(), kind: b.kind, name, email, message, created_at: now(), sessionId: sess ? sess.id : null };
+    const id = await nextId();
+    const referenceId = 'SUP-' + String(id).padStart(5, '0');
+    const cleanCat = b.kind === 'contact' ? (subject || 'General Support') : '';
+    const msgRec = {
+      id,
+      kind: b.kind,
+      name,
+      email,
+      subject: cleanCat,
+      category: cleanCat,
+      message,
+      referenceId,
+      requestKey,
+      notificationStatus: b.kind === 'contact' ? 'pending' : 'sent',
+      notificationRecipient: b.kind === 'contact' ? SUPPORT_NOTIFICATION_EMAIL() : '',
+      notificationSentAt: null,
+      notificationError: '',
+      notificationAttempts: 0,
+      created_at: now(),
+      sessionId: sess ? sess.id : null,
+    };
     if (pg) await pg.insertInboxMessage(msgRec);
     db.inbox.push(msgRec); save();
     const liveMsg = sess ? 'Thanks ' + name + ', your spot for "' + sess.title + '" is saved.\n\nSession: ' + sess.title + '\n' + whenParts(sess).block + '\n\nWe will email the link before it starts.' : 'Thanks ' + name + ', you are on the list. We will email you when the next live session is scheduled.';
     mail(email, b.kind === 'live' ? (sess ? 'Your spot: ' + sess.title : 'You are on the live session list') : 'We received your message',
       (b.kind === 'live' ? liveMsg : 'Thanks ' + name + ', we received your message and will reply soon.') + '\n\nTrader WorkStation\n').catch(() => { });
-    res.json({ ok: true });
+    if (b.kind === 'contact') {
+      await sendSupportNotification(msgRec).catch(() => { });
+    }
+    res.json({ ok: true, referenceId: msgRec.referenceId });
   } catch (e) { next(e); }
 });
 
@@ -1368,12 +1482,18 @@ const nOrder = o => {
     name: o.customer_name || (u ? u.name || '' : ''),
     customer_name: o.customer_name || (u ? u.name || '' : ''),
     items: sub.items,
+    subscriptionItems: sub.items,
     amount: o.amount,
     order_status: o.status,
     status: o.status,
+    last_payment_error: o.last_payment_error || '',
+    scheduledActivationAt: sub.scheduledActivationAt,
+    activatedAt: sub.activatedAt,
     subscriptionFromDate: sub.subscriptionFromDate,
     subscriptionToDate: sub.subscriptionToDate,
     subscriptionStatus: sub.subscriptionStatus,
+    subscriptionState: sub.subscriptionState,
+    subscriptionStateLabel: sub.subscriptionStateLabel,
     subscriptionActive: sub.subscriptionActive,
     pack_sent_at: (o.ts && o.ts.pack_sent_at) || o.pack_sent_at || null,
     downloaded_at: (o.ts && o.ts.downloaded_at) || o.downloaded_at || null,
@@ -1382,6 +1502,7 @@ const nOrder = o => {
 };
 app.get('/api/nathan/data', nathan, async (req, res, next) => {
   try {
+    await processDueActivations();
     if (pg) await pg.hydrateDb(db);
     const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
     const rv = db.reviews.filter(r => !r.hidden);
@@ -1436,6 +1557,7 @@ const liveMod = require('./live-stream')(app, {
 
 app.get('/api/admin/orders', admin, async (req, res, next) => {
   try {
+    await processDueActivations();
     if (pg) await pg.hydrateDb(db);
     for (const o of db.orders.filter(x => x.status === 'pending').slice(-20)) await reconcile(o);
     const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
@@ -1450,9 +1572,15 @@ app.get('/api/admin/orders', admin, async (req, res, next) => {
         return Object.assign(clean, {
           customer_name: o.customer_name || (u ? u.name || '' : ''),
           items: JSON.stringify(sub.items),
+          subscriptionItems: sub.items,
+          last_payment_error: o.last_payment_error || '',
+          scheduledActivationAt: sub.scheduledActivationAt,
+          activatedAt: sub.activatedAt,
           subscriptionFromDate: sub.subscriptionFromDate,
           subscriptionToDate: sub.subscriptionToDate,
           subscriptionStatus: sub.subscriptionStatus,
+          subscriptionState: sub.subscriptionState,
+          subscriptionStateLabel: sub.subscriptionStateLabel,
           subscriptionActive: sub.subscriptionActive,
         });
       })
@@ -2003,7 +2131,33 @@ app.post('/api/admin/users', admin, async (req, res, next) => {
     err(res, 400, 'Bad action');
   } catch (e) { next(e); }
 });
-app.get('/api/admin/inbox', admin, async (req, res, next) => { try { if (pg) await pg.hydrateDb(db); res.json(db.inbox.slice(-300).reverse()); } catch (e) { next(e); } });
+app.get('/api/admin/inbox', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    res.json(db.inbox.slice(-300).reverse().map(m => Object.assign({}, m, {
+      referenceId: m.referenceId || ('SUP-' + String(m.id).padStart(5, '0')),
+      subject: m.subject || m.category || (m.kind === 'contact' ? 'General Support' : ''),
+      notificationStatus: m.notificationStatus || (m.kind === 'contact' ? 'pending' : 'sent'),
+      notificationRecipient: m.notificationRecipient || (m.kind === 'contact' ? SUPPORT_NOTIFICATION_EMAIL() : ''),
+    })));
+  } catch (e) { next(e); }
+});
+app.post('/api/admin/inbox/:id/retry', admin, async (req, res, next) => {
+  try {
+    if (pg) await pg.hydrateDb(db);
+    const id = Number(req.params.id);
+    const msgRec = db.inbox.find(x => Number(x.id) === id);
+    if (!msgRec) return err(res, 404, 'Support message not found.');
+    if (msgRec.kind !== 'contact') return err(res, 400, 'Notification retries apply only to support contact requests.');
+    const result = await sendSupportNotification(msgRec);
+    res.json({
+      ok: true,
+      alreadySent: !!result.alreadySent,
+      sent: msgRec.notificationStatus === 'sent',
+      message: msgRec,
+    });
+  } catch (e) { next(e); }
+});
 app.get('/api/admin/outbox', admin, async (req, res, next) => { try { if (pg) await pg.hydrateDb(db); res.json(db.outbox.slice(-100).reverse()); } catch (e) { next(e); } });
 app.post('/api/admin/resend', admin, async (req, res, next) => {
   try {

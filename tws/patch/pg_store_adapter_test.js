@@ -27,6 +27,7 @@ function makeFakePgPool() {
     stored_files: new Map(),
     assistant_docs: new Map(),
     posts: new Map(),
+    inbox_messages: new Map(),
   };
 
   async function query(sql, params = []) {
@@ -171,6 +172,30 @@ function makeFakePgPool() {
       const r = tables.stored_files.get(params[0]);
       return { rows: r ? [r] : [], rowCount: r ? 1 : 0 };
     }
+    if (/^INSERT INTO inbox_messages/.test(s)) {
+      const row = {
+        id: params[0], kind: params[1], name: params[2], email: params[3],
+        subject: params[4], category: params[5], message: params[6],
+        reference_id: params[7], request_key: params[8],
+        notification_status: params[9], notification_recipient: params[10],
+        notification_sent_at: params[11], notification_error: params[12],
+        notification_attempts: params[13], session_id: params[14], tz: params[15], created_at: params[16],
+      };
+      tables.inbox_messages.set(row.id, row);
+      return { rows: [row], rowCount: 1 };
+    }
+    if (/^UPDATE inbox_messages SET notification_status =/.test(s)) {
+      const r = tables.inbox_messages.get(params[0]);
+      if (!r) return { rows: [], rowCount: 0 };
+      Object.assign(r, {
+        notification_status: params[1],
+        notification_recipient: params[2] || r.notification_recipient,
+        notification_sent_at: params[3] || r.notification_sent_at,
+        notification_error: params[4],
+        notification_attempts: params[5],
+      });
+      return { rows: [r], rowCount: 1 };
+    }
     throw new Error('Unhandled SQL in mock pool: ' + s);
   }
 
@@ -288,6 +313,34 @@ async function run() {
     if (prevFrom === undefined) delete process.env.MAIL_FROM; else process.env.MAIL_FROM = prevFrom;
   }
   ok(capturedBody && capturedBody.attachments && capturedBody.attachments[0].filename === 'pack.zip' && capturedBody.attachments[0].content === bin.toString('base64'), 'mailer.js sends Buffer attachments over Resend HTTPS as base64');
+
+  // 6. Support inbox notification persistence & retry status update in Postgres adapter
+  await pg.insertInboxMessage({
+    id: 501,
+    kind: 'contact',
+    name: 'Support Visitor',
+    email: 'visitor@example.com',
+    subject: 'Orders & Billing',
+    category: 'Orders & Billing',
+    message: 'Need help with order.',
+    referenceId: 'SUP-00501',
+    requestKey: 'req_pg_501',
+    notificationStatus: 'pending',
+    notificationRecipient: 'nvallinger@traderworkstation.com',
+    notificationAttempts: 0,
+  });
+  const updatedInbox = await pg.updateInboxNotification(501, {
+    status: 'sent',
+    recipient: 'nvallinger@traderworkstation.com',
+    sentAt: '2026-12-27T08:00:00.000Z',
+    error: '',
+    attempts: 1,
+  });
+  ok(updatedInbox && updatedInbox.reference_id === 'SUP-00501'
+    && updatedInbox.notification_status === 'sent'
+    && updatedInbox.notification_recipient === 'nvallinger@traderworkstation.com'
+    && updatedInbox.notification_attempts === 1,
+    'pgStore persists support request reference ID and notification status updates cleanly');
 
   assert.strictEqual(failed, 0);
   console.log(`\nPG Adapter tests: ${passed} passed, ${failed} failed`);

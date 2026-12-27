@@ -214,7 +214,24 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
       updated_at: toIso(r.updated_at),
     }));
     targetDb.sessions = sessionsRes.rows.map(rowToSession);
-    targetDb.inbox = inboxRes.rows.map(r => Object.assign({ id: r.id, kind: r.kind, name: r.name, email: r.email, message: r.message, created_at: toIso(r.created_at), sessionId: r.session_id }, r.tz ? { tz: r.tz } : {}));
+    targetDb.inbox = inboxRes.rows.map(r => Object.assign({
+      id: r.id,
+      kind: r.kind,
+      name: r.name,
+      email: r.email,
+      subject: r.subject || '',
+      category: r.category || '',
+      message: r.message,
+      referenceId: r.reference_id || ('SUP-' + String(r.id).padStart(5, '0')),
+      requestKey: r.request_key || '',
+      notificationStatus: r.notification_status || 'pending',
+      notificationRecipient: r.notification_recipient || '',
+      notificationSentAt: toIso(r.notification_sent_at),
+      notificationError: r.notification_error || '',
+      notificationAttempts: Number(r.notification_attempts || 0),
+      created_at: toIso(r.created_at),
+      sessionId: r.session_id,
+    }, r.tz ? { tz: r.tz } : {}));
     targetDb.reviews = reviewsRes.rows.map(r => ({ id: r.id, order_id: r.order_id, name: r.name, rating: r.rating, text: r.text, product: r.product, hidden: !!r.hidden, created_at: toIso(r.created_at) }));
     targetDb.notes = notesRes.rows.map(r => ({ id: r.id, kind: r.kind, ref: r.ref, text: r.text, by: r.by_actor, at: toIso(r.at) }));
     targetDb.posts = postsRes.rows.map(r => ({ id: r.id, slug: r.slug, title: r.title, category: r.category, excerpt: r.excerpt, body: r.body, image: r.image, readMin: r.read_min, published: !!r.published, date: toIso(r.date) }));
@@ -659,9 +676,47 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
 
   async function insertInboxMessage(m) {
     await getRuntime().query(
-      'INSERT INTO inbox_messages (id, kind, name, email, message, session_id, tz, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)',
-      [m.id, m.kind, m.name || '', m.email || '', m.message || '', m.sessionId == null ? null : m.sessionId, m.tz || null, m.created_at || new Date().toISOString()]
+      `INSERT INTO inbox_messages (
+        id, kind, name, email, subject, category, message, reference_id, request_key,
+        notification_status, notification_recipient, notification_sent_at, notification_error, notification_attempts,
+        session_id, tz, created_at
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+      ON CONFLICT (id) DO NOTHING`,
+      [
+        m.id,
+        m.kind,
+        m.name || '',
+        m.email || '',
+        m.subject || '',
+        m.category || '',
+        m.message || '',
+        m.referenceId || ('SUP-' + String(m.id).padStart(5, '0')),
+        m.requestKey || '',
+        m.notificationStatus || 'pending',
+        m.notificationRecipient || '',
+        m.notificationSentAt || null,
+        m.notificationError || '',
+        Number(m.notificationAttempts || 0),
+        m.sessionId == null ? null : m.sessionId,
+        m.tz || null,
+        m.created_at || new Date().toISOString(),
+      ]
     );
+  }
+
+  async function updateInboxNotification(id, { status, recipient, sentAt, error, attempts }) {
+    const res = await getRuntime().query(
+      `UPDATE inbox_messages SET
+         notification_status = $2,
+         notification_recipient = COALESCE($3, notification_recipient),
+         notification_sent_at = COALESCE($4, notification_sent_at),
+         notification_error = $5,
+         notification_attempts = $6
+       WHERE id = $1
+       RETURNING *`,
+      [id, status || 'pending', recipient || '', sentAt || null, error || '', Number(attempts || 0)]
+    );
+    return res.rowCount > 0 ? res.rows[0] : null;
   }
 
   async function insertReview(r) {
@@ -925,6 +980,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     upsertSession,
     deleteSession,
     insertInboxMessage,
+    updateInboxNotification,
     insertReview,
     setReviewHidden,
     deleteReview,

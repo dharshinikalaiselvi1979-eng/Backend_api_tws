@@ -231,9 +231,35 @@ function matchesIndicatorQuery(query, product, item) {
  * for Subscription From / To dates, status, duration, and active state.
  * Unpaid orders or records lacking reliable dates never receive invented dates.
  */
+function computeDashboardDisplayState({ orderStatus, paymentFailed = false, fromDate, toDate, activatedAt, nowInput = new Date() }) {
+  const st = String(orderStatus || 'pending').toLowerCase();
+  if (st === 'refunded' || st === 'failed' || (st === 'pending' && Boolean(paymentFailed))) {
+    return { subscriptionState: 'not_applicable', subscriptionStateLabel: 'Not applicable' };
+  }
+  if (st !== 'paid' && st !== 'refund_requested') {
+    return { subscriptionState: 'not_activated', subscriptionStateLabel: 'Not activated' };
+  }
+  const fromParsed = parseValidDate(fromDate);
+  const toParsed = parseValidDate(toDate);
+  if (!fromParsed || !toParsed) {
+    return { subscriptionState: 'not_recorded', subscriptionStateLabel: 'Not recorded' };
+  }
+  const nowDate = parseValidDate(nowInput) || new Date();
+  const nowMs = nowDate.getTime();
+  if (nowMs >= toParsed.getTime()) {
+    return { subscriptionState: 'expired', subscriptionStateLabel: 'Expired' };
+  }
+  const actParsed = parseValidDate(activatedAt);
+  if (!actParsed && nowMs < fromParsed.getTime()) {
+    return { subscriptionState: 'activation_scheduled', subscriptionStateLabel: 'Activation scheduled' };
+  }
+  return { subscriptionState: 'active', subscriptionStateLabel: 'Active' };
+}
+
 function normalizeOrderSubscriptions(order, nowInput = new Date()) {
   const o = order || {};
   const status = o.status || 'pending';
+  const paymentFailed = Boolean(o.last_payment_error);
   const nowDate = parseValidDate(nowInput) || new Date();
   const rawItems = Array.isArray(o.items) ? o.items : [];
   const hasPayment = status === 'paid' || status === 'refund_requested' || (status === 'refunded' && Boolean(o.paid_at));
@@ -261,6 +287,14 @@ function normalizeOrderSubscriptions(order, nowInput = new Date()) {
       ? parseValidDate(it.activatedAt).toISOString()
       : null;
     const itemActivatedAt = persistedAct || (!isRefunded && hasPayment && itemFrom && nowDate.getTime() >= Date.parse(itemFrom) ? itemFrom : null);
+    const disp = computeDashboardDisplayState({
+      orderStatus: status,
+      paymentFailed,
+      fromDate: itemFrom,
+      toDate: itemTo,
+      activatedAt: itemActivatedAt,
+      nowInput: nowDate,
+    });
     return Object.assign({}, it, {
       id: (it && it.id) || '',
       name: (it && it.name) || 'Product',
@@ -273,6 +307,8 @@ function normalizeOrderSubscriptions(order, nowInput = new Date()) {
       subscriptionToDate: itemTo,
       subscriptionStatus: getSubscriptionStatus(status, itemFrom, itemTo, nowDate),
       subscriptionActive: isSubscriptionActive(status, itemFrom, itemTo, nowDate),
+      subscriptionState: disp.subscriptionState,
+      subscriptionStateLabel: disp.subscriptionStateLabel,
     });
   });
 
@@ -289,6 +325,14 @@ function normalizeOrderSubscriptions(order, nowInput = new Date()) {
     ? parseValidDate(o.activatedAt).toISOString()
     : null;
   const activatedAt = persistedOrdAct || (!isRefunded && hasPayment && subscriptionFromDate && nowDate.getTime() >= Date.parse(subscriptionFromDate) ? subscriptionFromDate : null);
+  const ordDisp = computeDashboardDisplayState({
+    orderStatus: status,
+    paymentFailed,
+    fromDate: subscriptionFromDate,
+    toDate: subscriptionToDate,
+    activatedAt,
+    nowInput: nowDate,
+  });
 
   return {
     items,
@@ -298,6 +342,8 @@ function normalizeOrderSubscriptions(order, nowInput = new Date()) {
     subscriptionToDate,
     subscriptionStatus: getSubscriptionStatus(status, subscriptionFromDate, subscriptionToDate, nowDate),
     subscriptionActive: isSubscriptionActive(status, subscriptionFromDate, subscriptionToDate, nowDate),
+    subscriptionState: ordDisp.subscriptionState,
+    subscriptionStateLabel: ordDisp.subscriptionStateLabel,
   };
 }
 
@@ -444,6 +490,7 @@ module.exports = {
   resolveAllowedActiveSessions,
   matchesIndicatorQuery,
   normalizeOrderSubscriptions,
+  computeDashboardDisplayState,
   activateDueSubscriptions,
   auditAndBackfillOrders,
 };

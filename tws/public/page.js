@@ -80,14 +80,30 @@
   function bindForm(f, kind, ids, okText) {
     if (!f) return;
     var msg = f.querySelector('.msg') || $('#formStatusNotice');
+    var genReqId = function () { return 'inbox_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 10); };
+    var curReqId = genReqId();
     f.addEventListener('submit', function (e) {
       e.preventDefault(); var b = f.querySelector('button[type=submit]'); b.disabled = true;
-      var d = { kind: kind, name: $(ids.name).value, email: $(ids.email).value, message: $(ids.message).value, website: (f.querySelector('.hp') || {}).value || '' };
-      T.post('/api/inbox', d).then(function () { f.reset(); status(msg, okText, true); }).catch(function (er) { status(msg, er.message, false); }).then(function () { b.disabled = false; });
+      var subEl = ids.subject ? $(ids.subject) : null;
+      var d = {
+        kind: kind,
+        name: $(ids.name).value,
+        email: $(ids.email).value,
+        subject: subEl ? subEl.value : undefined,
+        message: $(ids.message).value,
+        requestId: curReqId,
+        website: (f.querySelector('.hp') || {}).value || ''
+      };
+      T.post('/api/inbox', d).then(function (resp) {
+        f.reset();
+        curReqId = genReqId();
+        var refTxt = resp && resp.referenceId ? ' Reference: ' + resp.referenceId + '.' : '';
+        status(msg, okText + refTxt, true);
+      }).catch(function (er) { status(msg, er.message, false); }).then(function () { b.disabled = false; });
     });
   }
   bindForm($('#liveForm'), 'live', { name: '#userName', email: '#userEmail', message: '#userReason' }, 'Thank you. You are on the list, and we sent you a confirmation email.');
-  bindForm($('#contactForm'), 'contact', { name: '#cName', email: '#cEmail', message: '#cMessage' }, 'Thank you. We received your message and sent you a confirmation.');
+  bindForm($('#contactForm'), 'contact', { name: '#cName', email: '#cEmail', subject: '#cSubject', message: '#cMessage' }, 'Thank you. We received your message and sent you a confirmation.');
   var lf = $('#lookupForm');
   if (lf) {
     var savedOrders = []; try { savedOrders = JSON.parse(localStorage.getItem('tws_orders') || '[]'); } catch (e) {}

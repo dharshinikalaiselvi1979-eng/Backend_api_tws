@@ -438,6 +438,16 @@ const SCHEMA_STATEMENTS = [
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS scheduled_activation_at TIMESTAMPTZ`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS subject TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS category TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS reference_id TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS request_key TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS notification_status TEXT NOT NULL DEFAULT 'pending'`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS notification_recipient TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS notification_sent_at TIMESTAMPTZ`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS notification_error TEXT NOT NULL DEFAULT ''`,
+  `ALTER TABLE inbox_messages ADD COLUMN IF NOT EXISTS notification_attempts INTEGER NOT NULL DEFAULT 0`,
+  `CREATE INDEX IF NOT EXISTS idx_inbox_req_key ON inbox_messages (request_key) WHERE request_key <> ''`,
 
   `CREATE TABLE IF NOT EXISTS customer_sessions (
     id TEXT PRIMARY KEY,
