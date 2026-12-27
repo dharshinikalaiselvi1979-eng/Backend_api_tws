@@ -399,8 +399,46 @@ async function sendPack(o, resend) {
   }
   await persistPackState(o, { pack_sent_at: L.pack_sent_at || null, pack_error: L.pack_error || '', pack_history: o.pack_history });
 }
-// a refunded order must not leave an active indicator licence behind
-const revokeOnRefund = o => { if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); } };
+// a refunded order must not leave an active indicator licence behind or activate later
+const revokeOnRefund = o => {
+  o.activatedAt = null;
+  if (Array.isArray(o.items)) o.items.forEach(it => { if (it) it.activatedAt = null; });
+  if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); }
+};
+let activationSweepPromise = null;
+async function processDueActivations(nowInput = new Date()) {
+  if (activationSweepPromise) return activationSweepPromise;
+  activationSweepPromise = (async () => {
+    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const res = subscriptionMod.activateDueSubscriptions(ordersList, nowInput);
+    if (!res.activated.length) return res;
+    let jsonChanged = false;
+    for (const entry of res.activated) {
+      const ord = entry.order;
+      if (pg) {
+        const updated = await pg.activateDueOrderAtomic(ord.id, {
+          scheduledActivationAt: ord.scheduledActivationAt || null,
+          activatedAt: ord.activatedAt || null,
+          items: ord.items || [],
+          subscriptionFromDate: ord.subscriptionFromDate || null,
+          subscriptionToDate: ord.subscriptionToDate || null,
+        });
+        if (updated) Object.assign(ord, syncOrderCache(updated));
+      } else {
+        jsonChanged = true;
+      }
+      const L = ord.ts || ord;
+      const shouldSendPack = entry.newlyActivated && !L.pack_sent_at && (ord.status === 'paid' || ord.status === 'refund_requested') &&
+        Array.isArray(ord.items) && ord.items.some(i => (byAnyProductId(i.id) || {}).tradestation);
+      if (shouldSendPack) {
+        enqueueOrderMail(ord.id, async () => { await sendPack(ord).catch(() => { }); });
+      }
+    }
+    if (!pg && jsonChanged) save();
+    return res;
+  })().finally(() => { activationSweepPromise = null; });
+  return activationSweepPromise;
+}
 async function markPaid(o, s, stripeEv) {
   if (!o) return;
   if (!pg && o.status !== 'pending' && o.status !== 'expired') return;
@@ -426,6 +464,8 @@ async function markPaid(o, s, stripeEv) {
       licenses,
       ts: tsInit,
       items: subInfo.items,
+      scheduledActivationAt: subInfo.scheduledActivationAt,
+      activatedAt: subInfo.activatedAt,
       subscriptionFromDate: subInfo.subscriptionFromDate,
       subscriptionToDate: subInfo.subscriptionToDate,
       code: o.code || '',
@@ -441,6 +481,8 @@ async function markPaid(o, s, stripeEv) {
     o.email = email;
     o.customer_name = customerName;
     o.items = subInfo.items;
+    if (subInfo.scheduledActivationAt && !o.scheduledActivationAt) o.scheduledActivationAt = subInfo.scheduledActivationAt;
+    if (subInfo.activatedAt !== undefined && o.activatedAt === undefined) o.activatedAt = subInfo.activatedAt;
     if (subInfo.subscriptionFromDate && !o.subscriptionFromDate) o.subscriptionFromDate = subInfo.subscriptionFromDate;
     if (subInfo.subscriptionToDate && !o.subscriptionToDate) o.subscriptionToDate = subInfo.subscriptionToDate;
     o.licenses = licenses;
@@ -448,7 +490,8 @@ async function markPaid(o, s, stripeEv) {
     if (tsInit) o.ts = tsInit;
     save();
   }
-  const shouldDeliverPackNow = o.items.some(i => (byAnyProductId(i.id) || {}).tradestation);
+  const subActiveNow = subscriptionMod.isSubscriptionActive(o.status, o.subscriptionFromDate || subInfo.subscriptionFromDate, o.subscriptionToDate || subInfo.subscriptionToDate, new Date());
+  const shouldDeliverPackNow = subActiveNow && o.items.some(i => (byAnyProductId(i.id) || {}).tradestation);
   if (twsEmails) {
     enqueueOrderMail(o.id, async () => {
       await sendPaymentCards(o, s).catch(() => { });
@@ -484,6 +527,8 @@ const publicOrder = o => {
     licenses: isPaidLike(o) ? o.licenses || [] : [], refundable: refundable(o), refund: refundPublic(o), refundUntil: o.paid_at ? refundUntil(o).toISOString() : null, ts: null, reviewed: db.reviews.some(r => r.order_id === o.id), placed_at: o.paid_at || o.created_at,
     created_at: o.created_at || null,
     paid_at: o.paid_at || null,
+    scheduledActivationAt: sub.scheduledActivationAt,
+    activatedAt: sub.activatedAt,
     subscriptionFromDate: sub.subscriptionFromDate,
     subscriptionToDate: sub.subscriptionToDate,
     subscriptionStatus: sub.subscriptionStatus,
@@ -568,8 +613,9 @@ function priceCart(saved, code) {
   let subtotal = 0, total = 0; const lines = [];
   for (const s of saved) {
     const p = byId(s.id), base = Math.round(p.price * 100);
-    const months = s._explicitDuration ? s.durationMonths : 1;
-    const pkgBase = Math.max(50, base - (PLAN_OFF_CENTS[months] || 0)) * months;
+    const billingMonths = s._explicitDuration ? s.durationMonths : 1;
+    const subMonths = s._explicitDuration ? s.durationMonths : Math.min(12, Math.max(1, s.quantity || 1));
+    const pkgBase = Math.max(50, base - (PLAN_OFF_CENTS[billingMonths] || 0)) * billingMonths;
     const unit = code ? Math.max(50, Math.round(pkgBase * (100 - code.percent) / 100)) : pkgBase;
     const lineSub = pkgBase * s.quantity;
     const lineTot = unit * s.quantity;
@@ -577,10 +623,10 @@ function priceCart(saved, code) {
     s.unitMonthlyCents = base;
     s.unitPackageCents = unit;
     s.amountCents = lineTot;
-    s.durationMonths = months;
+    s.durationMonths = subMonths;
     delete s._explicitDuration;
     // Use the synced Stripe Price ID directly when single-month undiscounted without override; otherwise use calculated package price_data.
-    const usePriceId = !code && p.price_id && priceOverride() == null && months === 1;
+    const usePriceId = !code && p.price_id && priceOverride() == null && billingMonths === 1;
     lines.push(usePriceId ? { quantity: s.quantity, price: p.price_id } : { quantity: s.quantity, price_data: linePriceData(p, unit) });
   }
   const combo = bestCombo(saved.map(s => s.id));
@@ -750,6 +796,7 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
           const out = await pg.claimStripeEventAndRun(ev.id, t, async (c) => {
             const updated = await pg.updateOrderFields(o.id, {
               status: 'refunded', card_brand: o.card_brand || '', card_last4: o.card_last4 || '', ts: o.ts || null,
+              activatedAt: null, items: o.items || [],
             }, c);
             if (updated) Object.assign(o, syncOrderCache(updated));
             return { updated: true };
@@ -873,6 +920,7 @@ const refundMail = (o, kind, extra) => {
 
 app.get('/api/order', async (req, res, next) => {
   try {
+    await processDueActivations();
     const o = pg ? syncOrderCache(await pg.getOrderBySession(req.query.session_id)) : db.orders.find(x => x.session_id === req.query.session_id);
     if (!o) return err(res, 404, 'Order not found');
     await reconcile(o); res.json(publicOrder(o));
@@ -881,6 +929,7 @@ app.get('/api/order', async (req, res, next) => {
 
 app.get('/download/:token/:id', async (req, res, next) => {
   try {
+    await processDueActivations();
     const o = pg ? syncOrderCache(await pg.getOrderByToken(req.params.token)) : db.orders.find(x => x.token === req.params.token);
     if (!o || !isPaidLike(o)) return res.status(403).send('Download not available.');
     const p = byAnyProductIdOrAlias(req.params.id);
@@ -889,11 +938,15 @@ app.get('/download/:token/:id', async (req, res, next) => {
     const itemSubFrom = (orderItem && orderItem.subscriptionFromDate) || o.subscriptionFromDate || null;
     const itemSubTo = (orderItem && orderItem.subscriptionToDate) || o.subscriptionToDate || null;
     const subOk = !itemSubTo || subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo);
+    const subStatus = subscriptionMod.getSubscriptionStatus(o.status, itemSubFrom, itemSubTo);
     const isQueuedRenewal = !subOk && isPaidLike(o) && itemSubTo && Date.now() < Date.parse(itemSubTo) &&
       (pg ? await pg.listOrders() : db.orders).some(prev => prev.id !== o.id && isPaidLike(prev) &&
         ((o.userId && prev.userId === o.userId) || (o.email && prev.email && prev.email.toLowerCase() === o.email.toLowerCase())) &&
         Array.isArray(prev.items) && prev.items.some(pi => pi.id === p.id && subscriptionMod.isSubscriptionActive(prev.status, pi.subscriptionFromDate || prev.subscriptionFromDate, pi.subscriptionToDate || prev.subscriptionToDate)));
     if (itemSubTo && !subOk && !isQueuedRenewal) {
+      if (subStatus === 'pending') {
+        return res.status(403).send('Your subscription for "' + p.name + '" is pending activation until ' + new Date(itemSubFrom).toUTCString() + ' (72-hour waiting period).');
+      }
       return res.status(403).send('Your subscription for "' + p.name + '" has expired.');
     }
     const markDownloaded = async () => {
@@ -2184,7 +2237,7 @@ app.post('/api/admin/refund', admin, async (req, res) => {
     o.refund_id = ref.id; o.admin_note = note_;
     if (ref.status === 'succeeded') {
       o.status = 'refunded'; revokeOnRefund(o); decide('verified');
-      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'refunded', refund_id: ref.id, admin_note: note_, ts: o.ts || null, refund_request: o.refund_request || null })); else save();
+      if (pg) syncOrderCache(await pg.updateOrderFields(o.id, { status: 'refunded', refund_id: ref.id, admin_note: note_, ts: o.ts || null, refund_request: o.refund_request || null, activatedAt: null, items: o.items || [] })); else save();
       refundMail(o, 'verified', { ref: ref.id });
       return res.json({ ok: true });
     }
@@ -2545,8 +2598,8 @@ app.get('/sitemap.xml', (req, res) => {
   const urls = ['/', '/products', '/subscriptions.html', '/blog', '/strategies', '/about.html', '/live.html', '/contact.html', '/faq.html', '/refund-policy.html', '/terms.html', '/privacy.html', '/risk-disclosure.html', '/find-orders.html', ...products.map(p => '/p/' + p.id), ...db.posts.filter(p => p.published).map(p => '/blog/' + p.slug), ...db.strategies.filter(p => p.published).map(p => '/strategies/' + p.slug)];
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
-require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId: byAnyProductId, needsTsId, limited, sha, now, products, pg });
-require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, resolveCurrentUser });
+require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId: byAnyProductId, needsTsId, limited, sha, now, products, pg, processDueActivations });
+require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, resolveCurrentUser, processDueActivations });
 // Backup copies (.bak, .before-..., .diff) are never served, even if one is left in /public.
 app.use((req, res, next) => {
   let p = req.path; try { p = decodeURIComponent(p); } catch { }
@@ -2574,9 +2627,12 @@ async function initPostgresApp() {
   }
   applySavedProductImages(products);
   applySavedProductImages(catalogProducts);
+  await processDueActivations().catch(() => { });
 }
 
 function startServer() {
+  processDueActivations().catch(() => { });
+  setInterval(() => { processDueActivations().catch(() => { }); }, 60 * 1000).unref();
   const server = app.listen(PORT, HOST, () => {
     const live = /^(sk|rk)_live_/.test(KEY);
     console.log('\n  Trader WorkStation store');
@@ -2623,5 +2679,7 @@ if (require.main === module) {
   }
 }
 app.initStorage = initPostgresApp;
+app.processDueActivations = processDueActivations;
+app._db = db;
 app.pg = pg;
 module.exports = app;

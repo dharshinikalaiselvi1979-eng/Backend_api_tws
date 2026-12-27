@@ -62,11 +62,29 @@ smtp.listen(0, '127.0.0.1', () => mock.listen(0, async () => {
   let pass = 0, fail = 0; const ok = (c, m) => { c ? pass++ : fail++; console.log((c ? 'PASS ' : 'FAIL ') + m); };
 
   try {
+    const subMod = require('../subscription');
     const c = await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
     ok(c.s === 200, 'checkout started (fake Stripe)');
     await fetch(M + '/__pay/cs_test_1');
     const paid = (await J('/api/order?session_id=cs_test_1')).d;
-    ok(paid && paid.status === 'paid' && paid.ts === null, 'payment marked paid without Customer ID step');
+    ok(paid && paid.status === 'paid' && paid.ts === null && paid.subscriptionStatus === 'pending', 'payment marked paid cleanly as pending (72h wait) without Customer ID step');
+    await new Promise(r => setTimeout(r, 150));
+    const pendingOrd = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
+    ok(!pendingOrd.pack_sent_at && !pendingOrd.activatedAt, 'pack email is held during 72-hour waiting period before activation');
+
+    // Simulate 72-hour waiting period completing and run due-activation sweep
+    const agedPaidIso = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
+    const agedSchedIso = subMod.computeScheduledActivationAt(agedPaidIso);
+    const memOrd = app._db.orders[0];
+    memOrd.paid_at = agedPaidIso;
+    memOrd.scheduledActivationAt = agedSchedIso;
+    memOrd.subscriptionFromDate = agedSchedIso;
+    memOrd.subscriptionToDate = subMod.addCalendarMonthsUtc(agedSchedIso, 1);
+    memOrd.items[0].scheduledActivationAt = agedSchedIso;
+    memOrd.items[0].subscriptionFromDate = agedSchedIso;
+    memOrd.items[0].subscriptionToDate = subMod.addCalendarMonthsUtc(agedSchedIso, 1);
+    await app.processDueActivations();
+
     for (let w = 0; w < 40; w++) {
       const cur = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
       if (cur && cur.pack_sent_at) break;
@@ -74,7 +92,7 @@ smtp.listen(0, '127.0.0.1', () => mock.listen(0, async () => {
     }
 
     const after = JSON.parse(fs.readFileSync(path.join(tmp, 'data', 'store.json'), 'utf8')).orders[0];
-    ok(!!after.pack_sent_at, 'pack marked as sent');
+    ok(!!after.pack_sent_at && !!after.activatedAt, 'pack marked as sent once 72h activation completes');
     ok(!after.pack_error, 'no pack error: ' + (after.pack_error || 'none'));
 
     // Find the pack email by its subject, then read it properly.

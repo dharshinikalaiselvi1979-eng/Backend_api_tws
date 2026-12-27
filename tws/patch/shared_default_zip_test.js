@@ -190,7 +190,24 @@ async function run() {
     ok(cat.s === 200 && prods.s === 200 && prods.d.length === 8 && cat.d.items.length === 8 && cat.d.items.every(i => i.file === true),
       'All 8 catalog products report deliverable file:true using shared Order Flow dummy ZIP');
 
-    // 3. Test all 8 non-TradeStation products end-to-end (including institutional-order-flow-mastery)
+    const subMod = require(path.join(twsDir, 'subscription.js'));
+    const activateAfter72h = async (sid) => {
+      const ordMem = app._db.orders.find(o => o.session_id === sid);
+      const agedPaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
+      const agedSched = subMod.computeScheduledActivationAt(agedPaid);
+      ordMem.paid_at = agedPaid;
+      ordMem.scheduledActivationAt = agedSched;
+      ordMem.subscriptionFromDate = agedSched;
+      ordMem.items.forEach(it => {
+        it.scheduledActivationAt = agedSched;
+        it.subscriptionFromDate = agedSched;
+        it.subscriptionToDate = subMod.addCalendarMonthsUtc(agedSched, it.durationMonths || 1);
+      });
+      ordMem.subscriptionToDate = ordMem.items[0].subscriptionToDate;
+      await app.processDueActivations();
+    };
+
+    // 3. Test all 8 non-TradeStation products end-to-end (pending during 72h wait -> active after 72h)
     const nonTs = prods.d.filter(p => !p.tradestation);
     for (const p of nonTs) {
       received.length = 0;
@@ -198,18 +215,22 @@ async function run() {
       const co = await J('/api/checkout', { items: [{ id: p.id, quantity: 1 }] });
       const sid = co.d.url.split('/').pop();
       await fetch(M + '/__pay/' + sid + '?' + encodeURIComponent(email));
+      const ordPending = await J('/api/order?session_id=' + sid);
+      const dlWait = await fetch(B + '/download/' + ordPending.d.token + '/' + p.id);
+      await activateAfter72h(sid);
       const ord = await J('/api/order?session_id=' + sid);
       await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject))).length >= 1);
       const confMail = await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject));
       const dl = await fetch(B + '/download/' + ord.d.token + '/' + p.id);
       const dlBuf = Buffer.from(await dl.arrayBuffer());
       const disp = dl.headers.get('content-disposition') || '';
-      ok(ord.s === 200 && ord.d.status === 'paid' && confMail.length === 1 && confMail[0].text.includes('session_id=' + sid)
+      ok(ord.s === 200 && ord.d.status === 'paid' && ordPending.d.subscriptionStatus === 'pending' && dlWait.status === 403
+        && confMail.length === 1 && confMail[0].text.includes('session_id=' + sid)
         && dl.status === 200 && disp.includes(p.id + '.zip') && !disp.includes('readme.txt') && Buffer.compare(dlBuf, sourceBuf) === 0,
-        'Product [' + p.id + '] order confirmation + direct shared ZIP download passed');
+        'Product [' + p.id + '] pending 72h -> active order confirmation + direct shared ZIP download passed');
     }
 
-    // 4. Test TradeStation-flagged product (order-flow-mastery): new paid orders activate & deliver shared ZIP WITHOUT Customer ID!
+    // 4. Test TradeStation-flagged product (order-flow-mastery): pending 72h wait -> activates & delivers shared ZIP WITHOUT Customer ID!
     received.length = 0;
     const tsProd = prods.d.find(p => p.tradestation);
     const tsEmail = 'tsbuyer@example.com';
@@ -217,31 +238,29 @@ async function run() {
     const sidTs = coTs.d.url.split('/').pop();
     await fetch(M + '/__pay/' + sidTs + '?' + encodeURIComponent(tsEmail));
     const ordTs0 = await J('/api/order?session_id=' + sidTs);
+    const dlWaitTs = await fetch(B + '/download/' + ordTs0.d.token + '/' + tsProd.id);
+    await activateAfter72h(sidTs);
     const dlInstant = await fetch(B + '/download/' + ordTs0.d.token + '/' + tsProd.id);
     const dlInstantBuf = Buffer.from(await dlInstant.arrayBuffer());
-    ok(ordTs0.d.ts === null && dlInstant.status === 200 && Buffer.compare(dlInstantBuf, sourceBuf) === 0, 'New order-flow-mastery order unlocks & downloads shared ZIP immediately without Customer ID');
+    ok(ordTs0.d.ts === null && ordTs0.d.subscriptionStatus === 'pending' && dlWaitTs.status === 403
+      && dlInstant.status === 200 && Buffer.compare(dlInstantBuf, sourceBuf) === 0, 'New order-flow-mastery waits 72h then unlocks & downloads shared ZIP without Customer ID');
 
     await waitFor(() => !!readStore().orders.find(o => o.session_id === sidTs).pack_sent_at);
     const packMails = await parsedMail(m => m.to.includes(tsEmail) && /Pack Is Ready/i.test(m.subject));
     const zipAtt = packMails[0] && packMails[0].attachments.find(a => a.filename === tsProd.id + '.zip');
-    ok(!!zipAtt && Buffer.compare(zipAtt.content, sourceBuf) === 0, 'New order-flow-mastery Pack Ready email attaches shared dummy ZIP immediately as ' + tsProd.id + '.zip');
+    ok(!!zipAtt && Buffer.compare(zipAtt.content, sourceBuf) === 0, 'New order-flow-mastery Pack Ready email attaches shared dummy ZIP after 72h activation as ' + tsProd.id + '.zip');
 
     // 4b. Refund deactivates download (403); historical o.ts order still supports Admin revoke & Nathan reactivate
-    const evtRef = JSON.stringify({
-      id: 'evt_sz_ref',
-      type: 'charge.refunded',
-      data: { object: { id: 'ch_sz', payment_intent: 'pi_' + sidTs, refunded: true, amount_refunded: 4900, metadata: {} } },
-    });
-    await J('/api/webhook', { items: undefined }); // no-op ping check replaced below via signed refund or admin refund API check:
     const storedNewTs = readStore().orders.find(o => o.session_id === sidTs);
     ok(!!storedNewTs && !storedNewTs.ts, 'New paid order preserves null o.ts (no Customer ID record created)');
 
-    // Create a second order and seed legacy awaiting_id via historical order migration test path: check Admin refund blocks download
+    // Create a second order and advance 72h waiting window: check download opens without Customer ID
     const coLeg = await J('/api/checkout', { items: [{ id: tsProd.id, quantity: 1 }] });
     const sidLeg = coLeg.d.url.split('/').pop();
     await fetch(M + '/__pay/' + sidLeg + '?legacyts@example.com');
     const ordLeg = await J('/api/order?session_id=' + sidLeg);
-    ok((await fetch(B + '/download/' + ordLeg.d.token + '/' + tsProd.id)).status === 200, 'Second subscription order activates immediately for download');
+    await activateAfter72h(sidLeg);
+    ok((await fetch(B + '/download/' + ordLeg.d.token + '/' + tsProd.id)).status === 200, 'Second subscription order activates cleanly after 72h for download');
 
     // 5. Verify specific per-product file STILL overrides DEFAULT_PACK_FILE when present later
     fs.writeFileSync(path.join(DL, 'technical-analysis-blueprint.pdf'), '%PDF-1.4 specific-override');

@@ -138,20 +138,37 @@ async function run() {
     ok(removedTplNames.every(t => !twsEmails.NAMES.includes(t)), 'All 5 obsolete Customer ID templates removed from template registry');
     ok(removedEventFns.every(fn => typeof eventsMod[fn] !== 'function'), 'All 5 obsolete Customer ID email event functions removed from events.js');
 
-    // 2. End-to-end subscription email & ZIP pack delivery
+    // 2. End-to-end subscription email & 72-hour delayed ZIP pack delivery
+    const subMod = require(path.join(twsDir, 'subscription.js'));
     const email = 'subbuyer@example.com';
     const co = await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 2 }] });
     const sid = co.d.url.split('/').pop();
     await fetch(M + '/__pay/' + sid + '?' + encodeURIComponent(email));
     const ord = await J('/api/order?session_id=' + sid);
 
-    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Pack Is Ready/i.test(m.subject))).length >= 1);
+    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject))).length >= 1);
     const confMails = await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject));
+    ok(confMails.length === 1 && !/Customer ID/i.test(confMails[0].text) && ord.d.subscriptionStatus === 'pending',
+      'Order confirmation email delivered cleanly as pending (72h wait) without Customer ID prompts');
+
+    // Age order past 72h and trigger due activation -> Pack Ready ZIP email arrives cleanly
+    const memOrd = app._db.orders.find(o => o.session_id === sid);
+    const agedPaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
+    const agedSched = subMod.computeScheduledActivationAt(agedPaid);
+    memOrd.paid_at = agedPaid;
+    memOrd.scheduledActivationAt = agedSched;
+    memOrd.subscriptionFromDate = agedSched;
+    memOrd.subscriptionToDate = subMod.addCalendarMonthsUtc(agedSched, 2);
+    memOrd.items[0].scheduledActivationAt = agedSched;
+    memOrd.items[0].subscriptionFromDate = agedSched;
+    memOrd.items[0].subscriptionToDate = subMod.addCalendarMonthsUtc(agedSched, 2);
+    await app.processDueActivations();
+
+    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Pack Is Ready/i.test(m.subject))).length >= 1);
     const packMails = await parsedMail(m => m.to.includes(email) && /Pack Is Ready/i.test(m.subject));
     const packAtt = packMails[0] && packMails[0].attachments.find(a => a.filename === 'order-flow-mastery.zip');
-    ok(confMails.length === 1 && !/Customer ID/i.test(confMails[0].text), 'Order confirmation email delivered cleanly without Customer ID prompts');
     ok(packMails.length === 1 && !!packAtt && Buffer.compare(packAtt.content, fixtureBuf) === 0 && !/Customer ID/i.test(packMails[0].text),
-      'Pack Ready email delivered immediately with valid order-flow-mastery.zip attachment and zero Customer ID prompts');
+      'Pack Ready email delivered after 72h activation with valid order-flow-mastery.zip attachment and zero Customer ID prompts');
 
     // 3. Download triggers completion email & updates downloaded_at without o.ts
     const dlRes = await fetch(B + '/download/' + ord.d.token + '/order-flow-mastery');
@@ -159,7 +176,7 @@ async function run() {
     await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Download Completed/i.test(m.subject))).length >= 1);
     const compMails = await parsedMail(m => m.to.includes(email) && /Download Completed/i.test(m.subject));
     const stored = readStore().orders.find(o => o.session_id === sid);
-    ok(dlRes.status === 200 && Buffer.compare(dlBuf, fixtureBuf) === 0 && !!stored.downloaded_at && !stored.ts && compMails.length === 1,
+    ok(dlRes.status === 200 && Buffer.compare(dlBuf, fixtureBuf) === 0 && !!stored.downloaded_at && !stored.ts && !!stored.activatedAt && compMails.length === 1,
       'Download delivers ZIP, marks downloaded_at cleanly, creates no ts object, and sends Download Completed email');
 
     console.log('\nEmail & Subscription Delivery Audit tests: ' + pass + ' passed, ' + fail + ' failed');

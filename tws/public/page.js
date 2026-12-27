@@ -19,7 +19,7 @@
       var fromMs = Date.parse(from), toMs = Date.parse(to), nowMs = Date.now();
       if (!isNaN(fromMs) && !isNaN(toMs)) {
         if (nowMs >= toMs) return { status: 'expired', label: 'Expired', chipClass: 'hot', from: from, to: to, active: false };
-        if (nowMs < fromMs) return { status: 'pending', label: 'Scheduled', chipClass: '', from: from, to: to, active: false };
+        if (nowMs < fromMs) return { status: 'pending', label: 'Pending Activation', chipClass: '', from: from, to: to, active: false };
         return { status: 'active', label: st === 'refund_requested' ? 'Active (refund pending)' : 'Active', chipClass: 'ok', from: from, to: to, active: true };
       }
     }
@@ -28,6 +28,11 @@
   function remainingPeriodLabel(info) {
     if (!info) return '—';
     if (info.status === 'refunded') return 'Access revoked';
+    if (info.status === 'pending' && info.from) {
+      var pMs = Date.parse(info.from) - Date.now();
+      var pHrs = !isNaN(pMs) && pMs > 0 ? Math.max(1, Math.ceil(pMs / 3600000)) : 72;
+      return 'Activates ' + fmtSubDate(info.from) + ' (' + pHrs + 'h wait)';
+    }
     if (info.status === 'expired') return info.to ? 'Ended ' + fmtSubDate(info.to) : 'Expired';
     if (info.status === 'active' && info.to) {
       var ms = Date.parse(info.to) - Date.now();
@@ -52,7 +57,7 @@
         : 'Payment confirmed';
       var rightEl = canDl
         ? h('a', { class: 'btn-sm', href: '/download/' + o.token + '/' + it.id, text: 'Download' })
-        : h('span', { class: 'dash-chip ' + iSub.chipClass, text: iSub.status === 'expired' ? 'Expired' : iSub.status === 'refunded' ? 'Refunded' : 'Unavailable' });
+        : h('span', { class: 'dash-chip ' + iSub.chipClass, text: iSub.status === 'pending' ? 'Pending Activation' : iSub.status === 'expired' ? 'Expired' : iSub.status === 'refunded' ? 'Refunded' : 'Unavailable' });
       return h('div', { class: 'sub-item-row' },
         h('div', {},
           h('strong', { text: it.name + (qty > 1 ? ' × ' + qty : '') }),
@@ -830,7 +835,7 @@
       if (!entries.length) {
         pane.appendChild(h('div', { class: 'panel empty-state', style: 'margin-top:14px' },
           h('h3', { text: 'No subscriptions yet' }),
-          h('p', { class: 'empty-desc', text: 'Purchase any indicator or trading guide to activate your subscription immediately after payment.' }),
+          h('p', { class: 'empty-desc', text: 'Purchase any indicator or trading guide; subscriptions activate 72 hours after successful payment.' }),
           h('a', { class: 'btn-primary btn-sm', href: '/products', text: 'Browse products' })));
         return;
       }

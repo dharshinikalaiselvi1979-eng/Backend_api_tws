@@ -357,6 +357,21 @@ function parseFormBody(raw) {
     const orderObj = await fetch(B + '/api/admin/orders', { headers: admHeaders }).then(r => r.json());
     const paidOrder = orderObj.orders.find(o => o.id === Number(sObj1.client_reference_id));
     ok(paidOrder && paidOrder.status === 'paid' && paidOrder.amount === 7900, 'Historical customer order is paid at $79.00');
+    // Age order past 72h waiting window so historical download rights represent an active/unlocked historical subscription
+    const subModPm = require(path.join(twsDir, 'subscription.js'));
+    const memPmOrd = app._db.orders.find(o => o.id === paidOrder.id);
+    const agedPmPaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
+    const agedPmSched = subModPm.computeScheduledActivationAt(agedPmPaid);
+    memPmOrd.paid_at = agedPmPaid;
+    memPmOrd.scheduledActivationAt = agedPmSched;
+    memPmOrd.subscriptionFromDate = agedPmSched;
+    memPmOrd.subscriptionToDate = subModPm.addCalendarMonthsUtc(agedPmSched, 1);
+    memPmOrd.items.forEach(it => {
+      it.scheduledActivationAt = agedPmSched;
+      it.subscriptionFromDate = agedPmSched;
+      it.subscriptionToDate = memPmOrd.subscriptionToDate;
+    });
+    await app.processDueActivations();
 
     // Also link order email to buyer customer session & test Partner API
     const pKeyCreate = await fetch(B + '/api/admin/partner-keys', {

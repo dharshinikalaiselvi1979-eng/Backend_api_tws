@@ -10,7 +10,7 @@ const subscriptionMod = require('./subscription');
 const MAX_AUDIT_ENTRIES = 500;
 
 module.exports = function registerPartnerApi(app, ctx) {
-  const { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg } = ctx;
+  const { DATA, ENV_PATH, sh, admin, err, db, byId, needsTsId, limited, sha, now, products, pg, processDueActivations } = ctx;
   const isDemoEnv = Boolean(sh && sh.isTestEnvPath && sh.isTestEnvPath(ENV_PATH));
   const envName = isDemoEnv ? 'demo' : 'production';
   const expectedPrefix = isDemoEnv ? 'tws_demo_' : 'tws_live_';
@@ -201,11 +201,17 @@ module.exports = function registerPartnerApi(app, ctx) {
     const verifiedAt = ts && ts.status === 'active' ? (ts.verified_at || ts.decided_at || null) : null;
     const nowRef = new Date();
     const hasVerifiedPayment = o.status === 'paid' || o.status === 'refund_requested' || (o.status === 'refunded' && Boolean(o.paid_at));
+    const subNorm = subscriptionMod.normalizeOrderSubscriptions(o, nowRef);
 
-    const projectedProducts = items.map(it => {
+    const projectedProducts = items.map((it, idx) => {
       const p = byId(it.id);
-      const itemSubFrom = hasVerifiedPayment && it.subscriptionFromDate ? it.subscriptionFromDate : null;
-      const itemSubTo = hasVerifiedPayment && it.subscriptionToDate ? it.subscriptionToDate : null;
+      const normItem = subNorm.items[idx] || null;
+      const itemSubFrom = hasVerifiedPayment && ((normItem && normItem.subscriptionFromDate) || it.subscriptionFromDate)
+        ? ((normItem && normItem.subscriptionFromDate) || it.subscriptionFromDate)
+        : null;
+      const itemSubTo = hasVerifiedPayment && ((normItem && normItem.subscriptionToDate) || it.subscriptionToDate)
+        ? ((normItem && normItem.subscriptionToDate) || it.subscriptionToDate)
+        : null;
       return {
         id: it.id,
         name: it.name,
@@ -215,8 +221,12 @@ module.exports = function registerPartnerApi(app, ctx) {
         tradestationRequired: !!(p && p.tradestation),
         category: (p && p.category) || null,
         format: (p && p.format) || null,
+        scheduledActivationAt: hasVerifiedPayment ? (normItem && normItem.scheduledActivationAt) || itemSubFrom : null,
+        activatedAt: hasVerifiedPayment ? (normItem && normItem.activatedAt) || null : null,
+        expiresAt: itemSubTo,
         subscriptionFromDate: itemSubFrom,
         subscriptionToDate: itemSubTo,
+        subscriptionStatus: subscriptionMod.getSubscriptionStatus(o.status, itemSubFrom, itemSubTo, nowRef),
         subscriptionActive: subscriptionMod.isSubscriptionActive(o.status, itemSubFrom, itemSubTo, nowRef),
       };
     });
@@ -229,6 +239,8 @@ module.exports = function registerPartnerApi(app, ctx) {
     const subTo = hasVerifiedPayment
       ? (o.subscriptionToDate || (ts && ts.subscriptionToDate) || (itemTos.length ? itemTos[itemTos.length - 1] : null) || null)
       : null;
+    const subStatus = subscriptionMod.getSubscriptionStatus(o.status, subFrom, subTo, nowRef);
+    const subActive = subscriptionMod.isSubscriptionActive(o.status, subFrom, subTo, nowRef);
 
     return {
       orderId: o.id,
@@ -253,12 +265,18 @@ module.exports = function registerPartnerApi(app, ctx) {
         downloadedAt: (ts && ts.downloaded_at) || null,
       },
       subscription: {
+        scheduledActivationAt: hasVerifiedPayment ? (subNorm.scheduledActivationAt || subFrom) : null,
+        activatedAt: hasVerifiedPayment ? (subNorm.activatedAt || null) : null,
+        expiresAt: subTo,
         subscriptionFromDate: subFrom,
         subscriptionToDate: subTo,
-        active: subscriptionMod.isSubscriptionActive(o.status, subFrom, subTo, nowRef),
-        status: subscriptionMod.getSubscriptionStatus(o.status, subFrom, subTo, nowRef),
+        active: subActive,
+        status: subStatus,
         timestamps: {
           paidAt: o.paid_at || null,
+          scheduledActivationAt: hasVerifiedPayment ? (subNorm.scheduledActivationAt || subFrom) : null,
+          activatedAt: hasVerifiedPayment ? (subNorm.activatedAt || null) : null,
+          expiresAt: subTo,
           customerIdSubmittedAt: (ts && ts.submitted_at) || null,
           verifiedAt: (ts && ts.verified_at) || null,
           decidedAt: (ts && ts.decided_at) || null,
@@ -357,6 +375,7 @@ module.exports = function registerPartnerApi(app, ctx) {
 
   app.get('/api/partner/customers', async (req, res, next) => {
     try {
+      if (processDueActivations) await processDueActivations();
       const q = req.query || {};
       const limit = Math.min(100, Math.max(1, Number(q.limit) || 50));
       const offset = Math.max(0, Number(q.offset) || 0);
@@ -388,6 +407,7 @@ module.exports = function registerPartnerApi(app, ctx) {
 
   app.get('/api/partner/customers/:orderId', async (req, res, next) => {
     try {
+      if (processDueActivations) await processDueActivations();
       const idNum = Number(req.params.orderId);
       if (!Number.isInteger(idNum) || idNum <= 0) return err(res, 400, 'Invalid order ID.');
       const ord = pg ? await pg.getOrderById(idNum) : (db.orders || []).find(x => x.id === idNum);

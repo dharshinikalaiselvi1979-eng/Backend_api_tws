@@ -79,6 +79,8 @@ function rowToOrder(r) {
   if (r.refund_request) o.refund_request = r.refund_request;
   if (r.subscription_from_date) o.subscriptionFromDate = toIso(r.subscription_from_date);
   if (r.subscription_to_date) o.subscriptionToDate = toIso(r.subscription_to_date);
+  if (r.scheduled_activation_at) o.scheduledActivationAt = toIso(r.scheduled_activation_at);
+  if (r.activated_at) o.activatedAt = toIso(r.activated_at);
   return Object.assign({}, r.extra || {}, o);
 }
 
@@ -127,8 +129,8 @@ const ORDER_CORE_KEYS = new Set([
   'id', 'session_id', 'token', 'payment_intent', 'userId', 'email', 'customer_name',
   'amount', 'original_amount', 'status', 'code', 'discount', 'base', 'card_brand', 'card_last4',
   'receipt_url', 'refund_id', 'refund_reason', 'admin_note', 'last_payment_error',
-  'items', 'licenses', 'ts', 'refund_request', 'subscriptionFromDate',
-  'subscriptionToDate', 'created_at', 'paid_at', 'downloaded_at',
+  'items', 'licenses', 'ts', 'refund_request', 'scheduledActivationAt', 'activatedAt',
+  'subscriptionFromDate', 'subscriptionToDate', 'created_at', 'paid_at', 'downloaded_at',
 ]);
 
 function extractOrderExtra(o) {
@@ -237,12 +239,12 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
         id, session_id, token, payment_intent, user_id, email, customer_name, amount, original_amount, status,
         code, discount, base_url, card_brand, card_last4, receipt_url, refund_id, refund_reason,
         admin_note, last_payment_error, items, licenses, ts, refund_request,
-        subscription_from_date, subscription_to_date, created_at, paid_at, downloaded_at, extra
+        subscription_from_date, subscription_to_date, scheduled_activation_at, activated_at, created_at, paid_at, downloaded_at, extra
       ) VALUES (
         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
         $11, $12, $13, $14, $15, $16, $17, $18,
         $19, $20, $21::jsonb, $22::jsonb, $23::jsonb, $24::jsonb,
-        $25, $26, $27, $28, $29, $30::jsonb
+        $25, $26, $27, $28, $29, $30, $31, $32::jsonb
       ) RETURNING *`,
       [
         o.id, o.session_id || null, o.token, o.payment_intent || null, o.userId == null ? null : o.userId,
@@ -252,6 +254,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
         o.last_payment_error || '', JSON.stringify(o.items || []), JSON.stringify(o.licenses || []),
         o.ts ? JSON.stringify(o.ts) : null, o.refund_request ? JSON.stringify(o.refund_request) : null,
         o.subscriptionFromDate || null, o.subscriptionToDate || null,
+        o.scheduledActivationAt || null, o.activatedAt || null,
         o.created_at || new Date().toISOString(), o.paid_at || null, o.downloaded_at || null,
         JSON.stringify(extractOrderExtra(o)),
       ]
@@ -284,7 +287,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
    * Atomically claim and mark a pending/expired order paid inside one transaction.
    * Ensures concurrent Stripe webhooks and /api/order reconciliations never double-process.
    */
-  async function markOrderPaidAtomic(orderId, { paidAt, paymentIntent, email, customerName, licenses, ts, items, subscriptionFromDate, subscriptionToDate, code, stripeEventId, stripeEventType }) {
+  async function markOrderPaidAtomic(orderId, { paidAt, paymentIntent, email, customerName, licenses, ts, items, scheduledActivationAt, activatedAt, subscriptionFromDate, subscriptionToDate, code, stripeEventId, stripeEventType }) {
     return tx(async (c) => {
       if (stripeEventId) {
         const claim = await c.query(
@@ -304,7 +307,9 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
            ts = COALESCE($7::jsonb, ts),
            items = COALESCE($8::jsonb, items),
            subscription_from_date = COALESCE(orders.subscription_from_date, $9),
-           subscription_to_date = COALESCE(orders.subscription_to_date, $10)
+           subscription_to_date = COALESCE(orders.subscription_to_date, $10),
+           scheduled_activation_at = COALESCE(orders.scheduled_activation_at, $11),
+           activated_at = COALESCE(orders.activated_at, $12)
          WHERE id = $1 AND status IN ('pending', 'expired')
          RETURNING *`,
         [
@@ -312,6 +317,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
           JSON.stringify(licenses || []), ts ? JSON.stringify(ts) : null,
           Array.isArray(items) ? JSON.stringify(items) : null,
           subscriptionFromDate || null, subscriptionToDate || null,
+          scheduledActivationAt || null, activatedAt || null,
         ]
       );
       if (res.rowCount === 0) {
@@ -323,6 +329,28 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
       }
       return { updated: true, duplicateEvent: false, order: rowToOrder(res.rows[0]) };
     });
+  }
+
+  async function activateDueOrderAtomic(orderId, { scheduledActivationAt, activatedAt, items, subscriptionFromDate, subscriptionToDate }) {
+    const res = await getRuntime().query(
+      `UPDATE orders SET
+         scheduled_activation_at = COALESCE(orders.scheduled_activation_at, $2),
+         activated_at = COALESCE(orders.activated_at, $3),
+         items = COALESCE($4::jsonb, items),
+         subscription_from_date = COALESCE(orders.subscription_from_date, $5),
+         subscription_to_date = COALESCE(orders.subscription_to_date, $6)
+       WHERE id = $1 AND status IN ('paid', 'refund_requested')
+       RETURNING *`,
+      [
+        orderId,
+        scheduledActivationAt || null,
+        activatedAt || null,
+        Array.isArray(items) ? JSON.stringify(items) : null,
+        subscriptionFromDate || null,
+        subscriptionToDate || null,
+      ]
+    );
+    return res.rows[0] ? rowToOrder(res.rows[0]) : null;
   }
 
   async function claimStripeEventAndRun(eventId, eventType, fn) {
@@ -359,6 +387,10 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
       subscriptionToDate: ['subscription_to_date', v => v || null],
       subscription_from_date: ['subscription_from_date', v => v || null],
       subscription_to_date: ['subscription_to_date', v => v || null],
+      scheduledActivationAt: ['scheduled_activation_at', v => v || null],
+      activatedAt: ['activated_at', v => v || null],
+      scheduled_activation_at: ['scheduled_activation_at', v => v || null],
+      activated_at: ['activated_at', v => v || null],
       items: ['items', v => JSON.stringify(v || []), '::jsonb'],
       ts: ['ts', v => (v ? JSON.stringify(v) : null), '::jsonb'],
       refund_request: ['refund_request', v => (v ? JSON.stringify(v) : null), '::jsonb'],
@@ -866,6 +898,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     getOrderByToken,
     listOrders,
     markOrderPaidAtomic,
+    activateDueOrderAtomic,
     claimStripeEventAndRun,
     updateOrderFields,
     transitionTsStatusAtomic,

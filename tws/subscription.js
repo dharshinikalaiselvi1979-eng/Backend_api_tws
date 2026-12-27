@@ -75,17 +75,34 @@ function findRenewalStartIso(productId, startDate, existingCustomerOrders, exclu
   return bestIso;
 }
 
+const ACTIVATION_DELAY_HOURS = 72;
+
+function addHoursUtc(isoOrDate, hours) {
+  const start = parseValidDate(isoOrDate);
+  if (!start) return null;
+  const h = Number(hours);
+  if (!Number.isFinite(h)) return null;
+  return new Date(start.getTime() + h * 3600 * 1000).toISOString();
+}
+
+function computeScheduledActivationAt(paidAt, delayHours = ACTIVATION_DELAY_HOURS) {
+  return addHoursUtc(paidAt, delayHours);
+}
+
 function resolveItemDurationMonths(item) {
   if (item && Number.isInteger(item.durationMonths) && item.durationMonths >= 1 && item.durationMonths <= 12) {
     return item.durationMonths;
+  }
+  if (item && Number.isInteger(item.quantity) && item.quantity >= 1) {
+    return Math.min(12, item.quantity);
   }
   return 1;
 }
 
 /**
  * Compute per-product and order-level subscription dates from a verified `paidAt` timestamp.
- * Preserves existing item/order dates if already set (idempotent across Stripe webhook retries),
- * and extends safely from any existing active subscription end date on renewal purchases.
+ * Enforces the 72-hour (3-day) activation waiting period so waiting time never counts toward
+ * purchased calendar-month duration. Preserves existing dates on webhook retries.
  */
 function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCustomerOrders = []) {
   const list = Array.isArray(items) ? items : [];
@@ -93,23 +110,38 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCu
   if (!startDate) {
     return {
       items: list.map(it => Object.assign({}, it)),
+      scheduledActivationAt: existingOrder && existingOrder.scheduledActivationAt ? existingOrder.scheduledActivationAt : null,
+      activatedAt: existingOrder && existingOrder.activatedAt ? existingOrder.activatedAt : null,
       subscriptionFromDate: existingOrder && existingOrder.subscriptionFromDate ? existingOrder.subscriptionFromDate : null,
       subscriptionToDate: existingOrder && existingOrder.subscriptionToDate ? existingOrder.subscriptionToDate : null,
     };
   }
 
-  const startIso = startDate.toISOString();
+  const paidIso = startDate.toISOString();
+  const scheduledActivationIso = (existingOrder && existingOrder.scheduledActivationAt)
+    || computeScheduledActivationAt(paidIso, ACTIVATION_DELAY_HOURS)
+    || paidIso;
+  const scheduledActivationDate = parseValidDate(scheduledActivationIso) || startDate;
   const excludeId = existingOrder && existingOrder.id != null ? existingOrder.id : null;
   const nextItems = list.map(it => {
     const qty = Number.isInteger(it && it.quantity) && it.quantity >= 1 ? it.quantity : 1;
     const durationMonths = resolveItemDurationMonths(it);
     const hasExisting = Boolean(it && it.subscriptionFromDate && it.subscriptionToDate);
-    const renewalFrom = hasExisting ? null : findRenewalStartIso(it && it.id, startDate, existingCustomerOrders, excludeId);
-    const fromIso = hasExisting ? it.subscriptionFromDate : (renewalFrom || (it && it.subscriptionFromDate) || startIso);
+    const itemScheduledIso = (it && it.scheduledActivationAt) || scheduledActivationIso;
+    const itemScheduledDate = parseValidDate(itemScheduledIso) || scheduledActivationDate;
+    const renewalFrom = hasExisting ? null : findRenewalStartIso(it && it.id, itemScheduledDate, existingCustomerOrders, excludeId);
+    const renewalDate = parseValidDate(renewalFrom);
+    const baseFromIso = renewalDate && renewalDate.getTime() > itemScheduledDate.getTime()
+      ? renewalDate.toISOString()
+      : itemScheduledIso;
+    const fromIso = hasExisting ? it.subscriptionFromDate : ((it && it.subscriptionFromDate) || baseFromIso);
     const toIso = hasExisting ? it.subscriptionToDate : (addCalendarMonthsUtc(fromIso, durationMonths) || null);
+    const itemActivatedAt = (it && it.activatedAt) || null;
     return Object.assign({}, it, {
       quantity: qty,
       durationMonths,
+      scheduledActivationAt: itemScheduledIso,
+      activatedAt: itemActivatedAt,
       subscriptionFromDate: fromIso,
       subscriptionToDate: toIso,
     });
@@ -117,13 +149,18 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCu
 
   const existingFrom = existingOrder && existingOrder.subscriptionFromDate ? existingOrder.subscriptionFromDate : null;
   const existingTo = existingOrder && existingOrder.subscriptionToDate ? existingOrder.subscriptionToDate : null;
+  const existingScheduled = existingOrder && existingOrder.scheduledActivationAt ? existingOrder.scheduledActivationAt : null;
+  const existingActivated = existingOrder && existingOrder.activatedAt ? existingOrder.activatedAt : null;
 
   const fromCandidates = nextItems.map(it => it.subscriptionFromDate).filter(Boolean).sort();
   const toCandidates = nextItems.map(it => it.subscriptionToDate).filter(Boolean).sort();
+  const schedCandidates = nextItems.map(it => it.scheduledActivationAt).filter(Boolean).sort();
 
   return {
     items: nextItems,
-    subscriptionFromDate: existingFrom || fromCandidates[0] || startIso,
+    scheduledActivationAt: existingScheduled || schedCandidates[0] || scheduledActivationIso,
+    activatedAt: existingActivated || null,
+    subscriptionFromDate: existingFrom || fromCandidates[0] || scheduledActivationIso,
     subscriptionToDate: existingTo || (toCandidates.length ? toCandidates[toCandidates.length - 1] : null),
   };
 }
@@ -197,45 +234,142 @@ function matchesIndicatorQuery(query, product, item) {
 function normalizeOrderSubscriptions(order, nowInput = new Date()) {
   const o = order || {};
   const status = o.status || 'pending';
+  const nowDate = parseValidDate(nowInput) || new Date();
   const rawItems = Array.isArray(o.items) ? o.items : [];
   const hasPayment = status === 'paid' || status === 'refund_requested' || (status === 'refunded' && Boolean(o.paid_at));
+  const isRefunded = status === 'refunded';
+  const paidParsed = parseValidDate(o.paid_at);
+  const ordSchedFallback = hasPayment && o.scheduledActivationAt
+    ? (parseValidDate(o.scheduledActivationAt) ? parseValidDate(o.scheduledActivationAt).toISOString() : null)
+    : (hasPayment && paidParsed && o.subscriptionFromDate && Date.parse(o.subscriptionFromDate) > paidParsed.getTime()
+      ? computeScheduledActivationAt(paidParsed.toISOString(), ACTIVATION_DELAY_HOURS)
+      : null);
 
   const items = rawItems.map(it => {
     const qty = Number.isInteger(it && it.quantity) && it.quantity >= 1 ? it.quantity : 1;
     const dur = resolveItemDurationMonths(it);
     const fromRaw = hasPayment ? ((it && it.subscriptionFromDate) || o.subscriptionFromDate || null) : null;
     const toRaw = hasPayment ? ((it && it.subscriptionToDate) || o.subscriptionToDate || null) : null;
+    const schedRaw = hasPayment ? ((it && it.scheduledActivationAt) || ordSchedFallback || null) : null;
     const fromParsed = parseValidDate(fromRaw);
     const toParsed = parseValidDate(toRaw);
+    const schedParsed = parseValidDate(schedRaw);
     const itemFrom = fromParsed ? fromParsed.toISOString() : null;
     const itemTo = toParsed ? toParsed.toISOString() : null;
+    const itemSched = schedParsed ? schedParsed.toISOString() : itemFrom;
+    const persistedAct = !isRefunded && hasPayment && parseValidDate(it && it.activatedAt)
+      ? parseValidDate(it.activatedAt).toISOString()
+      : null;
+    const itemActivatedAt = persistedAct || (!isRefunded && hasPayment && itemFrom && nowDate.getTime() >= Date.parse(itemFrom) ? itemFrom : null);
     return Object.assign({}, it, {
       id: (it && it.id) || '',
       name: (it && it.name) || 'Product',
       quantity: qty,
       durationMonths: dur,
       amountCents: Number.isFinite(it && it.amountCents) ? it.amountCents : null,
+      scheduledActivationAt: itemSched,
+      activatedAt: itemActivatedAt,
       subscriptionFromDate: itemFrom,
       subscriptionToDate: itemTo,
-      subscriptionStatus: getSubscriptionStatus(status, itemFrom, itemTo, nowInput),
-      subscriptionActive: isSubscriptionActive(status, itemFrom, itemTo, nowInput),
+      subscriptionStatus: getSubscriptionStatus(status, itemFrom, itemTo, nowDate),
+      subscriptionActive: isSubscriptionActive(status, itemFrom, itemTo, nowDate),
     });
   });
 
   const itemFroms = items.map(x => x.subscriptionFromDate).filter(Boolean).sort();
   const itemTos = items.map(x => x.subscriptionToDate).filter(Boolean).sort();
+  const itemScheds = items.map(x => x.scheduledActivationAt).filter(Boolean).sort();
   const ordFromParsed = hasPayment ? parseValidDate(o.subscriptionFromDate || itemFroms[0] || null) : null;
   const ordToParsed = hasPayment ? parseValidDate(o.subscriptionToDate || (itemTos.length ? itemTos[itemTos.length - 1] : null) || null) : null;
+  const ordSchedParsed = hasPayment ? parseValidDate(o.scheduledActivationAt || itemScheds[0] || ordSchedFallback || (ordFromParsed ? ordFromParsed.toISOString() : null)) : null;
   const subscriptionFromDate = ordFromParsed ? ordFromParsed.toISOString() : null;
   const subscriptionToDate = ordToParsed ? ordToParsed.toISOString() : null;
+  const scheduledActivationAt = ordSchedParsed ? ordSchedParsed.toISOString() : null;
+  const persistedOrdAct = !isRefunded && hasPayment && parseValidDate(o.activatedAt)
+    ? parseValidDate(o.activatedAt).toISOString()
+    : null;
+  const activatedAt = persistedOrdAct || (!isRefunded && hasPayment && subscriptionFromDate && nowDate.getTime() >= Date.parse(subscriptionFromDate) ? subscriptionFromDate : null);
 
   return {
     items,
+    scheduledActivationAt,
+    activatedAt,
     subscriptionFromDate,
     subscriptionToDate,
-    subscriptionStatus: getSubscriptionStatus(status, subscriptionFromDate, subscriptionToDate, nowInput),
-    subscriptionActive: isSubscriptionActive(status, subscriptionFromDate, subscriptionToDate, nowInput),
+    subscriptionStatus: getSubscriptionStatus(status, subscriptionFromDate, subscriptionToDate, nowDate),
+    subscriptionActive: isSubscriptionActive(status, subscriptionFromDate, subscriptionToDate, nowDate),
   };
+}
+
+/**
+ * Automatically activate any paid subscriptions whose 72-hour waiting period has elapsed.
+ * Safe and idempotent across restarts and delayed background runs.
+ * Refunded, failed, and unpaid orders never activate.
+ */
+function activateDueSubscriptions(orders, nowInput = new Date()) {
+  const list = Array.isArray(orders) ? orders : [];
+  const nowDate = parseValidDate(nowInput) || new Date();
+  const nowMs = nowDate.getTime();
+  const activated = [];
+
+  for (const o of list) {
+    if (!o || (o.status !== 'paid' && o.status !== 'refund_requested')) continue;
+    const paidDate = parseValidDate(o.paid_at);
+    if (!paidDate) continue;
+
+    const items = Array.isArray(o.items) ? o.items : [];
+    const hasScheduledOrder = Boolean(o.scheduledActivationAt || o.subscriptionFromDate || items.some(it => it && (it.scheduledActivationAt || it.subscriptionFromDate)));
+    if (!hasScheduledOrder) continue;
+
+    const defaultSchedIso = o.scheduledActivationAt || o.subscriptionFromDate || computeScheduledActivationAt(paidDate.toISOString(), ACTIVATION_DELAY_HOURS);
+    let changed = false;
+    let newlyActivated = false;
+
+    const orderSchedBase = o.scheduledActivationAt || o.subscriptionFromDate || defaultSchedIso;
+    for (const it of items) {
+      if (!it) continue;
+      if (!it.scheduledActivationAt && orderSchedBase) {
+        it.scheduledActivationAt = orderSchedBase;
+        changed = true;
+      }
+      const targetFrom = parseValidDate(it.subscriptionFromDate || it.scheduledActivationAt || orderSchedBase);
+      if (!targetFrom) continue;
+      if (!it.subscriptionFromDate) {
+        it.subscriptionFromDate = targetFrom.toISOString();
+        changed = true;
+      }
+      if (!it.subscriptionToDate && it.subscriptionFromDate) {
+        it.subscriptionToDate = addCalendarMonthsUtc(it.subscriptionFromDate, resolveItemDurationMonths(it));
+        changed = true;
+      }
+      if (nowMs >= targetFrom.getTime() && !it.activatedAt) {
+        it.activatedAt = targetFrom.toISOString();
+        changed = true;
+        newlyActivated = true;
+      }
+    }
+
+    if (!o.scheduledActivationAt && orderSchedBase) {
+      o.scheduledActivationAt = orderSchedBase;
+      changed = true;
+    }
+    const ordTargetFrom = parseValidDate(o.subscriptionFromDate || o.scheduledActivationAt || orderSchedBase);
+    if (ordTargetFrom) {
+      if (!o.subscriptionFromDate) {
+        o.subscriptionFromDate = ordTargetFrom.toISOString();
+        changed = true;
+      }
+      if (nowMs >= ordTargetFrom.getTime() && !o.activatedAt) {
+        o.activatedAt = ordTargetFrom.toISOString();
+        changed = true;
+        newlyActivated = true;
+      }
+    }
+
+    if (changed) activated.push({ order: o, newlyActivated });
+  }
+
+  return { activated, checked: list.length };
 }
 
 /**
@@ -281,12 +415,14 @@ function auditAndBackfillOrders(orders, { apply = false } = {}) {
     const computed = buildOrderSubscriptions(items, paidDate.toISOString(), o, prior);
     if (apply) {
       o.items = computed.items;
+      if (!parseValidDate(o.scheduledActivationAt) && computed.scheduledActivationAt) o.scheduledActivationAt = computed.scheduledActivationAt;
       if (!parseValidDate(o.subscriptionFromDate) && computed.subscriptionFromDate) o.subscriptionFromDate = computed.subscriptionFromDate;
       if (!parseValidDate(o.subscriptionToDate) && computed.subscriptionToDate) o.subscriptionToDate = computed.subscriptionToDate;
     }
     summary.backfilled.push({
       id: o.id,
       status: o.status,
+      scheduledActivationAt: computed.scheduledActivationAt,
       subscriptionFromDate: computed.subscriptionFromDate,
       subscriptionToDate: computed.subscriptionToDate,
     });
@@ -295,6 +431,9 @@ function auditAndBackfillOrders(orders, { apply = false } = {}) {
 }
 
 module.exports = {
+  ACTIVATION_DELAY_HOURS,
+  addHoursUtc,
+  computeScheduledActivationAt,
   addCalendarMonthsUtc,
   buildOrderSubscriptions,
   resolveItemDurationMonths,
@@ -305,5 +444,6 @@ module.exports = {
   resolveAllowedActiveSessions,
   matchesIndicatorQuery,
   normalizeOrderSubscriptions,
+  activateDueSubscriptions,
   auditAndBackfillOrders,
 };

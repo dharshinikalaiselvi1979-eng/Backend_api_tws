@@ -90,7 +90,7 @@ function verifyAccessToken(raw, secret) {
 }
 
 module.exports = function registerCustomerApi(app, ctx) {
-  const { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser } = ctx;
+  const { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser, processDueActivations } = ctx;
 
   if (!Array.isArray(db.customerSessions)) db.customerSessions = [];
 
@@ -191,6 +191,7 @@ module.exports = function registerCustomerApi(app, ctx) {
 
   async function loadCustomerOrders(user) {
     if (!user) return [];
+    if (processDueActivations) await processDueActivations();
     const list = pg ? await pg.listOrders() : (db.orders || []);
     const emailLower = String(user.email || '').toLowerCase();
     return list.filter(o => (

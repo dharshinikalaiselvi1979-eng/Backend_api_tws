@@ -303,20 +303,38 @@ async function run() {
     });
     ok(wh1Dup.status === 200, 'Duplicate Stripe webhook safely acknowledged (200)');
 
-    // Wait briefly for async mail queue
+    // Verify pending state during 72h wait, then advance past 72h so automatic activation sends Pack Ready email
     const sleep = ms => new Promise(r => setTimeout(r, ms));
+    await sleep(150);
+    const preActMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
+    const placedMail = preActMails.find(p => /Order Has Been Received/i.test(p.subject || ''));
+    const placedCount = preActMails.filter(p => /Order Has Been Received/i.test(p.subject || '')).length;
+    const preActPackCount = preActMails.filter(p => /Product Pack Is Ready/i.test(p.subject || '')).length;
+
+    const memPreOrd1 = app._db.orders.find(x => x.id === oid1);
+    const agedPrePaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
+    const agedPreSched = subMod.computeScheduledActivationAt(agedPrePaid);
+    memPreOrd1.paid_at = agedPrePaid;
+    memPreOrd1.scheduledActivationAt = agedPreSched;
+    memPreOrd1.subscriptionFromDate = agedPreSched;
+    memPreOrd1.items.forEach(it => {
+      it.scheduledActivationAt = agedPreSched;
+      it.subscriptionFromDate = agedPreSched;
+      it.subscriptionToDate = subMod.addCalendarMonthsUtc(agedPreSched, it.durationMonths || 1);
+    });
+    memPreOrd1.subscriptionToDate = memPreOrd1.items.map(i => i.subscriptionToDate).sort().pop();
+    await app.processDueActivations();
+
     for (let i = 0; i < 40 && !smtpInbox.some(m => m.to.includes('trader@example.com') && /Pack Is Ready/i.test(m.raw.toString('utf8'))); i++) {
       await sleep(50);
     }
 
     const parsedMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
-    const placedMail = parsedMails.find(p => /Order Has Been Received/i.test(p.subject || ''));
     const packMail = parsedMails.find(p => /Product Pack Is Ready/i.test(p.subject || ''));
-    const placedCount = parsedMails.filter(p => /Order Has Been Received/i.test(p.subject || '')).length;
     ok(placedCount === 1 && placedMail && /Subscription/i.test((placedMail.text || '') + (placedMail.html || ''))
-      && packMail && Array.isArray(packMail.attachments)
+      && preActPackCount === 0 && packMail && Array.isArray(packMail.attachments)
       && packMail.attachments.some(a => a.filename === 'order-flow-mastery.zip'),
-      'Mock SMTP receives exactly 1 Order Confirmation (with subscription dates) and 1 Pack Ready ZIP email (duplicate suppressed)');
+      'Mock SMTP receives exactly 1 Order Confirmation (with subscription dates) and 1 Pack Ready ZIP email after 72h activation (duplicate suppressed)');
 
     // 5. Existing customer renewal Order 2 -> Customer, Admin, Nathan dashboards + Logout/Login persistence
     const chk2 = await fetch(B + '/api/checkout', {

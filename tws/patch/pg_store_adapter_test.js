@@ -50,8 +50,9 @@ function makeFakePgPool() {
         receipt_url: params[15], refund_id: params[16], refund_reason: params[17], admin_note: params[18],
         last_payment_error: params[19], items: JSON.parse(params[20]), licenses: JSON.parse(params[21]),
         ts: params[22] ? JSON.parse(params[22]) : null, refund_request: params[23] ? JSON.parse(params[23]) : null,
-        subscription_from_date: params[24], subscription_to_date: params[25], created_at: params[26],
-        paid_at: params[27], downloaded_at: params[28], extra: JSON.parse(params[29]),
+        subscription_from_date: params[24], subscription_to_date: params[25],
+        scheduled_activation_at: params[26], activated_at: params[27],
+        created_at: params[28], paid_at: params[29], downloaded_at: params[30], extra: JSON.parse(params[31]),
       };
       tables.orders.set(row.id, row);
       return { rows: [row], rowCount: 1 };
@@ -61,7 +62,7 @@ function makeFakePgPool() {
       return { rows: r ? [r] : [], rowCount: r ? 1 : 0 };
     }
     if (/^UPDATE orders SET status = 'paid'/.test(s)) {
-      const [orderId, paidAt, paymentIntent, email, customerName, licensesJson, tsJson, itemsJson, subFrom, subTo] = params;
+      const [orderId, paidAt, paymentIntent, email, customerName, licensesJson, tsJson, itemsJson, subFrom, subTo, schedAct, actAt] = params;
       const r = tables.orders.get(orderId);
       if (!r || !['pending', 'expired'].includes(r.status)) return { rows: [], rowCount: 0 };
       const updated = Object.assign({}, r, {
@@ -72,6 +73,22 @@ function makeFakePgPool() {
         customer_name: customerName,
         licenses: JSON.parse(licensesJson),
         ts: tsJson ? JSON.parse(tsJson) : r.ts,
+        items: itemsJson ? JSON.parse(itemsJson) : r.items,
+        subscription_from_date: r.subscription_from_date || subFrom || null,
+        subscription_to_date: r.subscription_to_date || subTo || null,
+        scheduled_activation_at: r.scheduled_activation_at || schedAct || null,
+        activated_at: r.activated_at || actAt || null,
+      });
+      tables.orders.set(orderId, updated);
+      return { rows: [updated], rowCount: 1 };
+    }
+    if (/^UPDATE orders SET scheduled_activation_at = COALESCE/.test(s)) {
+      const [orderId, schedAct, actAt, itemsJson, subFrom, subTo] = params;
+      const r = tables.orders.get(orderId);
+      if (!r || !['paid', 'refund_requested'].includes(r.status)) return { rows: [], rowCount: 0 };
+      const updated = Object.assign({}, r, {
+        scheduled_activation_at: r.scheduled_activation_at || schedAct || null,
+        activated_at: r.activated_at || actAt || null,
         items: itemsJson ? JSON.parse(itemsJson) : r.items,
         subscription_from_date: r.subscription_from_date || subFrom || null,
         subscription_to_date: r.subscription_to_date || subTo || null,
@@ -185,8 +202,20 @@ async function run() {
     email: 'buyer@example.com', customerName: 'Buyer',
     licenses: [{ id: 'order-flow-mastery', name: 'Order Flow', key: 'AAAA-BBBB-CCCC-DDDD' }],
     ts: { status: 'awaiting_id', id: '', submitted_at: null, decided_at: null, note: '', history: [] },
+    scheduledActivationAt: '2026-12-18T10:00:00.000Z',
+    activatedAt: null,
+    subscriptionFromDate: '2026-12-18T10:00:00.000Z',
+    subscriptionToDate: '2027-01-18T10:00:00.000Z',
     code: 'SAVE10', stripeEventId: 'evt_1', stripeEventType: 'checkout.session.completed',
   });
+  const actPg = await pg.activateDueOrderAtomic(104, {
+    scheduledActivationAt: '2026-12-18T10:00:00.000Z',
+    activatedAt: '2026-12-18T10:00:00.000Z',
+    items: [{ id: 'order-flow-mastery', quantity: 1, scheduledActivationAt: '2026-12-18T10:00:00.000Z', activatedAt: '2026-12-18T10:00:00.000Z', subscriptionFromDate: '2026-12-18T10:00:00.000Z', subscriptionToDate: '2027-01-18T10:00:00.000Z' }],
+    subscriptionFromDate: '2026-12-18T10:00:00.000Z',
+    subscriptionToDate: '2027-01-18T10:00:00.000Z',
+  });
+  ok(actPg && actPg.scheduledActivationAt === '2026-12-18T10:00:00.000Z' && actPg.activatedAt === '2026-12-18T10:00:00.000Z', 'activateDueOrderAtomic persists scheduledActivationAt and activatedAt in Postgres');
   const p2 = await pg.markOrderPaidAtomic(104, {
     paidAt: new Date().toISOString(), paymentIntent: 'pi_pg_1',
     email: 'buyer@example.com', customerName: 'Buyer',

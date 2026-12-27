@@ -436,6 +436,8 @@ const SCHEMA_STATEMENTS = [
   `ALTER TABLE discount_codes ADD COLUMN IF NOT EXISTS starts_at TIMESTAMPTZ`,
   `ALTER TABLE discount_codes ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ`,
   `ALTER TABLE orders ADD COLUMN IF NOT EXISTS original_amount INTEGER`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS scheduled_activation_at TIMESTAMPTZ`,
+  `ALTER TABLE orders ADD COLUMN IF NOT EXISTS activated_at TIMESTAMPTZ`,
 
   `CREATE TABLE IF NOT EXISTS customer_sessions (
     id TEXT PRIMARY KEY,
