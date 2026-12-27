@@ -312,6 +312,22 @@ async function run() {
     const preActPackCount = preActMails.filter(p => /Product Pack Is Ready/i.test(p.subject || '')).length;
 
     const memPreOrd1 = app._db.orders.find(x => x.id === oid1);
+    const fmtUtcMail = iso => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
+    const origPaidMailStr = fmtUtcMail(memPreOrd1.paid_at);
+    const origActMailStr = fmtUtcMail(memPreOrd1.scheduledActivationAt);
+    const origExpMailStr = fmtUtcMail(memPreOrd1.subscriptionToDate);
+    const placedBodyAll = placedMail ? ((placedMail.text || '') + '\n' + (placedMail.html || '')) : '';
+    const waitNoticeExact = 'Your subscription will be activated within 3 days (72 hours) of successful payment. Your subscription period will begin only after activation. These initial 3 days will not be counted towards your subscription duration.';
+    ok(placedCount === 1
+      && placedBodyAll.includes(waitNoticeExact)
+      && placedBodyAll.includes(origPaidMailStr)
+      && placedBodyAll.includes(origActMailStr)
+      && placedBodyAll.includes(origExpMailStr)
+      && placedBodyAll.includes('6 calendar months')
+      && placedBodyAll.includes('4 calendar months')
+      && preActPackCount === 0,
+      'Order confirmation email displays exact 72-hour waiting notice, payment timestamp, +72h activation timestamp, duration, and activation-based expiry matching DB records');
+
     const agedPrePaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
     const agedPreSched = subMod.computeScheduledActivationAt(agedPrePaid);
     memPreOrd1.paid_at = agedPrePaid;

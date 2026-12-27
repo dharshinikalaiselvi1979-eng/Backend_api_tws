@@ -260,23 +260,36 @@ const shortDate = v => new Date(v || Date.now()).toLocaleDateString('en-US', { m
 const fmtSubUtc = iso => {
   if (!iso) return '';
   const d = new Date(iso);
-  return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric', timeZone: 'UTC' }) + ' UTC';
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
 };
 const buildSubEmailMeta = o => {
   const norm = subscriptionMod.normalizeOrderSubscriptions(o);
   const paidMs = o && o.paid_at ? Date.parse(o.paid_at) : NaN;
   const fromMs = norm.subscriptionFromDate ? Date.parse(norm.subscriptionFromDate) : NaN;
+  const durParts = norm.items.map(it => {
+    const d = Number(it.durationMonths || 1);
+    const label = d === 1 ? '1 calendar month' : `${d} calendar months`;
+    return norm.items.length > 1 ? `${it.name}: ${label}` : label;
+  });
   return {
+    paymentDateTime: fmtSubUtc(o && (o.paid_at || o.created_at)),
+    expectedActivation: fmtSubUtc(norm.scheduledActivationAt || norm.subscriptionFromDate),
+    subscriptionDuration: durParts.join(' · '),
     subscriptionFrom: fmtSubUtc(norm.subscriptionFromDate),
     subscriptionTo: fmtSubUtc(norm.subscriptionToDate),
     isRenewal: !Number.isNaN(paidMs) && !Number.isNaN(fromMs) && fromMs > paidMs + 1000,
-    subscriptionItems: norm.items.map(it => ({
-      name: it.name,
-      quantity: it.quantity,
-      durationMonths: it.durationMonths,
-      subscriptionFrom: fmtSubUtc(it.subscriptionFromDate),
-      subscriptionTo: fmtSubUtc(it.subscriptionToDate),
-    })),
+    subscriptionItems: norm.items.map(it => {
+      const d = Number(it.durationMonths || 1);
+      return {
+        name: it.name,
+        quantity: it.quantity,
+        durationMonths: d,
+        durationLabel: d === 1 ? '1 calendar month' : `${d} calendar months`,
+        expectedActivation: fmtSubUtc(it.scheduledActivationAt || it.subscriptionFromDate),
+        subscriptionFrom: fmtSubUtc(it.subscriptionFromDate),
+        subscriptionTo: fmtSubUtc(it.subscriptionToDate),
+      };
+    }),
   };
 };
 const activeBaseUrl = o => {

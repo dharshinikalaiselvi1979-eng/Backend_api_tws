@@ -43,14 +43,18 @@ Thank you for visiting Trader WorkStation.<br>
   const cardLine = (o.cardBrand && o.cardLast4) ? `${o.cardBrand} ending in ${o.cardLast4}` : (o.cardBrand || '');
   const txRef = o.transactionId || o.paymentIntent || '';
   const keys = Array.isArray(o.licenseKeys) ? o.licenseKeys.filter(Boolean) : [];
+  const payDateTime = o.paymentDateTime || '';
+  const expectedAct = o.expectedActivation || o.subscriptionFrom || '';
+  const subDuration = o.subscriptionDuration || '';
   const subFrom = o.subscriptionFrom || '';
   const subTo = o.subscriptionTo || '';
   const subItems = Array.isArray(o.subscriptionItems) ? o.subscriptionItems.filter(it => it && (it.subscriptionFrom || it.subscriptionTo)) : [];
+  const waitingNotice = 'Your subscription will be activated within 3 days (72 hours) of successful payment. Your subscription period will begin only after activation. These initial 3 days will not be counted towards your subscription duration.';
   const nextInfo = o.isRenewal
-    ? "Your subscription extension has been queued from your existing end date so zero days are lost. Your access details are ready on your order page."
-    : "Your subscription is now active and your digital access is ready on your order page.";
+    ? 'Your payment is confirmed. Your subscription activation is scheduled after the 72-hour waiting period (or queued onto your existing active end date so zero days are lost). All subscription dates and downloads remain visible on your order page.'
+    : 'Once your subscription is activated after the 72-hour waiting period, your purchased duration begins from the activation timestamp and your digital access unlocks automatically on your order page.';
   const subject = `${o.isRenewal ? 'Your Trader WorkStation Subscription Renewed & Order Has Been Received' : 'Your Trader WorkStation Order Has Been Received'} – ${ordNo}`;
-  const preheader = o.isRenewal ? 'Your subscription renewal and payment are confirmed.' : 'Your order, payment, and subscription access are confirmed.';
+  const preheader = o.isRenewal ? 'Your subscription order and payment are confirmed (72-hour activation notice included).' : 'Your payment is confirmed. Your subscription activates within 72 hours and duration begins after activation.';
 
   const headerHtml = S.brandHeader(d, {
     badgeText: 'ORDER RECEIVED',
@@ -82,13 +86,20 @@ ${S.pill(ordStatus, 'green')}
 </table>
 </td></tr>
 
+<tr><td style="padding-bottom:16px;">
+${S.calloutBox({ title: 'SUBSCRIPTION ACTIVATION NOTICE (72 HOURS)', text: waitingNotice, toneName: 'blue' })}
+</td></tr>
+
 <tr><td style="padding-bottom:18px;">
 ${S.detailsTable('ORDER SUMMARY', [
   ['Order number', ordNo, null, 'mono'],
   ['Product', prod],
   ['Order date', ordDate],
+  payDateTime ? ['Payment date & time', payDateTime] : null,
+  expectedAct ? ['Expected activation (+72h)', expectedAct, 'green'] : null,
+  subDuration ? ['Subscription duration', subDuration] : null,
   subFrom ? ['Subscription From', subFrom, 'green'] : null,
-  subTo ? ['Subscription To', subTo, 'green'] : null,
+  subTo ? ['Expected expiry (Subscription To)', subTo, 'green'] : null,
   ['Order status', ordStatus, 'green'],
   ['Payment status', payStatus, 'green'],
   cardLine ? ['Payment method', cardLine] : null,
@@ -97,9 +108,9 @@ ${S.detailsTable('ORDER SUMMARY', [
 </td></tr>
 
 ${subItems.length > 1 ? `<tr><td style="padding-bottom:18px;">
-${S.detailsTable('PRODUCT SUBSCRIPTION PERIODS', subItems.map((it) => [
-  `${it.name} (Qty ${it.quantity} · ${it.durationMonths} mo)`,
-  `${it.subscriptionFrom || '—'} → ${it.subscriptionTo || '—'}`,
+${S.detailsTable('PRODUCT SUBSCRIPTION SCHEDULE', subItems.map((it) => [
+  `${it.name} (Qty ${it.quantity} · ${it.durationLabel || `${it.durationMonths} calendar month${it.durationMonths > 1 ? 's' : ''}`})`,
+  `Activation: ${it.expectedActivation || it.subscriptionFrom || '—'} · Expiry: ${it.subscriptionTo || '—'}`,
 ]))}
 </td></tr>` : ''}
 
@@ -123,16 +134,23 @@ Thank you for shopping with Trader WorkStation.<br>
 
   const text = S.buildPlainText({
     greeting: `Hello ${d.customerName},`,
-    intro: ["Thank you for your order with Trader WorkStation. Your payment was successful and we've received your order."],
+    intro: ["Thank you for your order with Trader WorkStation. Your payment was successful and we've received your order.", waitingNotice],
     sections: [
+      {
+        heading: 'SUBSCRIPTION ACTIVATION NOTICE',
+        lines: [waitingNotice],
+      },
       {
         heading: 'ORDER SUMMARY',
         lines: [
           `- Order number: ${ordNo}`,
           `- Product: ${prod}`,
           `- Order date: ${ordDate}`,
+          payDateTime ? `- Payment date & time: ${payDateTime}` : null,
+          expectedAct ? `- Expected activation (+72h): ${expectedAct}` : null,
+          subDuration ? `- Subscription duration: ${subDuration}` : null,
           subFrom ? `- Subscription From: ${subFrom}` : null,
-          subTo ? `- Subscription To: ${subTo}` : null,
+          subTo ? `- Expected expiry (Subscription To): ${subTo}` : null,
           `- Order status: ${ordStatus}`,
           `- Payment status: ${payStatus}`,
           cardLine ? `- Payment method: ${cardLine}` : null,
@@ -141,8 +159,8 @@ Thank you for shopping with Trader WorkStation.<br>
         ].filter(Boolean),
       },
       subItems.length > 1 ? {
-        heading: 'PRODUCT SUBSCRIPTION PERIODS',
-        lines: subItems.map((it) => `- ${it.name} (Qty ${it.quantity}, ${it.durationMonths} mo): ${it.subscriptionFrom || '—'} to ${it.subscriptionTo || '—'}`),
+        heading: 'PRODUCT SUBSCRIPTION SCHEDULE',
+        lines: subItems.map((it) => `- ${it.name} (Qty ${it.quantity}, ${it.durationLabel || `${it.durationMonths} calendar month${it.durationMonths > 1 ? 's' : ''}`}): Activation ${it.expectedActivation || it.subscriptionFrom || '—'} -> Expiry ${it.subscriptionTo || '—'}`),
       } : null,
       keys.length ? {
         heading: 'Licence keys',
