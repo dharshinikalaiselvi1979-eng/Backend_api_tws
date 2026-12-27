@@ -798,14 +798,24 @@ async function run() {
     const contactHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'contact.html'), 'utf8');
     const privacyHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'privacy.html'), 'utf8');
     const termsHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'terms.html'), 'utf8');
-    ok(contactHtmlText.includes('mailto:traderworkstation.com@gmail.com')
-      && privacyHtmlText.includes('mailto:traderworkstation.com@gmail.com')
-      && termsHtmlText.includes('mailto:traderworkstation.com@gmail.com')
-      && cosmicRocketJs.includes('mailto:traderworkstation.com@gmail.com')
+    const aboutHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'about.html'), 'utf8');
+    const refundHtmlText = fs.readFileSync(path.join(twsDir, 'public', 'refund-policy.html'), 'utf8');
+    const gmailComposeUrl = 'https://mail.google.com/mail/?view=cm&fs=1&to=traderworkstation.com%40gmail.com';
+    const hasNoMailto = s => !/mailto:/i.test(s);
+    ok(contactHtmlText.includes(gmailComposeUrl)
+      && contactHtmlText.includes(gmailComposeUrl + '&su=Privacy%20request')
+      && privacyHtmlText.includes(gmailComposeUrl)
+      && termsHtmlText.includes(gmailComposeUrl)
+      && aboutHtmlText.includes(gmailComposeUrl)
+      && refundHtmlText.includes(gmailComposeUrl)
+      && cosmicRocketJs.includes(gmailComposeUrl)
+      && cosmicRocketJs.includes("props.target = '_blank'")
+      && hasNoMailto(contactHtmlText) && hasNoMailto(privacyHtmlText) && hasNoMailto(termsHtmlText)
+      && hasNoMailto(aboutHtmlText) && hasNoMailto(refundHtmlText) && hasNoMailto(cosmicRocketJs)
       && !contactHtmlText.includes('[SUPPORT EMAIL]')
       && !privacyHtmlText.includes('[SUPPORT EMAIL]')
       && !termsHtmlText.includes('[SUPPORT EMAIL]'),
-      'Contact, legal pages, and shared footer display clickable traderworkstation.com@gmail.com with zero [SUPPORT EMAIL] placeholders');
+      'Contact, legal pages, and shared footer open traderworkstation.com@gmail.com in Gmail Compose in a new tab with zero mailto links');
 
     // Verify Admin & Nathan shared Orders UI columns, Subscription From/To display, and removal of active Customer IDs
     const adminJsText = fs.readFileSync(path.join(twsDir, 'public', 'admin.js'), 'utf8');
