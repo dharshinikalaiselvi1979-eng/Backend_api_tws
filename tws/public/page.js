@@ -383,20 +383,6 @@
             priceBox.appendChild(h('div', { class: 'plan-total-amount', text: T.money(full - save) }));
           }
           show();
-      var gridNode = $(gridSel);
-      var actDisc = all[0] && Number(all[0].discountPercent || 0) > 0 ? all[0] : null;
-      if (gridNode && actDisc) {
-        var existingBan = document.getElementById('twsActiveDiscountBanner');
-        if (!existingBan) {
-          existingBan = h('div', {
-            id: 'twsActiveDiscountBanner',
-            class: 'msg ok',
-            style: 'margin-bottom:18px;padding:12px 16px;border-radius:12px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px'
-          }, h('strong', { text: 'Active Storewide Offer: −' + actDisc.discountPercent + '% OFF (' + (actDisc.discountCode || 'AUTO') + ')' }),
-             h('span', { text: 'Applied automatically to all eligible products — no promo code needed at checkout.' }));
-          gridNode.parentNode.insertBefore(existingBan, gridNode);
-        }
-      }
           return h('article', { class: 'plan-card sub-tier-galaxy' },
             h('h3', { class: 'plan-dur-heading', text: c.name }),
             h('ul', { class: 'plan-benefits' }, items.map(function (p) { return h('li', { text: p.name }); })),
