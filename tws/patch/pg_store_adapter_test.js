@@ -210,6 +210,29 @@ function makeFakePgPool() {
       }
       return { rows: Array.from(grp.entries()).map(([indicator_code, n]) => ({ indicator_code, n })), rowCount: grp.size };
     }
+    if (/^SELECT DISTINCT user_id, LOWER\(indicator_code\) AS indicator_code FROM indicator_sessions$/.test(s)) {
+      const grp = new Set();
+      const rows = [];
+      for (const r of tables.indicator_sessions) {
+        const k = `${r.user_id}|${String(r.indicator_code || '').toLowerCase()}`;
+        if (!grp.has(k)) { grp.add(k); rows.push({ user_id: r.user_id, indicator_code: String(r.indicator_code || '').toLowerCase() }); }
+      }
+      return { rows, rowCount: rows.length };
+    }
+    if (/^SELECT id FROM users WHERE id = \$1 FOR UPDATE$/.test(s)) {
+      return { rows: [{ id: params[0] }], rowCount: 1 };
+    }
+    if (/^DELETE FROM indicator_sessions WHERE user_id = \$1 AND indicator_code = \$2 AND customer_id = \$3 RETURNING \*$/.test(s)) {
+      const removed = [];
+      for (let i = tables.indicator_sessions.length - 1; i >= 0; i--) {
+        const r = tables.indicator_sessions[i];
+        if (r.user_id === params[0] && String(r.indicator_code).toLowerCase() === String(params[1]).toLowerCase() && r.customer_id === params[2]) {
+          tables.indicator_sessions.splice(i, 1);
+          removed.push(r);
+        }
+      }
+      return { rows: removed, rowCount: removed.length };
+    }
     throw new Error('Unhandled SQL in mock pool: ' + s);
   }
 
@@ -365,8 +388,12 @@ async function run() {
   );
   const byUserMap = await pg.countIndicatorSessionsByUser(42);
   const singleIndCount = await pg.countIndicatorSessions(42, 'ORDER-FLOW-MASTERY');
-  ok(byUserMap['order-flow-mastery'] === 2 && byUserMap['vwap-pro'] === 1 && !byUserMap['crypto-market-structure'] && singleIndCount === 2,
-    'pgStore.countIndicatorSessionsByUser and countIndicatorSessions isolate counts per user and indicator');
+  const pairsList = await pg.listIndicatorSessionPairs();
+  const deact42 = await pg.deactivateIndicatorSessionAtomic({ userId: 42, indicatorCode: 'order-flow-mastery', customerId: 'C1' });
+  const deactOther = await pg.deactivateIndicatorSessionAtomic({ userId: 42, indicatorCode: 'order-flow-mastery', customerId: 'OTHER' });
+  ok(byUserMap['order-flow-mastery'] === 2 && byUserMap['vwap-pro'] === 1 && !byUserMap['crypto-market-structure'] && singleIndCount === 2
+    && pairsList.length === 3 && deact42.removed === true && deact42.activeSessions === 1 && deactOther.removed === false,
+    'pgStore.countIndicatorSessionsByUser, countIndicatorSessions, listIndicatorSessionPairs, and deactivateIndicatorSessionAtomic isolate by user and indicator');
 
   assert.strictEqual(failed, 0);
   console.log(`\nPG Adapter tests: ${passed} passed, ${failed} failed`);

@@ -149,6 +149,39 @@ function connectSignalRWs(port, connToken, bearerToken) {
   });
 }
 
+function probeWsUpgradeStatus(port, urlPath, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection(port, '127.0.0.1');
+    const key = crypto.randomBytes(16).toString('base64');
+    let raw = '';
+    let done = false;
+    const finish = (code) => { if (!done) { done = true; try { sock.destroy(); } catch { } resolve(code); } };
+    sock.on('connect', () => {
+      const lines = [
+        `GET ${urlPath} HTTP/1.1`,
+        `Host: 127.0.0.1:${port}`,
+        'Upgrade: websocket',
+        'Connection: Upgrade',
+        `Sec-WebSocket-Key: ${key}`,
+        'Sec-WebSocket-Version: 13',
+      ];
+      for (const [k, v] of Object.entries(headers || {})) lines.push(`${k}: ${v}`);
+      lines.push('', '');
+      sock.write(lines.join('\r\n'));
+    });
+    sock.on('data', chunk => {
+      raw += chunk.toString('utf8');
+      const idx = raw.indexOf('\r\n');
+      if (idx > 0) {
+        const m = raw.slice(0, idx).match(/^HTTP\/\d\.\d\s+(\d{3})/);
+        finish(m ? Number(m[1]) : 0);
+      }
+    });
+    sock.on('error', e => { if (!done) reject(e); });
+    setTimeout(() => finish(0), 2500);
+  });
+}
+
 async function run() {
   // ---- PART A: PostgreSQL Atomic Indicator Sessions Unit Tests ----
   {
@@ -199,6 +232,29 @@ async function run() {
           const existed = indSessions.delete(params[0]);
           return { rows: [], rowCount: existed ? 1 : 0 };
         }
+        if (/^DELETE FROM indicator_sessions WHERE user_id = \$1 AND indicator_code = \$2 AND customer_id = \$3 RETURNING \*$/.test(s)) {
+          const removed = [];
+          for (const [k, v] of indSessions.entries()) {
+            if (v.user_id === params[0] && v.indicator_code === params[1] && v.customer_id === params[2]) {
+              indSessions.delete(k);
+              removed.push(v);
+            }
+          }
+          return { rows: removed, rowCount: removed.length };
+        }
+        if (/^SELECT COUNT\(\*\)::INTEGER AS n FROM indicator_sessions WHERE user_id = \$1 AND indicator_code = \$2$/.test(s)) {
+          const n = Array.from(indSessions.values()).filter(r => r.user_id === params[0] && r.indicator_code === params[1]).length;
+          return { rows: [{ n }], rowCount: 1 };
+        }
+        if (/^SELECT DISTINCT user_id, LOWER\(indicator_code\) AS indicator_code FROM indicator_sessions$/.test(s)) {
+          const seen = new Set();
+          const out = [];
+          for (const r of indSessions.values()) {
+            const k = `${r.user_id}|${String(r.indicator_code || '').toLowerCase()}`;
+            if (!seen.has(k)) { seen.add(k); out.push({ user_id: r.user_id, indicator_code: String(r.indicator_code || '').toLowerCase() }); }
+          }
+          return { rows: out, rowCount: out.length };
+        }
         if (/^DELETE FROM indicator_sessions WHERE user_id = \$1 AND indicator_code = ANY/.test(s)) {
           let removed = 0;
           for (const [k, v] of indSessions.entries()) {
@@ -225,11 +281,16 @@ async function run() {
       'PG atomic activateIndicatorSession prevents duplicate customer IDs and enforces session limit');
 
     const k1 = await pgStore.activateKillIndicatorSessionAtomic({ userId: 20, indicatorCode: 'order-flow-mastery', customerId: 'CUST-B', maxAllowed: 1, connectionId: 'conn_b' });
+    const pairsBefore = await pgStore.listIndicatorSessionPairs();
+    const deactA = await pgStore.deactivateIndicatorSessionAtomic({ userId: 20, indicatorCode: 'order-flow-mastery', customerId: 'CUST-B' });
+    const pairsAfter = await pgStore.listIndicatorSessionPairs();
+    await pgStore.activateIndicatorSessionAtomic({ userId: 20, indicatorCode: 'order-flow-mastery', customerId: 'CUST-C', maxAllowed: 1 });
     const listAfterKill = await pgStore.listIndicatorSessions(20, 'order-flow-mastery');
     const cleared = await pgStore.clearIndicatorSessionsForUser(20, ['order-flow-mastery']);
     ok(k1.ok && k1.killedSession && k1.killedSession.customerId === 'CUST-A' && k1.killedSession.connectionId === 'conn_a'
-      && listAfterKill.length === 1 && listAfterKill[0].customerId === 'CUST-B' && cleared === 1,
-      'PG atomic activateKillIndicatorSession replaces first session atomically without duplicates');
+      && pairsBefore.length === 1 && deactA.ok && deactA.removed === true && deactA.activeSessions === 0 && pairsAfter.length === 0
+      && listAfterKill.length === 1 && listAfterKill[0].customerId === 'CUST-C' && cleared === 1,
+      'PG atomic activateKillIndicatorSession, deactivateIndicatorSession, and pair listing work cleanly without duplicates');
   }
 
   // ---- PART B: Full HTTP + Google OAuth + Real SignalR WebSocket Integration Tests ----
@@ -496,6 +557,91 @@ async function run() {
       && gCodeLogin.s === 200 && gCodeLogin.d.accessToken && Array.isArray(gCodeInds.d) && gCodeInds.d[0].indicator === 'swing-trading-masterclass'
       && gBadLogin.s === 401,
       'POST /api/auth/google-login verifies Google ID token and OAuth code flow securely and rejects tampered audience');
+
+    // 7b. SignalR Authentication Enforcement & Cross-User Notification Isolation
+    const otherTok = gCodeLogin.d && gCodeLogin.d.accessToken; // User 2 (googleuser@example.com)
+    const unauthNeg1 = await J('/hubs/session/negotiate', { method: 'POST' });
+    const unauthNeg2 = await J('/hubs/session/negotiate', { method: 'POST', headers: { Authorization: 'Bearer tws_ca_invalid.sig' } });
+    const unauthSse = await fetch(base + '/hubs/session');
+    const badSse = await fetch(base + '/hubs/session?access_token=bad_tok');
+    const unauthWsStatus = await probeWsUpgradeStatus(port, '/hubs/session');
+    const badWsStatus = await probeWsUpgradeStatus(port, '/hubs/session', { Authorization: 'Bearer bad_tok' });
+    const aliceNegForMismatch = await J('/hubs/session/negotiate?indicator-name=order-flow-mastery&customer-id=TS-ISO', { method: 'POST', headers: authH });
+    const crossUserWsStatus = await probeWsUpgradeStatus(
+      port,
+      `/hubs/session?id=${encodeURIComponent(aliceNegForMismatch.d.connectionToken)}`,
+      { Authorization: 'Bearer ' + otherTok }
+    );
+    const aliceNegForQs = await J('/hubs/session/negotiate', { method: 'POST', headers: authH });
+    const validPendingWsStatus = await probeWsUpgradeStatus(
+      port,
+      `/hubs/session?id=${encodeURIComponent(aliceNegForQs.d.connectionToken)}`
+    );
+    const queryTokWsStatus = await probeWsUpgradeStatus(
+      port,
+      `/hubs/session?access_token=${encodeURIComponent(tok)}`
+    );
+    ok(unauthNeg1.s === 401 && unauthNeg2.s === 401
+      && unauthSse.status === 401 && badSse.status === 401
+      && unauthWsStatus === 401 && badWsStatus === 401 && crossUserWsStatus === 401
+      && validPendingWsStatus === 101 && queryTokWsStatus === 101,
+      'SignalR negotiate, SSE, and WebSocket upgrade strictly enforce customer Bearer auth (401 on unauth/invalid/cross-user; 101 on valid auth)');
+
+    // Notification isolation: User 2 binds identical indicator & customer-id ('TS-ISO-1'), ONLY Alice receives SessionKilled
+    await J('/api/activate-kill-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-1' } });
+    const negAliceIso = await J('/hubs/session/negotiate?indicator-name=order-flow-mastery&customer-id=TS-ISO-1', { method: 'POST', headers: authH });
+    const wsAliceIso = await connectSignalRWs(port, negAliceIso.d.connectionToken, tok);
+    await wsAliceIso.waitFor(m => Object.keys(m).length === 0);
+    wsAliceIso.sendHub('RegisterSession', ['order-flow-mastery', 'TS-ISO-1'], 'iso_a');
+    await wsAliceIso.waitFor(m => m.type === 3 && m.invocationId === 'iso_a');
+
+    const negBobIso = await J('/hubs/session/negotiate?indicator-name=order-flow-mastery&customer-id=TS-ISO-1', { method: 'POST', headers: { Authorization: 'Bearer ' + otherTok } });
+    const wsBobIso = await connectSignalRWs(port, negBobIso.d.connectionToken, otherTok);
+    await wsBobIso.waitFor(m => Object.keys(m).length === 0);
+    wsBobIso.sendHub('RegisterSession', ['order-flow-mastery', 'TS-ISO-1'], 'iso_b');
+    await wsBobIso.waitFor(m => m.type === 3 && m.invocationId === 'iso_b');
+
+    await J('/api/activate-kill-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-2' } });
+    const aliceGotKill = await wsAliceIso.waitFor(m => m.type === 1 && m.target === 'SessionKilled');
+    await new Promise(r => setTimeout(r, 150));
+    const bobGotKill = wsBobIso.messages.some(m => m.type === 1 && m.target === 'SessionKilled');
+    wsAliceIso.close();
+    wsBobIso.close();
+    ok(Boolean(aliceGotKill) && !bobGotKill,
+      'SignalR SessionKilled enforces strict userId isolation even if another user registers the same customer-id');
+
+    // 7c. POST /api/deactivate-session + cross-customer isolation + slot release
+    const deactUnauth = await J('/api/deactivate-session', { body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-2' } });
+    const deactMissing = await J('/api/deactivate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery' } });
+    const deactCrossUser = await J('/api/deactivate-session', { headers: { Authorization: 'Bearer ' + otherTok }, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-2' } });
+    const deactOwn = await J('/api/deactivate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-2' } });
+    const deactIdem = await J('/api/deactivate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-ISO-2' } });
+    const gAfterDeact = await J('/api/getactivesessions?indicator-name=order-flow-mastery', { headers: authH });
+    const reactAfterDeact = await J('/api/activate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-REBOUND-1' } });
+    ok(deactUnauth.s === 401 && deactMissing.s === 400 && deactCrossUser.s === 403
+      && deactOwn.s === 200 && deactOwn.d.removed === true && deactOwn.d.activeSessions === 0
+      && deactIdem.s === 200 && deactIdem.d.removed === false && deactIdem.d.activeSessions === 0
+      && gAfterDeact.d.activeSessions === 0
+      && reactAfterDeact.s === 200 && reactAfterDeact.d.activeSessions === 1,
+      'POST /api/deactivate-session releases only owning customer session cleanly and enforces ownership/isolation');
+
+    // 7d. Scheduled cleanup removes stale sessions for inactive subscriptions while preserving old active sessions (no idle expiry)
+    const activeIndRow = (app._db.indicatorSessions || []).find(s => s.userId === 1 && s.indicatorCode === 'order-flow-mastery');
+    if (activeIndRow) activeIndRow.lastSeenAt = '2025-01-01T00:00:00.000Z';
+    app._db.indicatorSessions.push({
+      id: 9999,
+      userId: 1,
+      indicatorCode: 'risk-management-playbook', // Order #103 is expired
+      customerId: 'STALE-EXP-1',
+      connectionId: '',
+      createdAt: '2025-01-01T00:00:00.000Z',
+      lastSeenAt: '2025-01-01T00:00:00.000Z',
+    });
+    const cleanOut = await app._cleanupInactiveIndicatorSessions();
+    const stillActivePresent = (app._db.indicatorSessions || []).some(s => s.userId === 1 && s.indicatorCode === 'order-flow-mastery' && s.customerId === 'TS-REBOUND-1');
+    const staleRemoved = !(app._db.indicatorSessions || []).some(s => s.userId === 1 && s.indicatorCode === 'risk-management-playbook');
+    ok(cleanOut.cleaned === 1 && staleRemoved && stillActivePresent,
+      'Scheduled cleanup deletes inactive-subscription sessions while preserving active sessions without idle expiry');
 
     // 8. Admin refund revokes & clears active indicator sessions; Partner API unaffected
     const refOrder = await J('/api/admin/refund', {

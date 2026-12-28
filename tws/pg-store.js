@@ -759,6 +759,37 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     });
   }
 
+  async function deactivateIndicatorSessionAtomic({ userId, indicatorCode, customerId }) {
+    const code = String(indicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    return tx(async (c) => {
+      await c.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      const del = await c.query(
+        'DELETE FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2 AND customer_id = $3 RETURNING *',
+        [userId, code, custId]
+      );
+      const rem = await c.query(
+        'SELECT COUNT(*)::INTEGER AS n FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2',
+        [userId, code]
+      );
+      return {
+        ok: true,
+        removed: del.rowCount > 0,
+        activeSessions: rem.rows[0] ? Number(rem.rows[0].n || 0) : 0,
+        removedSession: del.rows[0] ? rowToIndicatorSession(del.rows[0]) : null,
+      };
+    });
+  }
+
+  async function listIndicatorSessionPairs() {
+    const res = await getRuntime().query(
+      'SELECT DISTINCT user_id, LOWER(indicator_code) AS indicator_code FROM indicator_sessions'
+    );
+    return (res.rows || [])
+      .map(r => ({ userId: r.user_id, indicatorCode: String(r.indicator_code || '').trim().toLowerCase() }))
+      .filter(r => r.userId != null && r.indicatorCode);
+  }
+
   async function clearIndicatorSessionsForUser(userId, indicatorCodes = null) {
     if (Array.isArray(indicatorCodes) && indicatorCodes.length) {
       const normalized = indicatorCodes.map(c => String(c || '').trim().toLowerCase()).filter(Boolean);
@@ -1186,6 +1217,8 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     listIndicatorSessions,
     activateIndicatorSessionAtomic,
     activateKillIndicatorSessionAtomic,
+    deactivateIndicatorSessionAtomic,
+    listIndicatorSessionPairs,
     clearIndicatorSessionsForUser,
     createLookup,
     getValidLookup,

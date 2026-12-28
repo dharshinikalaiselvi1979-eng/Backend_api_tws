@@ -2921,11 +2921,21 @@ async function initPostgresApp() {
   applySavedProductImages(products);
   applySavedProductImages(catalogProducts);
   await processDueActivations().catch(() => { });
+  if (typeof app._cleanupInactiveIndicatorSessions === 'function') {
+    await app._cleanupInactiveIndicatorSessions().catch(() => { });
+  }
+}
+
+function runScheduledMaintenance() {
+  processDueActivations().catch(() => { });
+  if (typeof app._cleanupInactiveIndicatorSessions === 'function') {
+    app._cleanupInactiveIndicatorSessions().catch(() => { });
+  }
 }
 
 function startServer() {
-  processDueActivations().catch(() => { });
-  setInterval(() => { processDueActivations().catch(() => { }); }, 60 * 1000).unref();
+  runScheduledMaintenance();
+  setInterval(runScheduledMaintenance, 60 * 1000).unref();
   const server = app.listen(PORT, HOST, () => {
     if (app._hubContext && typeof app._hubContext.attachServer === 'function') app._hubContext.attachServer(server);
     const live = /^(sk|rk)_live_/.test(KEY);

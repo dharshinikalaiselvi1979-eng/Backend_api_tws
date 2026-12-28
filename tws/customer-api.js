@@ -695,6 +695,116 @@ module.exports = function registerCustomerApi(app, ctx) {
     });
   }
 
+  /**
+   * Release a single indicator session scoped strictly to the owning userId.
+   */
+  async function deactivateIndicatorSession(userId, canonicalIndicatorCode, customerId) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    if (pg && pg.deactivateIndicatorSessionAtomic) {
+      return pg.deactivateIndicatorSessionAtomic({
+        userId,
+        indicatorCode: code,
+        customerId: custId,
+      });
+    }
+    return withIndicatorLock(userId, async () => {
+      const list = Array.isArray(db.indicatorSessions) ? db.indicatorSessions : [];
+      const idx = list.findIndex(s =>
+        s.userId === userId &&
+        String(s.indicatorCode || '').trim().toLowerCase() === code &&
+        String(s.customerId || '').trim() === custId
+      );
+      let removed = false;
+      if (idx >= 0) {
+        list.splice(idx, 1);
+        save();
+        removed = true;
+      }
+      const remaining = await getIndicatorSessionList(userId, code);
+      return {
+        ok: true,
+        removed,
+        activeSessions: remaining.length,
+      };
+    });
+  }
+
+  let cleanupSweepPromise = null;
+  /**
+   * Prune indicator_sessions rows whose owning user holds zero active subscriptions
+   * for that indicator (paid/refund_requested within active dates). Never enforces idle expiry.
+   */
+  async function cleanupInactiveIndicatorSessions(nowDate = new Date()) {
+    if (cleanupSweepPromise) return cleanupSweepPromise;
+    cleanupSweepPromise = (async () => {
+      let pairs = [];
+      if (pg && pg.listIndicatorSessionPairs) {
+        pairs = await pg.listIndicatorSessionPairs();
+      } else {
+        const seen = new Set();
+        for (const s of db.indicatorSessions || []) {
+          if (s.userId == null) continue;
+          const code = String(s.indicatorCode || '').trim().toLowerCase();
+          if (!code) continue;
+          const k = `${s.userId}|${code}`;
+          if (seen.has(k)) continue;
+          seen.add(k);
+          pairs.push({ userId: s.userId, indicatorCode: code });
+        }
+      }
+      if (!pairs.length) return { cleaned: 0, clearedPairs: [] };
+
+      const [orders, users] = await Promise.all([
+        pg ? pg.listOrders() : Promise.resolve(db.orders || []),
+        pg ? pg.listUsers() : Promise.resolve(db.users || []),
+      ]);
+      const emailByUserId = new Map();
+      for (const u of users || []) {
+        if (u && u.id != null && u.email) emailByUserId.set(u.id, String(u.email).trim().toLowerCase());
+      }
+
+      let cleaned = 0;
+      const clearedPairs = [];
+      for (const pair of pairs) {
+        const userEmail = emailByUserId.get(pair.userId) || '';
+        const hasActive = (orders || []).some(o => {
+          if (!o || (o.status !== 'paid' && o.status !== 'refund_requested')) return false;
+          const sameUser = o.userId === pair.userId || (userEmail && o.email && String(o.email).trim().toLowerCase() === userEmail);
+          if (!sameUser) return false;
+          return (Array.isArray(o.items) ? o.items : []).some(it => {
+            if (!it) return false;
+            const p = byId(it.id) || null;
+            const code = subscriptionMod.resolveIndicatorIdentifier(p, it).toLowerCase();
+            if (code !== pair.indicatorCode) return false;
+            return subscriptionMod.isSubscriptionActive(
+              o.status,
+              it.subscriptionFromDate || o.subscriptionFromDate || null,
+              it.subscriptionToDate || o.subscriptionToDate || null,
+              nowDate
+            );
+          });
+        });
+        if (hasActive) continue;
+
+        if (pg && pg.clearIndicatorSessionsForUser) {
+          cleaned += await pg.clearIndicatorSessionsForUser(pair.userId, [pair.indicatorCode]);
+        } else if (Array.isArray(db.indicatorSessions)) {
+          const prevLen = db.indicatorSessions.length;
+          db.indicatorSessions = db.indicatorSessions.filter(s =>
+            !(s.userId === pair.userId && String(s.indicatorCode || '').trim().toLowerCase() === pair.indicatorCode)
+          );
+          const diff = prevLen - db.indicatorSessions.length;
+          if (diff > 0) { cleaned += diff; save(); }
+        }
+        clearedPairs.push(pair);
+      }
+      return { cleaned, clearedPairs };
+    })().finally(() => { cleanupSweepPromise = null; });
+    return cleanupSweepPromise;
+  }
+  app._cleanupInactiveIndicatorSessions = cleanupInactiveIndicatorSessions;
+
   // ---- 1. Customer Password Login (x-www-form-urlencoded username + password; no login session check) ----
   app.post('/api/auth/login', parseFormOrJson, async (req, res, next) => {
     try {
@@ -1211,6 +1321,33 @@ module.exports = function registerCustomerApi(app, ctx) {
         signalrNotified,
         activeSessions: out.activeSessions,
         allowedActiveSessions: out.allowedActiveSessions,
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- 11. Deactivate Session (Graceful Release Scoped to Authenticated Customer) ----
+  app.post('/api/deactivate-session', authenticateCustomer, parseFormOrJson, async (req, res, next) => {
+    try {
+      const b = req.body || {};
+      const indicatorName = fieldOf(b, ['indicator-name', 'indicatorName', 'indicator']) || fieldOf(req.query, ['indicator-name', 'indicatorName', 'indicator']);
+      const customerId = fieldOf(b, ['customer-id', 'customerId']) || fieldOf(req.query, ['customer-id', 'customerId']);
+      if (!indicatorName) return err(res, 400, 'indicator-name is required.');
+      if (!customerId || customerId.length > 128) return err(res, 400, 'Valid customer-id is required.');
+
+      const { user } = req.customerAuth;
+      const { found } = await resolveOwnedIndicator(user, indicatorName);
+      if (!found) return err(res, 403, 'You do not own a subscription for this indicator.');
+
+      const out = await deactivateIndicatorSession(user.id, found.indicator.toLowerCase(), customerId);
+      res.json({
+        ok: true,
+        removed: Boolean(out.removed),
+        indicator: found.indicator,
+        customerId,
+        activeSessions: out.activeSessions,
+        allowedActiveSessions: found.allowedActiveSessions,
       });
     } catch (e) {
       next(e);

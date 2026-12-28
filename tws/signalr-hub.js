@@ -153,15 +153,49 @@ function createSignalRHub({ resolveBearerCustomer } = {}) {
     }
   }
 
+  async function authenticateSignalRRequest(authHeader, queryParams) {
+    if (typeof resolveBearerCustomer !== 'function') return { required: false, auth: null, explicitToken: false };
+    const hdr = String(authHeader || '').trim();
+    const qsTok = String((queryParams && (queryParams.get('access_token') || queryParams.get('accessToken'))) || '').trim();
+    const effectiveAuth = hdr || (qsTok ? `Bearer ${qsTok}` : '');
+    if (!effectiveAuth) return { required: true, auth: null, explicitToken: false };
+    const fakeReq = { get: h => (String(h || '').toLowerCase() === 'authorization' ? effectiveAuth : '') };
+    const auth = await resolveBearerCustomer(fakeReq).catch(() => null);
+    return { required: true, auth, explicitToken: true };
+  }
+
+  async function authorizeTransportConnection(authHeader, queryParams, pending, token) {
+    const authRes = await authenticateSignalRRequest(authHeader, queryParams);
+    if (!authRes.required) return { ok: true, userId: pending ? pending.userId : null };
+    if (authRes.explicitToken && (!authRes.auth || !authRes.auth.user)) {
+      if (pending) pendingTokens.delete(token);
+      return { ok: false, error: 'Unauthorized. Valid customer Bearer access token required.' };
+    }
+    if (authRes.auth && authRes.auth.user) {
+      if (pending && pending.userId != null && pending.userId !== authRes.auth.user.id) {
+        return { ok: false, error: 'Unauthorized. Connection token does not match customer.' };
+      }
+      return { ok: true, userId: authRes.auth.user.id };
+    }
+    if (pending && pending.userId != null) {
+      return { ok: true, userId: pending.userId };
+    }
+    return { ok: false, error: 'Unauthorized. Valid customer Bearer access token required.' };
+  }
+
   function registerRoutes(app) {
     const negotiateHandler = async (req, res) => {
       try {
+        res.set('Cache-Control', 'no-store');
         cleanExpiredPending();
         const qs = parseQuery(req.originalUrl || req.url);
         let userId = null;
-        if (typeof resolveBearerCustomer === 'function') {
-          const auth = await resolveBearerCustomer(req).catch(() => null);
-          if (auth && auth.user) userId = auth.user.id;
+        const authRes = await authenticateSignalRRequest(req.get('authorization'), qs);
+        if (authRes.required) {
+          if (!authRes.auth || !authRes.auth.user) {
+            return res.status(401).json({ error: 'Unauthorized. Valid customer Bearer access token required.' });
+          }
+          userId = authRes.auth.user.id;
         }
         const connectionId = 'sr_' + crypto.randomBytes(10).toString('hex');
         const connectionToken = 'srt_' + crypto.randomBytes(16).toString('hex');
@@ -172,7 +206,6 @@ function createSignalRHub({ resolveBearerCustomer } = {}) {
           customerId: String(qs.get('customer-id') || qs.get('customerId') || '').trim(),
           createdAt: Date.now(),
         });
-        res.set('Cache-Control', 'no-store');
         res.json({
           negotiateVersion: 1,
           connectionId,
@@ -192,17 +225,16 @@ function createSignalRHub({ resolveBearerCustomer } = {}) {
 
     // Server-Sent Events fallback for clients connecting without WebSocket upgrade
     const sseHandler = async (req, res) => {
+      res.set('Cache-Control', 'no-store');
       const qs = parseQuery(req.originalUrl || req.url);
       const token = String(qs.get('id') || '').trim();
       const pending = token ? pendingTokens.get(token) : null;
+      const authCheck = await authorizeTransportConnection(req.get('authorization'), qs, pending, token);
+      if (!authCheck.ok) return res.status(401).json({ error: authCheck.error });
+
+      const userId = authCheck.userId;
       const connectionId = (pending && pending.connectionId) || ('sr_' + crypto.randomBytes(10).toString('hex'));
       if (pending) pendingTokens.delete(token);
-
-      let userId = pending ? pending.userId : null;
-      if (userId == null && typeof resolveBearerCustomer === 'function') {
-        const auth = await resolveBearerCustomer(req).catch(() => null);
-        if (auth && auth.user) userId = auth.user.id;
-      }
 
       res.status(200);
       res.setHeader('Content-Type', 'text/event-stream');
@@ -246,15 +278,16 @@ function createSignalRHub({ resolveBearerCustomer } = {}) {
       const qs = urlObj.searchParams;
       const token = String(qs.get('id') || '').trim();
       const pending = token ? pendingTokens.get(token) : null;
+      const authCheck = await authorizeTransportConnection(req.headers.authorization, qs, pending, token);
+      if (!authCheck.ok) {
+        socket.write(`HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\n\r\n${JSON.stringify({ error: authCheck.error })}`);
+        socket.destroy();
+        return;
+      }
+
+      const userId = authCheck.userId;
       const connectionId = (pending && pending.connectionId) || ('sr_' + crypto.randomBytes(10).toString('hex'));
       if (pending) pendingTokens.delete(token);
-
-      let userId = pending ? pending.userId : null;
-      if (userId == null && typeof resolveBearerCustomer === 'function') {
-        const fakeReq = { get: h => req.headers[String(h || '').toLowerCase()] || '' };
-        const auth = await resolveBearerCustomer(fakeReq).catch(() => null);
-        if (auth && auth.user) userId = auth.user.id;
-      }
 
       const acceptKey = crypto.createHash('sha1').update(wsKey + WS_GUID).digest('base64');
       socket.write([
@@ -325,11 +358,12 @@ function createSignalRHub({ resolveBearerCustomer } = {}) {
     let deliveredCount = 0;
 
     for (const conn of connections.values()) {
-      const connMatches =
+      const sameUser = userId != null && conn.userId != null && conn.userId === userId;
+      const connMatches = sameUser && (
         (killedConnectionId && conn.id === killedConnectionId) ||
         (conn.customerId && conn.customerId === payload.killedCustomerId &&
-          (conn.userId == null || conn.userId === userId) &&
-          (!conn.indicatorCode || conn.indicatorCode === normInd));
+          (!conn.indicatorCode || conn.indicatorCode === normInd))
+      );
       if (connMatches) {
         if (sendSignalRJson(conn, msg)) deliveredCount++;
       }
