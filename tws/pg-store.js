@@ -623,6 +623,22 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     return res.rows[0] ? Number(res.rows[0].n || 0) : 0;
   }
 
+  /**
+   * Return per-indicator active session counts from indicator_sessions for one user.
+   */
+  async function countIndicatorSessionsByUser(userId) {
+    const res = await getRuntime().query(
+      'SELECT LOWER(indicator_code) AS indicator_code, COUNT(*)::INTEGER AS n FROM indicator_sessions WHERE user_id = $1 GROUP BY LOWER(indicator_code)',
+      [userId]
+    );
+    const counts = Object.create(null);
+    for (const r of res.rows || []) {
+      const code = String(r.indicator_code || '').trim().toLowerCase();
+      if (code) counts[code] = Number(r.n || 0);
+    }
+    return counts;
+  }
+
   async function listIndicatorSessions(userId, indicatorCode) {
     const code = String(indicatorCode || '').trim().toLowerCase();
     const res = await getRuntime().query(
@@ -1166,6 +1182,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     rotateCustomerSession,
     revokeCustomerSession,
     countIndicatorSessions,
+    countIndicatorSessionsByUser,
     listIndicatorSessions,
     activateIndicatorSessionAtomic,
     activateKillIndicatorSessionAtomic,

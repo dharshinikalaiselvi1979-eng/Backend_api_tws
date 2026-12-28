@@ -436,12 +436,21 @@ async function run() {
     const act1Dup = await J('/api/activate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-CUST-1' } });
     const act2Blocked = await J('/api/activate-session', { headers: authH, body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'TS-CUST-2' } });
     const g1 = await J('/api/getactivesessions?indicator-name=order-flow-mastery', { headers: authH });
+    const indsAfterAct = await J('/api/indicators', { headers: authH });
+    const indOneAfterAct = await J('/api/indicator?indicator=order-flow-mastery', { headers: authH });
+    const indOneExpAfterAct = await J('/api/indicator?indicator=risk-management-playbook', { headers: authH });
+    const flowFromList = Array.isArray(indsAfterAct.d) && indsAfterAct.d.find(x => x.indicator === 'order-flow-mastery');
+    const expFromList = Array.isArray(indsAfterAct.d) && indsAfterAct.d.find(x => x.indicator === 'risk-management-playbook');
     ok(g0.s === 200 && g0.d.activeSessions === 0
       && act1.s === 200 && act1.d.activeSessions === 1 && !act1.d.alreadyPresent
       && act1Dup.s === 200 && act1Dup.d.alreadyPresent && act1Dup.d.activeSessions === 1
       && act2Blocked.s === 409 && act2Blocked.d.code === 'SESSION_LIMIT_EXCEEDED'
-      && g1.d.activeSessions === 1 && g1.d.customers.length === 1 && g1.d.customers[0] === 'TS-CUST-1',
-      'GET /api/getactivesessions & POST /api/activate-session manage sessions, prevent duplicates, and enforce limits');
+      && g1.d.activeSessions === 1 && g1.d.customers.length === 1 && g1.d.customers[0] === 'TS-CUST-1'
+      && flowFromList && flowFromList.activeSessions === 1
+      && indOneAfterAct.s === 200 && indOneAfterAct.d.activeSessions === 1
+      && expFromList && expFromList.activeSessions === 0
+      && indOneExpAfterAct.s === 200 && indOneExpAfterAct.d.activeSessions === 0,
+      'GET /api/getactivesessions, /api/indicators, /api/indicator & POST /api/activate-session agree on indicator_sessions counts and enforce limits');
 
     // 5. SignalR WebSocket Hub + POST /api/activate-kill-session atomic eviction + notification
     const negRes = await J('/hubs/session/negotiate?indicator-name=order-flow-mastery&customer-id=TS-CUST-1', { method: 'POST', headers: authH });

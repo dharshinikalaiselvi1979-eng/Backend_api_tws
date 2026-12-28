@@ -435,27 +435,55 @@ async function run() {
       && dlActiveTsProd.status === 200 && dlActivePdf.status === 200 && dlExpiredHist.status === 403,
       'Webhook retry preserves original payment/subscription dates; active orders download cleanly & expired orders remain blocked (403)');
 
-    // 7. GET /api/indicators & GET /api/indicator?indicator=...
+    // 7. GET /api/indicators, GET /api/indicator?indicator=..., and GET /api/getactivesessions (activeSessions from indicator_sessions only, NOT customer_sessions)
     const aliceAccess = aliceReLogin.d.accessToken;
+    // Open a 2nd concurrent login session (2 active customer_sessions) -> indicator activeSessions MUST remain 0
+    const aliceSecondLoginSess = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'AliceStrongPass99!' } });
+    const indsBeforeAct = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const indFlowBefore = await J('/api/indicator?indicator=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const getSessBefore = await J('/api/getactivesessions?indicator-name=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const flowBeforeEntry = Array.isArray(indsBeforeAct.d) && indsBeforeAct.d.find(x => x.indicator === 'order-flow-mastery');
+    ok(aliceSecondLoginSess.s === 200
+      && flowBeforeEntry && flowBeforeEntry.activeSessions === 0
+      && indFlowBefore.s === 200 && indFlowBefore.d.activeSessions === 0
+      && getSessBefore.s === 200 && getSessBefore.d.activeSessions === 0,
+      'Additional login sessions (customer_sessions) do not inflate activeSessions on /api/indicators, /api/indicator, or /api/getactivesessions');
+
+    // Activate 1 indicator session on order-flow-mastery only; technical-analysis-blueprint stays 0
+    const aliceActSess = await J('/api/activate-session', {
+      headers: { Authorization: 'Bearer ' + aliceAccess },
+      body: { 'indicator-name': 'order-flow-mastery', 'customer-id': 'ALICE-TERMINAL-1' },
+    });
     const indsRes = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     const indFlow = await J('/api/indicator?indicator=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     const indAlias = await J('/api/indicator?indicator=momentum-heatmap', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const getSessFlow = await J('/api/getactivesessions?indicator-name=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const getSessAlias = await J('/api/getactivesessions?indicator-name=momentum-heatmap', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     const indExp = await J('/api/indicator?indicator=risk-management-playbook', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     const indNotOwned = await J('/api/indicator?indicator=crypto-market-structure', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+
+    const flowListEntry = Array.isArray(indsRes.d) && indsRes.d.find(x => x.indicator === 'order-flow-mastery');
+    const aliasListEntry = Array.isArray(indsRes.d) && indsRes.d.find(x => x.indicator === 'technical-analysis-blueprint');
+    const expListEntry = Array.isArray(indsRes.d) && indsRes.d.find(x => x.indicator === 'risk-management-playbook');
 
     const expActiveTill1 = Math.floor(Date.parse(indFlow.d.subscription_to_date) / 1000);
     const expActiveTill2 = Math.floor(Date.parse(indAlias.d.subscription_to_date) / 1000);
 
     ok(indsRes.s === 200 && Array.isArray(indsRes.d) && indsRes.d.length === 3
-      && !indsRes.d.some(x => x.indicator === 'crypto-market-structure'),
-      'GET /api/indicators returns only authenticated customer purchased indicators');
-    ok(indFlow.s === 200 && indFlow.d.indicator === 'order-flow-mastery'
+      && !indsRes.d.some(x => x.indicator === 'crypto-market-structure')
+      && flowListEntry && flowListEntry.activeSessions === 1
+      && aliasListEntry && aliasListEntry.activeSessions === 0
+      && expListEntry && expListEntry.activeSessions === 0,
+      'GET /api/indicators returns exact per-indicator activeSessions from indicator_sessions only');
+    ok(aliceActSess.s === 200 && indFlow.s === 200 && indFlow.d.indicator === 'order-flow-mastery'
       && indFlow.d.subscription_from_date === ordImm.d.paid_at
       && indFlow.d.ActiveTill === expActiveTill1 && indFlow.d.isActive === true
       && indFlow.d.activeSessions === 1 && indFlow.d.allowedActiveSessions === 1
+      && getSessFlow.s === 200 && getSessFlow.d.activeSessions === 1
       && indAlias.s === 200 && indAlias.d.quantity === 2 && indAlias.d.ActiveTill === expActiveTill2
-      && indAlias.d.ActiveTill > indFlow.d.ActiveTill,
-      'GET /api/indicator returns exact dates, Unix ActiveTill (seconds), isActive, and real activeSessions/allowedActiveSessions');
+      && indAlias.d.ActiveTill > indFlow.d.ActiveTill && indAlias.d.activeSessions === 0
+      && getSessAlias.s === 200 && getSessAlias.d.activeSessions === 0,
+      'GET /api/indicator, GET /api/indicators, and GET /api/getactivesessions agree on per-indicator activeSessions and dates');
     const indMissingParam = await J('/api/indicator', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     const indUnknown = await J('/api/indicator?indicator=3Box', { headers: { Authorization: 'Bearer ' + aliceAccess } });
     ok(indMissingParam.s === 400 && indUnknown.s === 403 && indExp.s === 200 && indExp.d.isActive === false && indExp.d.accessStatus === 'expired' && indNotOwned.s === 403,
@@ -487,9 +515,15 @@ async function run() {
       body: evtRef,
     });
     const afterRefInd = await J('/api/indicator?indicator=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const afterRefInds = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const afterRefSess = await J('/api/getactivesessions?indicator-name=order-flow-mastery', { headers: { Authorization: 'Bearer ' + aliceAccess } });
+    const afterRefFlowEntry = Array.isArray(afterRefInds.d) && afterRefInds.d.find(x => x.indicator === 'order-flow-mastery');
     const afterRefDl = await fetch(base + '/download/' + ordPublic.d.token + '/order-flow-mastery');
-    ok(afterRefInd.s === 200 && afterRefInd.d.isActive === false && afterRefInd.d.paymentStatus === 'refunded' && afterRefDl.status === 403,
-      'Refund immediately sets isActive: false on /api/indicator & /api/indicators and blocks downloads (403)');
+    ok(afterRefInd.s === 200 && afterRefInd.d.isActive === false && afterRefInd.d.activeSessions === 0 && afterRefInd.d.paymentStatus === 'refunded'
+      && afterRefFlowEntry && afterRefFlowEntry.isActive === false && afterRefFlowEntry.activeSessions === 0
+      && afterRefSess.s === 200 && afterRefSess.d.isActive === false && afterRefSess.d.activeSessions === 0
+      && afterRefDl.status === 403,
+      'Refund immediately sets isActive: false & activeSessions: 0 on /api/indicator, /api/indicators & /api/getactivesessions and blocks downloads (403)');
 
     // 10. Historical order #100 remains safely in storage while Customer ID verification routes & UI are removed
     const nathData = await J('/api/nathan/data', { headers: { Authorization: 'Bearer nath_cust_test_tok' } });

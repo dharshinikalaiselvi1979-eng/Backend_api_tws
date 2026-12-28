@@ -228,9 +228,12 @@ module.exports = function registerCustomerApi(app, ctx) {
    * Build consolidated indicator entitlements for the authenticated customer.
    * Rejects leaked cross-customer records, handles refunds & expiry, never invents dates.
    */
-  function buildUserIndicators(orders, activeSessionsCount, nowDate = new Date()) {
+  function buildUserIndicators(orders, activeSessionsSource = 0, nowDate = new Date()) {
     const byKey = new Map();
     const sorted = orders.slice().sort((a, b) => Number(a.id) - Number(b.id));
+    const countsMap = activeSessionsSource && typeof activeSessionsSource === 'object'
+      ? activeSessionsSource
+      : null;
 
     for (const o of sorted) {
       const items = Array.isArray(o.items) ? o.items : [];
@@ -246,6 +249,7 @@ module.exports = function registerCustomerApi(app, ctx) {
         const accessStatus = subscriptionMod.getSubscriptionStatus(o.status, subFrom, subTo, nowDate);
         const allowedActiveSessions = subscriptionMod.resolveAllowedActiveSessions(p);
         const activeTill = subscriptionMod.toUnixSeconds(subTo);
+        const mappedCount = countsMap ? Number(countsMap[key] || 0) : Number(activeSessionsSource || 0);
 
         const candidate = {
           indicator: indicatorCode,
@@ -254,7 +258,7 @@ module.exports = function registerCustomerApi(app, ctx) {
           name: (p && p.name) || it.name || indicatorCode,
           ActiveTill: activeTill,
           isActive: active,
-          activeSessions: activeSessionsCount,
+          activeSessions: active ? mappedCount : 0,
           allowedActiveSessions,
           subscription_from_date: subFrom,
           subscription_to_date: subTo,
@@ -523,6 +527,32 @@ module.exports = function registerCustomerApi(app, ctx) {
       .filter(s => s.userId === userId && String(s.indicatorCode || '').toLowerCase() === code)
       .slice()
       .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || Number(a.id || 0) - Number(b.id || 0));
+  }
+
+  /**
+   * Read per-indicator active session counts exclusively from indicator_sessions.
+   */
+  async function getIndicatorSessionCountsByUser(userId) {
+    if (pg && pg.countIndicatorSessionsByUser) {
+      return pg.countIndicatorSessionsByUser(userId);
+    }
+    const counts = Object.create(null);
+    for (const s of db.indicatorSessions || []) {
+      if (s.userId !== userId) continue;
+      const code = String(s.indicatorCode || '').trim().toLowerCase();
+      if (code) counts[code] = (counts[code] || 0) + 1;
+    }
+    return counts;
+  }
+
+  async function getIndicatorSessionCount(userId, canonicalIndicatorCode) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    if (!code) return 0;
+    if (pg && pg.countIndicatorSessions) {
+      return pg.countIndicatorSessions(userId, code);
+    }
+    const list = await getIndicatorSessionList(userId, code);
+    return list.length;
   }
 
   async function clearInactiveIndicatorSessions(userId, canonicalIndicatorCode) {
@@ -979,11 +1009,11 @@ module.exports = function registerCustomerApi(app, ctx) {
   app.get('/api/indicators', authenticateCustomer, async (req, res, next) => {
     try {
       const { user } = req.customerAuth;
-      const [orders, activeSessionsCount] = await Promise.all([
+      const [orders, sessionCountsByIndicator] = await Promise.all([
         loadCustomerOrders(user),
-        countActiveSessionsForUser(user.id),
+        getIndicatorSessionCountsByUser(user.id),
       ]);
-      const indicators = buildUserIndicators(orders, activeSessionsCount);
+      const indicators = buildUserIndicators(orders, sessionCountsByIndicator);
       res.json(indicators.map(item => ({
         indicator: item.indicator,
         productId: item.productId,
@@ -991,7 +1021,7 @@ module.exports = function registerCustomerApi(app, ctx) {
         name: item.name,
         ActiveTill: item.ActiveTill,
         isActive: item.isActive,
-        activeSessions: item.activeSessions,
+        activeSessions: item.isActive ? item.activeSessions : 0,
         allowedActiveSessions: item.allowedActiveSessions,
         subscription_from_date: item.subscription_from_date,
         subscription_to_date: item.subscription_to_date,
@@ -1008,15 +1038,16 @@ module.exports = function registerCustomerApi(app, ctx) {
       if (!query) return err(res, 400, 'Missing indicator parameter.');
 
       const { user } = req.customerAuth;
-      const [orders, activeSessionsCount] = await Promise.all([
-        loadCustomerOrders(user),
-        countActiveSessionsForUser(user.id),
-      ]);
-      const indicators = buildUserIndicators(orders, activeSessionsCount);
+      const orders = await loadCustomerOrders(user);
+      const indicators = buildUserIndicators(orders, 0);
       const found = indicators.find(item => subscriptionMod.matchesIndicatorQuery(query, item._product, item._item) || item.indicator.toLowerCase() === query.toLowerCase());
       if (!found) {
         return err(res, 403, 'You do not own an active or purchased subscription for this indicator.');
       }
+
+      const activeIndicatorSessions = found.isActive
+        ? await getIndicatorSessionCount(user.id, found.indicator.toLowerCase())
+        : 0;
 
       res.json({
         indicator: found.indicator,
@@ -1027,7 +1058,7 @@ module.exports = function registerCustomerApi(app, ctx) {
         subscription_to_date: found.subscription_to_date,
         ActiveTill: found.ActiveTill,
         isActive: found.isActive,
-        activeSessions: found.activeSessions,
+        activeSessions: activeIndicatorSessions,
         allowedActiveSessions: found.allowedActiveSessions,
         paymentStatus: found.paymentStatus,
         accessStatus: found.accessStatus,

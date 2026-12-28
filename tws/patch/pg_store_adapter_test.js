@@ -28,6 +28,7 @@ function makeFakePgPool() {
     assistant_docs: new Map(),
     posts: new Map(),
     inbox_messages: new Map(),
+    indicator_sessions: [],
   };
 
   async function query(sql, params = []) {
@@ -196,6 +197,19 @@ function makeFakePgPool() {
       });
       return { rows: [r], rowCount: 1 };
     }
+    if (/^SELECT COUNT\(\*\)::INTEGER AS n FROM indicator_sessions WHERE user_id = \$1 AND indicator_code = \$2$/.test(s)) {
+      const n = tables.indicator_sessions.filter(r => r.user_id === params[0] && String(r.indicator_code).toLowerCase() === String(params[1]).toLowerCase()).length;
+      return { rows: [{ n }], rowCount: 1 };
+    }
+    if (/^SELECT LOWER\(indicator_code\) AS indicator_code, COUNT\(\*\)::INTEGER AS n FROM indicator_sessions WHERE user_id = \$1 GROUP BY LOWER\(indicator_code\)$/.test(s)) {
+      const grp = new Map();
+      for (const r of tables.indicator_sessions) {
+        if (r.user_id !== params[0]) continue;
+        const k = String(r.indicator_code || '').toLowerCase();
+        grp.set(k, (grp.get(k) || 0) + 1);
+      }
+      return { rows: Array.from(grp.entries()).map(([indicator_code, n]) => ({ indicator_code, n })), rowCount: grp.size };
+    }
     throw new Error('Unhandled SQL in mock pool: ' + s);
   }
 
@@ -341,6 +355,18 @@ async function run() {
     && updatedInbox.notification_recipient === 'nvallinger@traderworkstation.com'
     && updatedInbox.notification_attempts === 1,
     'pgStore persists support request reference ID and notification status updates cleanly');
+
+  // 7. Per-indicator active session counts in pg-store
+  mock.tables.indicator_sessions.push(
+    { id: 1, user_id: 42, indicator_code: 'order-flow-mastery', customer_id: 'C1' },
+    { id: 2, user_id: 42, indicator_code: 'order-flow-mastery', customer_id: 'C2' },
+    { id: 3, user_id: 42, indicator_code: 'vwap-pro', customer_id: 'C3' },
+    { id: 4, user_id: 99, indicator_code: 'order-flow-mastery', customer_id: 'OTHER' }
+  );
+  const byUserMap = await pg.countIndicatorSessionsByUser(42);
+  const singleIndCount = await pg.countIndicatorSessions(42, 'ORDER-FLOW-MASTERY');
+  ok(byUserMap['order-flow-mastery'] === 2 && byUserMap['vwap-pro'] === 1 && !byUserMap['crypto-market-structure'] && singleIndCount === 2,
+    'pgStore.countIndicatorSessionsByUser and countIndicatorSessions isolate counts per user and indicator');
 
   assert.strictEqual(failed, 0);
   console.log(`\nPG Adapter tests: ${passed} passed, ${failed} failed`);
