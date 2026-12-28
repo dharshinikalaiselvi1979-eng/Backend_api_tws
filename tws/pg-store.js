@@ -480,6 +480,42 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     });
   }
 
+  async function upsertGoogleUserOnly({ id, googleId, email, name, picture, createdAt, lastLogin }) {
+    const cleanEmail = String(email || '').trim().toLowerCase();
+    return tx(async (c) => {
+      let cur = null;
+      if (googleId) {
+        const byG = await c.query('SELECT * FROM users WHERE google_id = $1 LIMIT 1', [googleId]);
+        if (byG.rows[0]) cur = byG.rows[0];
+      }
+      if (!cur && cleanEmail) {
+        const byE = await c.query('SELECT * FROM users WHERE LOWER(email) = $1 ORDER BY id ASC LIMIT 1', [cleanEmail]);
+        if (byE.rows[0]) cur = byE.rows[0];
+      }
+      if (cur) {
+        const upd = await c.query(
+          `UPDATE users SET
+             google_id = COALESCE(users.google_id, $2),
+             email = $3,
+             name = COALESCE(NULLIF($4, ''), users.name),
+             picture = CASE WHEN $5 <> '' THEN $5 ELSE users.picture END,
+             last_login = $6
+           WHERE id = $1 RETURNING *`,
+          [cur.id, googleId || null, cleanEmail, String(name || ''), String(picture || ''), lastLogin || new Date().toISOString()]
+        );
+        return rowToUser(upd.rows[0]);
+      }
+      const seqId = id != null ? id : (await c.query("SELECT nextval('tws_global_seq')::INTEGER AS id")).rows[0].id;
+      const nowIso = createdAt || new Date().toISOString();
+      const ins = await c.query(
+        `INSERT INTO users (id, google_id, email, name, picture, created_at, last_login, welcomed_at, welcome_ok, extra)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NULL, FALSE, '{}'::jsonb) RETURNING *`,
+        [seqId, googleId || null, cleanEmail, String(name || ''), String(picture || ''), nowIso, lastLogin || nowIso]
+      );
+      return rowToUser(ins.rows[0]);
+    });
+  }
+
   async function updateUserWelcome(userId, welcomedAt, welcomeOk) {
     await getRuntime().query('UPDATE users SET welcomed_at = $2, welcome_ok = $3 WHERE id = $1', [userId, welcomedAt, !!welcomeOk]);
   }
@@ -553,17 +589,172 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
         [userId]
       );
       const activeCount = countRes.rows[0] ? Number(countRes.rows[0].n || 0) : 0;
-      const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
-      if (activeCount >= limit) {
-        return { limitExceeded: true, activeSessions: activeCount, allowedActiveSessions: limit, session: null };
+      const hasLimit = maxAllowed !== null && maxAllowed !== undefined && Number.isInteger(maxAllowed) && maxAllowed >= 1;
+      if (hasLimit && activeCount >= maxAllowed) {
+        return { limitExceeded: true, activeSessions: activeCount, allowedActiveSessions: maxAllowed, session: null };
       }
       const ins = await c.query(
         `INSERT INTO customer_sessions (id, user_id, refresh_token_hash, access_jti, access_expires_at, refresh_expires_at, user_agent, ip, created_at, last_seen_at)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9) RETURNING *`,
         [id, userId, refreshTokenHash, accessJti, accessExpiresAt, refreshExpiresAt, String(userAgent || '').slice(0, 200), String(ip || '').slice(0, 64), createdAt]
       );
-      return { limitExceeded: false, activeSessions: activeCount + 1, allowedActiveSessions: limit, session: rowToCustomerSession(ins.rows[0]) };
+      return { limitExceeded: false, activeSessions: activeCount + 1, allowedActiveSessions: hasLimit ? maxAllowed : null, session: rowToCustomerSession(ins.rows[0]) };
     });
+  }
+
+  function rowToIndicatorSession(r) {
+    return {
+      id: r.id,
+      userId: r.user_id,
+      indicatorCode: r.indicator_code,
+      customerId: r.customer_id,
+      connectionId: r.connection_id || '',
+      createdAt: toIso(r.created_at),
+      lastSeenAt: toIso(r.last_seen_at),
+    };
+  }
+
+  async function countIndicatorSessions(userId, indicatorCode) {
+    const code = String(indicatorCode || '').trim().toLowerCase();
+    const res = await getRuntime().query(
+      'SELECT COUNT(*)::INTEGER AS n FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2',
+      [userId, code]
+    );
+    return res.rows[0] ? Number(res.rows[0].n || 0) : 0;
+  }
+
+  async function listIndicatorSessions(userId, indicatorCode) {
+    const code = String(indicatorCode || '').trim().toLowerCase();
+    const res = await getRuntime().query(
+      'SELECT * FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2 ORDER BY created_at ASC, id ASC',
+      [userId, code]
+    );
+    return res.rows.map(rowToIndicatorSession);
+  }
+
+  async function activateIndicatorSessionAtomic({ userId, indicatorCode, customerId, maxAllowed, connectionId = '', nowIso = null }) {
+    const code = String(indicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    const ts = nowIso || new Date().toISOString();
+    const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
+    return tx(async (c) => {
+      await c.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      const existingRes = await c.query(
+        'SELECT * FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2 ORDER BY created_at ASC, id ASC FOR UPDATE',
+        [userId, code]
+      );
+      const rows = existingRes.rows || [];
+      const found = rows.find(r => r.customer_id === custId);
+      if (found) {
+        const upd = await c.query(
+          `UPDATE indicator_sessions
+             SET last_seen_at = $2, connection_id = COALESCE(NULLIF($3, ''), connection_id)
+           WHERE id = $1 RETURNING *`,
+          [found.id, ts, String(connectionId || '').slice(0, 128)]
+        );
+        return {
+          ok: true,
+          alreadyPresent: true,
+          limitExceeded: false,
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: upd.rows[0] ? rowToIndicatorSession(upd.rows[0]) : rowToIndicatorSession(found),
+        };
+      }
+      if (rows.length >= limit) {
+        return {
+          ok: false,
+          alreadyPresent: false,
+          limitExceeded: true,
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: null,
+        };
+      }
+      const ins = await c.query(
+        `INSERT INTO indicator_sessions (user_id, indicator_code, customer_id, connection_id, created_at, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $5)
+         RETURNING *`,
+        [userId, code, custId, String(connectionId || '').slice(0, 128), ts]
+      );
+      return {
+        ok: true,
+        alreadyPresent: false,
+        limitExceeded: false,
+        activeSessions: rows.length + 1,
+        allowedActiveSessions: limit,
+        session: rowToIndicatorSession(ins.rows[0]),
+      };
+    });
+  }
+
+  async function activateKillIndicatorSessionAtomic({ userId, indicatorCode, customerId, maxAllowed, connectionId = '', nowIso = null }) {
+    const code = String(indicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    const ts = nowIso || new Date().toISOString();
+    const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
+    return tx(async (c) => {
+      await c.query('SELECT id FROM users WHERE id = $1 FOR UPDATE', [userId]);
+      const existingRes = await c.query(
+        'SELECT * FROM indicator_sessions WHERE user_id = $1 AND indicator_code = $2 ORDER BY created_at ASC, id ASC FOR UPDATE',
+        [userId, code]
+      );
+      const rows = existingRes.rows || [];
+      const found = rows.find(r => r.customer_id === custId);
+      if (found) {
+        const upd = await c.query(
+          `UPDATE indicator_sessions
+             SET last_seen_at = $2, connection_id = COALESCE(NULLIF($3, ''), connection_id)
+           WHERE id = $1 RETURNING *`,
+          [found.id, ts, String(connectionId || '').slice(0, 128)]
+        );
+        return {
+          ok: true,
+          alreadyPresent: true,
+          killedSession: null,
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: upd.rows[0] ? rowToIndicatorSession(upd.rows[0]) : rowToIndicatorSession(found),
+        };
+      }
+      const killedSessions = [];
+      let remaining = rows.length;
+      while (remaining >= limit && rows.length > 0) {
+        const victim = rows.shift();
+        await c.query('DELETE FROM indicator_sessions WHERE id = $1', [victim.id]);
+        killedSessions.push(rowToIndicatorSession(victim));
+        remaining--;
+      }
+      const ins = await c.query(
+        `INSERT INTO indicator_sessions (user_id, indicator_code, customer_id, connection_id, created_at, last_seen_at)
+         VALUES ($1, $2, $3, $4, $5, $5)
+         RETURNING *`,
+        [userId, code, custId, String(connectionId || '').slice(0, 128), ts]
+      );
+      return {
+        ok: true,
+        alreadyPresent: false,
+        killedSession: killedSessions[0] || null,
+        killedSessions,
+        activeSessions: remaining + 1,
+        allowedActiveSessions: limit,
+        session: rowToIndicatorSession(ins.rows[0]),
+      };
+    });
+  }
+
+  async function clearIndicatorSessionsForUser(userId, indicatorCodes = null) {
+    if (Array.isArray(indicatorCodes) && indicatorCodes.length) {
+      const normalized = indicatorCodes.map(c => String(c || '').trim().toLowerCase()).filter(Boolean);
+      if (!normalized.length) return 0;
+      const res = await getRuntime().query(
+        'DELETE FROM indicator_sessions WHERE user_id = $1 AND indicator_code = ANY($2::text[])',
+        [userId, normalized]
+      );
+      return res.rowCount || 0;
+    }
+    const res = await getRuntime().query('DELETE FROM indicator_sessions WHERE user_id = $1', [userId]);
+    return res.rowCount || 0;
   }
 
   async function getCustomerSessionById(sessionId) {
@@ -959,6 +1150,7 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     transitionTsStatusAtomic,
     getUserBySessionHash,
     upsertGoogleUserAndLogin,
+    upsertGoogleUserOnly,
     updateUserWelcome,
     deleteLoginByHash,
     deleteUserAndLogins,
@@ -973,6 +1165,11 @@ function createPgStore({ pool = null, directPool = null, env = process.env } = {
     getCustomerSessionByRefreshHash,
     rotateCustomerSession,
     revokeCustomerSession,
+    countIndicatorSessions,
+    listIndicatorSessions,
+    activateIndicatorSessionAtomic,
+    activateKillIndicatorSessionAtomic,
+    clearIndicatorSessionsForUser,
     createLookup,
     getValidLookup,
     upsertCode,

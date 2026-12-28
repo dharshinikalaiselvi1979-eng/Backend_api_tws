@@ -1,21 +1,27 @@
 'use strict';
 /**
- * Customer Authentication, Session Tracking, and Co-Developer Indicator APIs.
+ * Customer Authentication, Session Tracking, SignalR Session Control, and Co-Developer APIs.
  *
  * Completely separate from Partner API keys (tws_live_ / tws_demo_) and Admin/Nathan tokens:
- * - POST /api/auth/login          (email + password -> short-lived Bearer accessToken + rotating refreshToken)
- * - POST /api/auth/set-password   (allows Google Sign-In or Bearer-authenticated customers to set a password)
- * - POST /api/auth/refresh        (rotates refreshToken cleanly; revokes session on token reuse)
- * - POST /api/auth/token-logout   (revokes active customer session, freeing a concurrent session slot)
- * - GET  /api/user-information    (Bearer accessToken -> authenticated customer's profile)
- * - GET  /api/indicators          (Bearer accessToken -> array of purchased indicators with expiry & sessions)
- * - GET  /api/indicator           (Bearer accessToken -> single owned indicator detail by ?indicator=...)
+ * - POST /api/auth/login              (x-www-form-urlencoded username + password -> Bearer accessToken + refreshToken)
+ * - POST /api/auth/google-login       (Google OAuth ID token or browser auth code -> Bearer accessToken + refreshToken)
+ * - POST /api/auth/set-password       (allows Google Sign-In or Bearer-authenticated customers to set a password)
+ * - POST /api/auth/refresh            (rotates refreshToken cleanly; revokes session on token reuse)
+ * - POST /api/auth/token-logout       (revokes active customer session)
+ * - GET  /api/user-information        (Bearer accessToken -> authenticated customer's profile)
+ * - GET  /api/indicators              (Bearer accessToken -> array of purchased indicators with expiry & sessions)
+ * - GET  /api/indicator               (Bearer accessToken -> single owned indicator detail by ?indicator=...)
+ * - GET  /api/getactivesessions       (Bearer accessToken -> active indicator session count by ?indicator-name=...)
+ * - POST /api/activate-session        (Bearer accessToken -> add/refresh customer-id within session limit)
+ * - POST /api/activate-kill-session   (Bearer accessToken -> atomically displace first session via SignalR hubContext)
  */
 
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const express = require('express');
 const subscriptionMod = require('./subscription');
+const { createSignalRHub } = require('./signalr-hub');
 
 const DEFAULT_ACCESS_TTL_SEC = 15 * 60;
 const DEFAULT_REFRESH_TTL_SEC = 30 * 86400;
@@ -90,9 +96,28 @@ function verifyAccessToken(raw, secret) {
 }
 
 module.exports = function registerCustomerApi(app, ctx) {
-  const { DATA, err, db, save, byId, limited, sha, now, pg, resolveCurrentUser, processDueActivations } = ctx;
+  const { DATA, err, db, save, byId, limited, sha, now, pg, nextId, syncUserCache, resolveCurrentUser, processDueActivations } = ctx;
 
   if (!Array.isArray(db.customerSessions)) db.customerSessions = [];
+  if (!Array.isArray(db.indicatorSessions)) db.indicatorSessions = [];
+
+  const urlEncodedMiddleware = express.urlencoded({ extended: false, limit: '50kb' });
+  const parseFormOrJson = (req, res, next) => {
+    if (req.is && req.is('application/x-www-form-urlencoded') && (!req.body || Object.keys(req.body).length === 0)) {
+      return urlEncodedMiddleware(req, res, next);
+    }
+    return next();
+  };
+
+  const indicatorLocks = new Map();
+  function withIndicatorLock(userId, fn) {
+    const key = String(userId);
+    const prev = indicatorLocks.get(key) || Promise.resolve();
+    const next = prev.catch(() => { }).then(() => fn());
+    indicatorLocks.set(key, next);
+    next.finally(() => { if (indicatorLocks.get(key) === next) indicatorLocks.delete(key); });
+    return next;
+  }
 
   function assertProductionAuthSecret() {
     if (process.env.NODE_ENV !== 'production') return;
@@ -313,9 +338,9 @@ module.exports = function registerCustomerApi(app, ctx) {
       if (out.limitExceeded) return { limitExceeded: true, activeSessions: out.activeSessions, allowedActiveSessions: out.allowedActiveSessions };
     } else {
       const activeCount = await countActiveSessionsForUser(user.id);
-      const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
-      if (activeCount >= limit) {
-        return { limitExceeded: true, activeSessions: activeCount, allowedActiveSessions: limit };
+      const hasLimit = maxAllowed !== null && maxAllowed !== undefined && Number.isInteger(maxAllowed) && maxAllowed >= 1;
+      if (hasLimit && activeCount >= maxAllowed) {
+        return { limitExceeded: true, activeSessions: activeCount, allowedActiveSessions: maxAllowed };
       }
       db.customerSessions.push({
         id: sid,
@@ -382,6 +407,14 @@ module.exports = function registerCustomerApi(app, ctx) {
     };
   }
 
+  const hubContext = ctx.hubContext || createSignalRHub({ resolveBearerCustomer });
+  app._hubContext = hubContext;
+  app.use((req, res, next) => {
+    if (req.socket && req.socket.server) hubContext.attachServer(req.socket.server);
+    next();
+  });
+  hubContext.registerRoutes(app);
+
   async function authenticateCustomer(req, res, next) {
     try {
       res.set('Cache-Control', 'no-store');
@@ -394,46 +427,374 @@ module.exports = function registerCustomerApi(app, ctx) {
     }
   }
 
-  // ---- 1. Customer Password Login ----
-  app.post('/api/auth/login', async (req, res, next) => {
+  function fieldOf(src, keys) {
+    if (!src || typeof src !== 'object') return '';
+    for (const k of keys) {
+      if (src[k] !== undefined && src[k] !== null && String(src[k]).trim() !== '') {
+        return String(src[k]).trim();
+      }
+    }
+    return '';
+  }
+
+  async function verifyGoogleIdTokenLocal(idToken) {
+    if (typeof ctx.verifyGoogle === 'function') return ctx.verifyGoogle(idToken);
+    const gClientId = typeof ctx.GCLIENT === 'function' ? ctx.GCLIENT() : String(process.env.GOOGLE_CLIENT_ID || '');
+    const p = String(idToken || '').split('.');
+    if (p.length !== 3) throw new Error('Bad token');
+    const b64u = x => Buffer.from(String(x).replace(/-/g, '+').replace(/_/g, '/'), 'base64');
+    const header = JSON.parse(b64u(p[0]).toString());
+    const pay = JSON.parse(b64u(p[1]).toString());
+    if (header.alg !== 'RS256') throw new Error('Bad algorithm');
+    const r = await fetch(process.env.GOOGLE_CERTS_URL || 'https://www.googleapis.com/oauth2/v3/certs', { signal: AbortSignal.timeout(6000) });
+    if (!r.ok) throw new Error('certs HTTP ' + r.status);
+    const keys = (await r.json()).keys || [];
+    const jwk = keys.find(k => k.kid === header.kid);
+    if (!jwk) throw new Error('Unknown key');
+    if (!crypto.verify('RSA-SHA256', Buffer.from(p[0] + '.' + p[1]), crypto.createPublicKey({ key: jwk, format: 'jwk' }), b64u(p[2]))) throw new Error('Bad signature');
+    if (!['https://accounts.google.com', 'accounts.google.com'].includes(pay.iss)) throw new Error('Wrong issuer');
+    if (!gClientId || pay.aud !== gClientId) throw new Error('Wrong app');
+    if (!(pay.exp > Date.now() / 1000 - 30)) throw new Error('Expired');
+    if (pay.email_verified !== true && pay.email_verified !== 'true') throw new Error('Email not verified');
+    if (!pay.sub || !pay.email) throw new Error('Missing details');
+    return pay;
+  }
+
+  async function upsertGoogleCustomer(googlePayload) {
+    const cleanEmail = String(googlePayload.email || '').trim().toLowerCase();
+    const pic = /^https:\/\/[\w.-]*googleusercontent\.com\//.test(googlePayload.picture || '') ? String(googlePayload.picture).slice(0, 300) : '';
+    const displayName = String(googlePayload.name || cleanEmail.split('@')[0]).slice(0, 100);
+    const nowIso = now();
+    if (pg && pg.upsertGoogleUserOnly) {
+      const allocId = typeof nextId === 'function' ? await nextId() : undefined;
+      const u = await pg.upsertGoogleUserOnly({
+        id: allocId,
+        googleId: googlePayload.sub,
+        email: cleanEmail,
+        name: displayName,
+        picture: pic,
+        createdAt: nowIso,
+        lastLogin: nowIso,
+      });
+      return typeof syncUserCache === 'function' ? syncUserCache(u) : u;
+    }
+    let u = (db.users || []).find(x => x.googleId === googlePayload.sub)
+      || (db.users || []).find(x => x.email && x.email.toLowerCase() === cleanEmail);
+    if (!u) {
+      const id = typeof nextId === 'function' ? await nextId() : (++db.seq);
+      u = {
+        id,
+        googleId: googlePayload.sub,
+        email: cleanEmail,
+        name: displayName,
+        picture: pic,
+        created_at: nowIso,
+        last_login: nowIso,
+        welcomed_at: null,
+        welcome_ok: false,
+      };
+      db.users.push(u);
+    } else {
+      if (!u.googleId) u.googleId = googlePayload.sub;
+      u.email = cleanEmail;
+      if (displayName) u.name = displayName;
+      if (pic) u.picture = pic;
+      u.last_login = nowIso;
+    }
+    save();
+    return u;
+  }
+
+  async function resolveOwnedIndicator(user, rawIndicatorName) {
+    const query = String(rawIndicatorName || '').trim();
+    if (!query) return { missingParam: true, found: null };
+    const orders = await loadCustomerOrders(user);
+    const indicators = buildUserIndicators(orders, 0);
+    const found = indicators.find(item => subscriptionMod.matchesIndicatorQuery(query, item._product, item._item) || item.indicator.toLowerCase() === query.toLowerCase()) || null;
+    return { missingParam: false, found };
+  }
+
+  async function getIndicatorSessionList(userId, canonicalIndicatorCode) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    if (pg && pg.listIndicatorSessions) {
+      return pg.listIndicatorSessions(userId, code);
+    }
+    return (db.indicatorSessions || [])
+      .filter(s => s.userId === userId && String(s.indicatorCode || '').toLowerCase() === code)
+      .slice()
+      .sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')) || Number(a.id || 0) - Number(b.id || 0));
+  }
+
+  async function clearInactiveIndicatorSessions(userId, canonicalIndicatorCode) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    if (pg && pg.clearIndicatorSessionsForUser) {
+      await pg.clearIndicatorSessionsForUser(userId, [code]);
+    } else if (Array.isArray(db.indicatorSessions)) {
+      const prevLen = db.indicatorSessions.length;
+      db.indicatorSessions = db.indicatorSessions.filter(s => !(s.userId === userId && String(s.indicatorCode || '').toLowerCase() === code));
+      if (db.indicatorSessions.length !== prevLen) save();
+    }
+  }
+
+  async function activateIndicatorSession(userId, canonicalIndicatorCode, customerId, maxAllowed, connectionId) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    const ts = now();
+    if (pg && pg.activateIndicatorSessionAtomic) {
+      return pg.activateIndicatorSessionAtomic({
+        userId,
+        indicatorCode: code,
+        customerId: custId,
+        maxAllowed,
+        connectionId,
+        nowIso: ts,
+      });
+    }
+    return withIndicatorLock(userId, async () => {
+      const rows = await getIndicatorSessionList(userId, code);
+      const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
+      const existing = rows.find(r => r.customerId === custId);
+      if (existing) {
+        existing.lastSeenAt = ts;
+        if (connectionId) existing.connectionId = String(connectionId).slice(0, 128);
+        save();
+        return {
+          ok: true,
+          alreadyPresent: true,
+          limitExceeded: false,
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: existing,
+        };
+      }
+      if (rows.length >= limit) {
+        return {
+          ok: false,
+          alreadyPresent: false,
+          limitExceeded: true,
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: null,
+        };
+      }
+      const nextSid = (db.indicatorSessions.reduce((mx, s) => Math.max(mx, Number(s.id || 0)), 0)) + 1;
+      const created = {
+        id: nextSid,
+        userId,
+        indicatorCode: code,
+        customerId: custId,
+        connectionId: String(connectionId || '').slice(0, 128),
+        createdAt: ts,
+        lastSeenAt: ts,
+      };
+      db.indicatorSessions.push(created);
+      save();
+      return {
+        ok: true,
+        alreadyPresent: false,
+        limitExceeded: false,
+        activeSessions: rows.length + 1,
+        allowedActiveSessions: limit,
+        session: created,
+      };
+    });
+  }
+
+  async function activateAndKillIndicatorSession(userId, canonicalIndicatorCode, customerId, maxAllowed, connectionId) {
+    const code = String(canonicalIndicatorCode || '').trim().toLowerCase();
+    const custId = String(customerId || '').trim();
+    const ts = now();
+    if (pg && pg.activateKillIndicatorSessionAtomic) {
+      return pg.activateKillIndicatorSessionAtomic({
+        userId,
+        indicatorCode: code,
+        customerId: custId,
+        maxAllowed,
+        connectionId,
+        nowIso: ts,
+      });
+    }
+    return withIndicatorLock(userId, async () => {
+      const rows = await getIndicatorSessionList(userId, code);
+      const limit = Number.isInteger(maxAllowed) && maxAllowed >= 1 ? maxAllowed : 1;
+      const existing = rows.find(r => r.customerId === custId);
+      if (existing) {
+        existing.lastSeenAt = ts;
+        if (connectionId) existing.connectionId = String(connectionId).slice(0, 128);
+        save();
+        return {
+          ok: true,
+          alreadyPresent: true,
+          killedSession: null,
+          killedSessions: [],
+          activeSessions: rows.length,
+          allowedActiveSessions: limit,
+          session: existing,
+        };
+      }
+      const killedSessions = [];
+      let remaining = rows.length;
+      while (remaining >= limit && rows.length > 0) {
+        const victim = rows.shift();
+        const idx = db.indicatorSessions.indexOf(victim);
+        if (idx >= 0) db.indicatorSessions.splice(idx, 1);
+        killedSessions.push(victim);
+        remaining--;
+      }
+      const nextSid = (db.indicatorSessions.reduce((mx, s) => Math.max(mx, Number(s.id || 0)), 0)) + 1;
+      const created = {
+        id: nextSid,
+        userId,
+        indicatorCode: code,
+        customerId: custId,
+        connectionId: String(connectionId || '').slice(0, 128),
+        createdAt: ts,
+        lastSeenAt: ts,
+      };
+      db.indicatorSessions.push(created);
+      save();
+      return {
+        ok: true,
+        alreadyPresent: false,
+        killedSession: killedSessions[0] || null,
+        killedSessions,
+        activeSessions: remaining + 1,
+        allowedActiveSessions: limit,
+        session: created,
+      };
+    });
+  }
+
+  // ---- 1. Customer Password Login (x-www-form-urlencoded username + password; no login session check) ----
+  app.post('/api/auth/login', parseFormOrJson, async (req, res, next) => {
     try {
       res.set('Cache-Control', 'no-store');
       const b = req.body || {};
-      const loginEmail = String(b.login != null ? b.login : (b.email || '')).trim().toLowerCase();
+      const loginEmail = String(b.username != null ? b.username : (b.login != null ? b.login : (b.email || ''))).trim().toLowerCase();
       const password = typeof b.password === 'string' ? b.password : '';
       if (limited('clogin_ip:' + req.ip, 30)) return err(res, 429, 'Too many login attempts. Please wait and try again.');
-      if (!loginEmail || !password) return err(res, 400, 'Login email and password are required.');
+      if (!loginEmail || !password) return err(res, 400, 'Username email and password are required.');
       if (limited('clogin_acct:' + loginEmail, 20)) return err(res, 429, 'Too many login attempts for this account. Please wait and try again.');
 
       const rec = await findUserAuthByEmail(loginEmail);
-      if (!rec || !rec.passwordHash) return err(res, 401, 'Invalid login or password.');
+      if (!rec || !rec.passwordHash) return err(res, 401, 'Invalid username or password.');
       const valid = await verifyPassword(password, rec.passwordHash);
-      if (!valid) return err(res, 401, 'Invalid login or password.');
+      if (!valid) return err(res, 401, 'Invalid username or password.');
 
-      const orders = await loadCustomerOrders(rec.user);
-      const inds = buildUserIndicators(orders, 0);
-      const maxAllowed = maxAllowedSessionsForUser(inds);
-
+      // Login issues Bearer + refresh tokens without checking/limiting active indicator sessions
       const issued = await createSessionForUser({
         user: rec.user,
         userAgent: req.get('user-agent'),
         ip: req.get('cf-connecting-ip') || req.ip,
-        maxAllowed,
+        maxAllowed: null,
       });
-      if (issued.limitExceeded) {
-        return res.status(403).json({
-          error: 'Active session limit reached. Log out from an active session before signing in again.',
-          code: 'SESSION_LIMIT_EXCEEDED',
-          activeSessions: issued.activeSessions,
-          allowedActiveSessions: issued.allowedActiveSessions,
-        });
-      }
 
       res.json({
         accessToken: issued.accessToken,
         refreshToken: issued.refreshToken,
         tokenType: issued.tokenType,
         expiresIn: issued.expiresIn,
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- 1b. Google OAuth Login (Browser OAuth ID Token or Code -> Bearer + Refresh Tokens) ----
+  app.get('/api/auth/google-login/url', (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    const clientId = typeof ctx.GCLIENT === 'function' ? ctx.GCLIENT() : String(process.env.GOOGLE_CLIENT_ID || '');
+    if (!clientId) return err(res, 404, 'Google sign-in is not set up on this site.');
+    const redirectUri = String((req.query && (req.query.redirectUri || req.query.redirect_uri)) || '').trim();
+    const state = String((req.query && req.query.state) || crypto.randomBytes(16).toString('hex')).trim();
+    const codeChallenge = String((req.query && (req.query.codeChallenge || req.query.code_challenge)) || '').trim();
+    const authBase = String(process.env.GOOGLE_OAUTH_AUTH_URL || 'https://accounts.google.com/o/oauth2/v2/auth');
+    const params = new URLSearchParams({
+      client_id: clientId,
+      response_type: 'code',
+      scope: 'openid email profile',
+      state,
+      access_type: 'offline',
+      prompt: 'select_account',
+    });
+    if (redirectUri) params.set('redirect_uri', redirectUri);
+    if (codeChallenge) {
+      params.set('code_challenge', codeChallenge);
+      params.set('code_challenge_method', 'S256');
+    }
+    res.json({
+      clientId,
+      state,
+      authUrl: `${authBase}?${params.toString()}`,
+    });
+  });
+
+  app.post('/api/auth/google-login', parseFormOrJson, async (req, res, next) => {
+    try {
+      res.set('Cache-Control', 'no-store');
+      const clientId = typeof ctx.GCLIENT === 'function' ? ctx.GCLIENT() : String(process.env.GOOGLE_CLIENT_ID || '');
+      if (!clientId) return err(res, 404, 'Google sign-in is not set up on this site.');
+      if (limited('glogin_ip:' + req.ip, 30)) return err(res, 429, 'Too many attempts. Please try again later.');
+
+      const b = req.body || {};
+      let idToken = fieldOf(b, ['credential', 'idToken', 'id_token']);
+      const code = fieldOf(b, ['code']);
+      if (!idToken && code) {
+        const redirectUri = fieldOf(b, ['redirectUri', 'redirect_uri']);
+        const codeVerifier = fieldOf(b, ['codeVerifier', 'code_verifier']);
+        if (!redirectUri) return err(res, 400, 'redirectUri is required when exchanging a Google authorization code.');
+        const tokenParams = new URLSearchParams({
+          code,
+          client_id: clientId,
+          redirect_uri: redirectUri,
+          grant_type: 'authorization_code',
+        });
+        if (process.env.GOOGLE_CLIENT_SECRET) tokenParams.set('client_secret', String(process.env.GOOGLE_CLIENT_SECRET).trim());
+        if (codeVerifier) tokenParams.set('code_verifier', codeVerifier);
+        const tokenUrl = String(process.env.GOOGLE_TOKEN_URL || 'https://oauth2.googleapis.com/token');
+        const tokRes = await fetch(tokenUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: tokenParams.toString(),
+          signal: AbortSignal.timeout(8000),
+        });
+        const tokJson = await tokRes.json().catch(() => null);
+        if (!tokRes.ok || !tokJson || !tokJson.id_token) {
+          return err(res, 401, 'Google authorization code exchange failed.');
+        }
+        idToken = String(tokJson.id_token);
+      }
+
+      if (!idToken) {
+        return err(res, 400, 'Google OAuth credential/idToken or authorization code is required.');
+      }
+
+      let googlePayload;
+      try {
+        googlePayload = await verifyGoogleIdTokenLocal(idToken);
+      } catch {
+        return err(res, 401, 'Google OAuth authentication could not be verified.');
+      }
+
+      const user = await upsertGoogleCustomer(googlePayload);
+      const issued = await createSessionForUser({
+        user,
+        userAgent: req.get('user-agent'),
+        ip: req.get('cf-connecting-ip') || req.ip,
+        maxAllowed: null,
+      });
+
+      res.json({
+        accessToken: issued.accessToken,
+        refreshToken: issued.refreshToken,
+        tokenType: issued.tokenType,
+        expiresIn: issued.expiresIn,
+        user: {
+          id: user.id,
+          name: user.name || '',
+          email: user.email || '',
+          picture: user.picture || '',
+        },
       });
     } catch (e) {
       next(e);
@@ -483,11 +844,12 @@ module.exports = function registerCustomerApi(app, ctx) {
   });
 
   // ---- 3. Refresh Token Rotation ----
-  app.post('/api/auth/refresh', async (req, res, next) => {
+  app.post('/api/auth/refresh', parseFormOrJson, async (req, res, next) => {
     try {
       res.set('Cache-Control', 'no-store');
       if (limited('crefresh:' + req.ip, 60)) return err(res, 429, 'Too many refresh attempts. Try again later.');
-      const parsed = parseRefreshToken((req.body || {}).refreshToken);
+      const body = req.body || {};
+      const parsed = parseRefreshToken(body.refreshToken != null ? body.refreshToken : body.refresh_token);
       if (!parsed.validFormat) return err(res, 401, 'Invalid or expired refresh token.');
 
       const prevHash = sha(parsed.raw);
@@ -671,6 +1033,153 @@ module.exports = function registerCustomerApi(app, ctx) {
         accessStatus: found.accessStatus,
         quantity: found.quantity,
         orderId: found.orderId,
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- 8. Active Sessions for Owned Indicator ----
+  app.get('/api/getactivesessions', authenticateCustomer, async (req, res, next) => {
+    try {
+      const indicatorName = fieldOf(req.query, ['indicator-name', 'indicatorName', 'indicator']);
+      const { user } = req.customerAuth;
+      const { missingParam, found } = await resolveOwnedIndicator(user, indicatorName);
+      if (missingParam) return err(res, 400, 'Missing indicator-name parameter.');
+      if (!found) return err(res, 403, 'You do not own an active or purchased subscription for this indicator.');
+
+      const canonicalCode = found.indicator.toLowerCase();
+      if (!found.isActive) {
+        await clearInactiveIndicatorSessions(user.id, canonicalCode);
+        return res.json({
+          indicator: found.indicator,
+          activeSessions: 0,
+          allowedActiveSessions: found.allowedActiveSessions,
+          isActive: false,
+          accessStatus: found.accessStatus,
+          customers: [],
+        });
+      }
+
+      const activeList = await getIndicatorSessionList(user.id, canonicalCode);
+      res.json({
+        indicator: found.indicator,
+        activeSessions: activeList.length,
+        allowedActiveSessions: found.allowedActiveSessions,
+        isActive: true,
+        accessStatus: found.accessStatus,
+        customers: activeList.map(s => s.customerId),
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- 9. Activate Session (Add Customer ID or Allow Existing, Within Limit) ----
+  app.post('/api/activate-session', authenticateCustomer, parseFormOrJson, async (req, res, next) => {
+    try {
+      const b = req.body || {};
+      const indicatorName = fieldOf(b, ['indicator-name', 'indicatorName', 'indicator']) || fieldOf(req.query, ['indicator-name', 'indicatorName', 'indicator']);
+      const customerId = fieldOf(b, ['customer-id', 'customerId']) || fieldOf(req.query, ['customer-id', 'customerId']);
+      const connectionId = fieldOf(b, ['connection-id', 'connectionId']);
+      if (!indicatorName) return err(res, 400, 'indicator-name is required.');
+      if (!customerId || customerId.length > 128) return err(res, 400, 'Valid customer-id is required.');
+
+      const { user } = req.customerAuth;
+      const { found } = await resolveOwnedIndicator(user, indicatorName);
+      if (!found) return err(res, 403, 'You do not own a subscription for this indicator.');
+      if (!found.isActive) {
+        const msg = found.accessStatus === 'pending'
+          ? 'Subscription is in its 72-hour waiting period and cannot activate sessions yet.'
+          : `Subscription is ${found.accessStatus || 'inactive'} and cannot activate sessions.`;
+        return res.status(403).json({ error: msg, code: 'SUBSCRIPTION_INACTIVE', accessStatus: found.accessStatus });
+      }
+
+      const out = await activateIndicatorSession(
+        user.id,
+        found.indicator.toLowerCase(),
+        customerId,
+        found.allowedActiveSessions,
+        connectionId
+      );
+      if (out.limitExceeded) {
+        return res.status(409).json({
+          error: 'Active session limit reached for this indicator. Close an existing session or call /api/activate-kill-session.',
+          code: 'SESSION_LIMIT_EXCEEDED',
+          indicator: found.indicator,
+          activeSessions: out.activeSessions,
+          allowedActiveSessions: out.allowedActiveSessions,
+        });
+      }
+
+      res.json({
+        ok: true,
+        alreadyPresent: out.alreadyPresent,
+        indicator: found.indicator,
+        customerId,
+        activeSessions: out.activeSessions,
+        allowedActiveSessions: out.allowedActiveSessions,
+      });
+    } catch (e) {
+      next(e);
+    }
+  });
+
+  // ---- 10. Activate & Kill First Session Atomically via SignalR hubContext ----
+  app.post('/api/activate-kill-session', authenticateCustomer, parseFormOrJson, async (req, res, next) => {
+    try {
+      const b = req.body || {};
+      const indicatorName = fieldOf(b, ['indicator-name', 'indicatorName', 'indicator']) || fieldOf(req.query, ['indicator-name', 'indicatorName', 'indicator']);
+      const customerId = fieldOf(b, ['customer-id', 'customerId']) || fieldOf(req.query, ['customer-id', 'customerId']);
+      const connectionId = fieldOf(b, ['connection-id', 'connectionId']);
+      if (!indicatorName) return err(res, 400, 'indicator-name is required.');
+      if (!customerId || customerId.length > 128) return err(res, 400, 'Valid customer-id is required.');
+
+      const { user } = req.customerAuth;
+      const { found } = await resolveOwnedIndicator(user, indicatorName);
+      if (!found) return err(res, 403, 'You do not own a subscription for this indicator.');
+      if (!found.isActive) {
+        const msg = found.accessStatus === 'pending'
+          ? 'Subscription is in its 72-hour waiting period and cannot activate sessions yet.'
+          : `Subscription is ${found.accessStatus || 'inactive'} and cannot activate sessions.`;
+        return res.status(403).json({ error: msg, code: 'SUBSCRIPTION_INACTIVE', accessStatus: found.accessStatus });
+      }
+
+      const out = await activateAndKillIndicatorSession(
+        user.id,
+        found.indicator.toLowerCase(),
+        customerId,
+        found.allowedActiveSessions,
+        connectionId
+      );
+
+      let signalrNotified = false;
+      const killedList = Array.isArray(out.killedSessions) && out.killedSessions.length
+        ? out.killedSessions
+        : (out.killedSession ? [out.killedSession] : []);
+      if (killedList.length && hubContext && typeof hubContext.notifySessionKilled === 'function') {
+        for (const victim of killedList) {
+          await hubContext.notifySessionKilled({
+            userId: user.id,
+            indicator: found.indicator,
+            killedCustomerId: victim.customerId,
+            killedConnectionId: victim.connectionId || '',
+            newCustomerId: customerId,
+            reason: 'replaced_by_new_session',
+          }).catch(() => { });
+        }
+        signalrNotified = true;
+      }
+
+      res.json({
+        ok: true,
+        alreadyPresent: out.alreadyPresent,
+        indicator: found.indicator,
+        customerId,
+        killedCustomerId: out.killedSession ? out.killedSession.customerId : null,
+        signalrNotified,
+        activeSessions: out.activeSessions,
+        allowedActiveSessions: out.allowedActiveSessions,
       });
     } catch (e) {
       next(e);

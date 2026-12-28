@@ -305,7 +305,10 @@ async function run() {
 
     // Verify pending state during 72h wait, then advance past 72h so automatic activation sends Pack Ready email
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    await sleep(150);
+    for (let i = 0; i < 40 && !smtpInbox.some(m => m.to.includes('trader@example.com') && /Order Has Been Received/i.test(m.raw.toString('utf8'))); i++) {
+      await sleep(50);
+    }
+    await sleep(80);
     const preActMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
     const placedMail = preActMails.find(p => /Order Has Been Received/i.test(p.subject || ''));
     const placedCount = preActMails.filter(p => /Order Has Been Received/i.test(p.subject || '')).length;

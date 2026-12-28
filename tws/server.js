@@ -28,7 +28,7 @@ const dbMod = require('./db');
 const pg = dbMod.isPostgresMode() ? require('./pg-store').createPgStore() : null;
 if (!pg) { fs.mkdirSync(DATA, { recursive: true }); fs.mkdirSync(DL, { recursive: true }); }
 const FILE = path.join(DATA, 'store.json');
-let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], customerSessions: [], reviews: [], notes: [], settings: {} };
+let db = { seq: 0, orders: [], inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], customerSessions: [], indicatorSessions: [], reviews: [], notes: [], settings: {} };
 if (!pg) {
   try {
     const stored = JSON.parse(fs.readFileSync(FILE, 'utf8').replace(/^\uFEFF/, ''));
@@ -424,10 +424,40 @@ async function sendPack(o, resend) {
   await persistPackState(o, { pack_sent_at: L.pack_sent_at || null, pack_error: L.pack_error || '', pack_history: o.pack_history });
 }
 // a refunded order must not leave an active indicator licence behind or activate later
+const clearRefundedIndicatorSessions = o => {
+  if (!o) return;
+  const emailLow = String(o.email || '').trim().toLowerCase();
+  const u = o.userId
+    ? db.users.find(x => x.id === o.userId)
+    : (emailLow ? db.users.find(x => x.email && x.email.toLowerCase() === emailLow) : null);
+  if (!u) return;
+  const itemIds = (Array.isArray(o.items) ? o.items : []).map(it => {
+    const p = it && byAnyProductId(it.id);
+    return subscriptionMod.resolveIndicatorIdentifier(p, it).toLowerCase();
+  }).filter(Boolean);
+  if (!itemIds.length) return;
+  const stillActive = db.orders.some(other => {
+    if (!other || other.id === o.id || (other.status !== 'paid' && other.status !== 'refund_requested')) return false;
+    const sameUser = (o.userId && other.userId === o.userId) || (emailLow && other.email && other.email.toLowerCase() === emailLow);
+    if (!sameUser) return false;
+    return (Array.isArray(other.items) ? other.items : []).some(oit => {
+      const op = oit && byAnyProductId(oit.id);
+      const oidCode = subscriptionMod.resolveIndicatorIdentifier(op, oit).toLowerCase();
+      return itemIds.includes(oidCode) && subscriptionMod.isSubscriptionActive(other.status, oit.subscriptionFromDate || other.subscriptionFromDate, oit.subscriptionToDate || other.subscriptionToDate);
+    });
+  });
+  if (stillActive) return;
+  if (pg && pg.clearIndicatorSessionsForUser) {
+    pg.clearIndicatorSessionsForUser(u.id, itemIds).catch(() => { });
+  } else if (Array.isArray(db.indicatorSessions)) {
+    db.indicatorSessions = db.indicatorSessions.filter(s => !(s.userId === u.id && itemIds.includes(String(s.indicatorCode || '').toLowerCase())));
+  }
+};
 const revokeOnRefund = o => {
   o.activatedAt = null;
   if (Array.isArray(o.items)) o.items.forEach(it => { if (it) it.activatedAt = null; });
   if (o.ts && o.ts.status !== 'revoked') { o.ts.status = 'revoked'; tsHist(o, 'Licence revoked: order refunded'); }
+  clearRefundedIndicatorSessions(o);
 };
 async function sendSubscriptionPendingNotification(o, fallbackName) {
   if (!twsEmails || !twsEmails.sendSubscriptionPending || !o || !isPaidLike(o)) return;
@@ -917,6 +947,7 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
 
 // The refund form can carry a PDF proof (up to 5 MB), so only that route gets a bigger limit.
 app.use((req, res, next) => (req.path === '/api/refund' ? next() : express.json({ limit: '50kb' })(req, res, next)));
+app.use((req, res, next) => (req.path === '/api/webhook' || req.path === '/api/refund' ? next() : express.urlencoded({ extended: false, limit: '50kb' })(req, res, next)));
 const err = (res, code, msg) => res.status(code).json({ error: msg });
 
 // ---- public API ----
@@ -2853,7 +2884,7 @@ app.get('/sitemap.xml', (req, res) => {
   res.type('xml').send('<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">' + urls.map(u => '<url><loc>' + b + u + '</loc></url>').join('') + '</urlset>');
 });
 require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId: byAnyProductId, needsTsId, limited, sha, now, products, pg, processDueActivations });
-require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, resolveCurrentUser, processDueActivations });
+require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, nextId, syncUserCache, resolveCurrentUser, processDueActivations, verifyGoogle, GCLIENT });
 // Backup copies (.bak, .before-..., .diff) are never served, even if one is left in /public.
 app.use((req, res, next) => {
   let p = req.path; try { p = decodeURIComponent(p); } catch { }
@@ -2888,6 +2919,7 @@ function startServer() {
   processDueActivations().catch(() => { });
   setInterval(() => { processDueActivations().catch(() => { }); }, 60 * 1000).unref();
   const server = app.listen(PORT, HOST, () => {
+    if (app._hubContext && typeof app._hubContext.attachServer === 'function') app._hubContext.attachServer(server);
     const live = /^(sk|rk)_live_/.test(KEY);
     console.log('\n  Trader WorkStation store');
     console.log('  Store:  http://localhost:' + PORT);

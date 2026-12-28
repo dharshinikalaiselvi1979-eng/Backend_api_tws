@@ -310,13 +310,17 @@ async function run() {
       && !JSON.stringify(aliceMeAfter).includes('scrypt$'),
       'Google Sign-In customers can set password via tws_session and /api/auth/me reports hasPassword: true cleanly');
 
-    // 3. Login failure (missing/wrong password) & Login success (issues Bearer accessToken + refreshToken)
+    // 3. Login failure (missing/wrong password) & Login success (form-urlencoded & JSON -> issues Bearer accessToken + refreshToken)
     const missingLogin = await J('/api/auth/login', { body: { login: '', password: '' } });
     const wrongPw = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'WrongPassword!' } });
-    const aliceLogin = await J('/api/auth/login', { body: { login: 'ALICE@example.com', password: 'AliceStrongPass99!' } });
+    const aliceLogin = await fetch(base + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'ALICE@example.com', password: 'AliceStrongPass99!' }).toString(),
+    }).then(async r => ({ s: r.status, d: await r.json().catch(() => null) }));
     ok(missingLogin.s === 400 && wrongPw.s === 401 && aliceLogin.s === 200 && aliceLogin.d.tokenType === 'Bearer'
       && typeof aliceLogin.d.accessToken === 'string' && typeof aliceLogin.d.refreshToken === 'string',
-      'POST /api/auth/login rejects missing (400) or bad (401) credentials and returns Bearer accessToken + refreshToken');
+      'POST /api/auth/login accepts x-www-form-urlencoded username/password, rejects bad creds (401), and returns Bearer accessToken + refreshToken');
 
     // Never expose password hashes on /api/auth/me, /api/admin/users, /api/user-information, or disk store.json
     const userInfo = await J('/api/user-information', { headers: { Authorization: 'Bearer ' + aliceLogin.d.accessToken } });
@@ -335,10 +339,15 @@ async function run() {
     ok(partnerOnUserInfo.s === 401 && adminOnIndicators.s === 401 && noTokIndicators.s === 401,
       'Customer API endpoints strictly reject Partner API keys, Admin tokens, and missing Bearer tokens (401)');
 
-    // 4. Session limit enforcement (default allowedActiveSessions=1 -> 2nd concurrent login blocked 403)
-    const aliceSecondLogin = await J('/api/auth/login', { body: { login: 'alice@example.com', password: 'AliceStrongPass99!' } });
-    ok(aliceSecondLogin.s === 403 && aliceSecondLogin.d.code === 'SESSION_LIMIT_EXCEEDED' && aliceSecondLogin.d.activeSessions === 1,
-      'Concurrent login beyond allowedActiveSessions (1) blocked with 403 SESSION_LIMIT_EXCEEDED');
+    // 4. Login does NOT block on active sessions; indicator session limit is enforced on /api/activate-session instead
+    const aliceSecondLogin = await fetch(base + '/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ username: 'alice@example.com', password: 'AliceStrongPass99!' }).toString(),
+    }).then(async r => ({ s: r.status, d: await r.json().catch(() => null) }));
+    const aliceSecondOut = await J('/api/auth/token-logout', { method: 'POST', headers: { Authorization: 'Bearer ' + (aliceSecondLogin.d && aliceSecondLogin.d.accessToken) } });
+    ok(aliceSecondLogin.s === 200 && aliceSecondLogin.d.accessToken && aliceSecondOut.s === 200,
+      'POST /api/auth/login succeeds concurrently without checking active sessions during login');
 
     // 5. Refresh token rotation & replay detection
     const rot1 = await J('/api/auth/refresh', { body: { refreshToken: aliceLogin.d.refreshToken } });

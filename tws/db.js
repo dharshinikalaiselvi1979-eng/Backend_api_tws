@@ -464,6 +464,18 @@ const SCHEMA_STATEMENTS = [
   )`,
   `CREATE INDEX IF NOT EXISTS idx_customer_sessions_user ON customer_sessions (user_id)`,
   `CREATE INDEX IF NOT EXISTS idx_customer_sessions_rhash ON customer_sessions (refresh_token_hash)`,
+
+  `CREATE TABLE IF NOT EXISTS indicator_sessions (
+    id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    indicator_code TEXT NOT NULL,
+    customer_id TEXT NOT NULL,
+    connection_id TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    last_seen_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, indicator_code, customer_id)
+  )`,
+  `CREATE INDEX IF NOT EXISTS idx_indicator_sessions_lookup ON indicator_sessions (user_id, indicator_code, created_at, id)`,
 ];
 
 /**
