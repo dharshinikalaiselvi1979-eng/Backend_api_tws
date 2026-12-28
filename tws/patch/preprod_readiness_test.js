@@ -303,57 +303,40 @@ async function run() {
     });
     ok(wh1Dup.status === 200, 'Duplicate Stripe webhook safely acknowledged (200)');
 
-    // Verify pending state during 72h wait, then advance past 72h so automatic activation sends Pack Ready email
+    // Verify immediate activation & pack delivery after payment confirmation (72-hour waiting period disabled)
     const sleep = ms => new Promise(r => setTimeout(r, ms));
-    for (let i = 0; i < 40 && !smtpInbox.some(m => m.to.includes('trader@example.com') && /Order Has Been Received/i.test(m.raw.toString('utf8'))); i++) {
+    for (let i = 0; i < 40 && !(
+      smtpInbox.some(m => m.to.includes('trader@example.com') && /Order Has Been Received/i.test(m.raw.toString('utf8'))) &&
+      smtpInbox.some(m => m.to.includes('trader@example.com') && /Pack Is Ready/i.test(m.raw.toString('utf8')))
+    ); i++) {
       await sleep(50);
     }
-    await sleep(80);
-    const preActMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
-    const placedMail = preActMails.find(p => /Order Has Been Received/i.test(p.subject || ''));
-    const placedCount = preActMails.filter(p => /Order Has Been Received/i.test(p.subject || '')).length;
-    const preActPackCount = preActMails.filter(p => /Product Pack Is Ready/i.test(p.subject || '')).length;
+    await sleep(100);
+    const parsedMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
+    const placedMail = parsedMails.find(p => /Order Has Been Received/i.test(p.subject || ''));
+    const placedCount = parsedMails.filter(p => /Order Has Been Received/i.test(p.subject || '')).length;
+    const packMail = parsedMails.find(p => /Product Pack Is Ready/i.test(p.subject || ''));
 
     const memPreOrd1 = app._db.orders.find(x => x.id === oid1);
     const fmtUtcMail = iso => new Date(iso).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false, timeZone: 'UTC' }) + ' UTC';
     const origPaidMailStr = fmtUtcMail(memPreOrd1.paid_at);
-    const origActMailStr = fmtUtcMail(memPreOrd1.scheduledActivationAt);
     const origExpMailStr = fmtUtcMail(memPreOrd1.subscriptionToDate);
     const placedBodyAll = placedMail ? ((placedMail.text || '') + '\n' + (placedMail.html || '')) : '';
-    const waitNoticeExact = 'Your subscription will be activated within 3 days (72 hours) of successful payment. Your subscription period will begin only after activation. These initial 3 days will not be counted towards your subscription duration.';
     ok(placedCount === 1
-      && placedBodyAll.includes(waitNoticeExact)
+      && memPreOrd1.subscriptionFromDate === memPreOrd1.paid_at
+      && !!memPreOrd1.activatedAt
+      && placedBodyAll.includes('Your subscription is active immediately from your successful payment date.')
+      && !placedBodyAll.includes('72 hours')
       && placedBodyAll.includes(origPaidMailStr)
-      && placedBodyAll.includes(origActMailStr)
       && placedBodyAll.includes(origExpMailStr)
       && placedBodyAll.includes('6 calendar months')
-      && placedBodyAll.includes('4 calendar months')
-      && preActPackCount === 0,
-      'Order confirmation email displays exact 72-hour waiting notice, payment timestamp, +72h activation timestamp, duration, and activation-based expiry matching DB records');
+      && placedBodyAll.includes('4 calendar months'),
+      'Order confirmation email shows immediate activation from payment date without automatic 72-hour waiting notice');
 
-    const agedPrePaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
-    const agedPreSched = subMod.computeScheduledActivationAt(agedPrePaid);
-    memPreOrd1.paid_at = agedPrePaid;
-    memPreOrd1.scheduledActivationAt = agedPreSched;
-    memPreOrd1.subscriptionFromDate = agedPreSched;
-    memPreOrd1.items.forEach(it => {
-      it.scheduledActivationAt = agedPreSched;
-      it.subscriptionFromDate = agedPreSched;
-      it.subscriptionToDate = subMod.addCalendarMonthsUtc(agedPreSched, it.durationMonths || 1);
-    });
-    memPreOrd1.subscriptionToDate = memPreOrd1.items.map(i => i.subscriptionToDate).sort().pop();
-    await app.processDueActivations();
-
-    for (let i = 0; i < 40 && !smtpInbox.some(m => m.to.includes('trader@example.com') && /Pack Is Ready/i.test(m.raw.toString('utf8'))); i++) {
-      await sleep(50);
-    }
-
-    const parsedMails = await Promise.all(smtpInbox.map(m => simpleParser(m.raw)));
-    const packMail = parsedMails.find(p => /Product Pack Is Ready/i.test(p.subject || ''));
     ok(placedCount === 1 && placedMail && /Subscription/i.test((placedMail.text || '') + (placedMail.html || ''))
-      && preActPackCount === 0 && packMail && Array.isArray(packMail.attachments)
+      && packMail && Array.isArray(packMail.attachments)
       && packMail.attachments.some(a => a.filename === 'order-flow-mastery.zip'),
-      'Mock SMTP receives exactly 1 Order Confirmation (with subscription dates) and 1 Pack Ready ZIP email after 72h activation (duplicate suppressed)');
+      'Mock SMTP receives exactly 1 Order Confirmation and 1 Pack Ready ZIP email immediately after payment (duplicate suppressed)');
 
     // 5. Existing customer renewal Order 2 -> Customer, Admin, Nathan dashboards + Logout/Login persistence
     const chk2 = await fetch(B + '/api/checkout', {

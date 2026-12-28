@@ -298,7 +298,7 @@ async function run() {
   const activeTo = subMod.addCalendarMonthsUtc(activeFrom, 2);
 
   const pendingPaidAt = new Date(nowMs - 10 * 3600 * 1000).toISOString();
-  const pendingFrom = subMod.computeScheduledActivationAt(pendingPaidAt);
+  const pendingFrom = subMod.computeScheduledActivationAt(pendingPaidAt, 72);
   const pendingTo = subMod.addCalendarMonthsUtc(pendingFrom, 1);
 
   fs.writeFileSync(path.join(dataDir, 'store.json'), JSON.stringify({

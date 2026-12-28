@@ -148,21 +148,21 @@ async function run() {
   ok(subMod.resolveItemDurationMonths({ quantity: 1 }) === 1 && subMod.resolveItemDurationMonths({ quantity: 2 }) === 2 && subMod.resolveItemDurationMonths({ quantity: 5 }) === 5 && subMod.resolveItemDurationMonths({ quantity: 2, durationMonths: 1 }) === 1 && subMod.resolveItemDurationMonths({ quantity: 1, durationMonths: 2 }) === 2 && subMod.resolveItemDurationMonths({ quantity: 2, durationMonths: 2 }) === 2,
     'Quantity 1 = 1 mo, Quantity 2 = 2 mos (or explicit durationMonths when selected)');
 
-  // Exact Tuesday payment -> Friday activation (+72 hours) -> calendar month expiry from Friday
+  // Immediate activation from payment timestamp (Tuesday payment -> immediate Tuesday activation; 72h wait disabled)
   const tuePaidAt = '2026-12-15T10:00:00.000Z';
-  const expectedFriAct = '2026-12-18T10:00:00.000Z';
   const tueSub = subMod.buildOrderSubscriptions([
     { id: 'order-flow-mastery', quantity: 1 },
     { id: 'technical-analysis-blueprint', quantity: 2 },
   ], tuePaidAt);
-  ok(tueSub.scheduledActivationAt === expectedFriAct
-    && tueSub.activatedAt === null
-    && tueSub.subscriptionFromDate === expectedFriAct
-    && tueSub.items[0].durationMonths === 1 && tueSub.items[0].subscriptionFromDate === expectedFriAct && tueSub.items[0].subscriptionToDate === '2027-01-18T10:00:00.000Z'
-    && tueSub.items[1].durationMonths === 2 && tueSub.items[1].subscriptionFromDate === expectedFriAct && tueSub.items[1].subscriptionToDate === '2027-02-18T10:00:00.000Z'
-    && subMod.getSubscriptionStatus('paid', tueSub.subscriptionFromDate, tueSub.subscriptionToDate, '2026-12-18T09:59:59.000Z') === 'pending'
-    && subMod.getSubscriptionStatus('paid', tueSub.subscriptionFromDate, tueSub.subscriptionToDate, '2026-12-18T10:00:00.000Z') === 'active',
-    'Tuesday payment schedules Friday activation (+72h); Qty 1 expires 1 mo after Friday and Qty 2 expires 2 mos after Friday');
+  ok(tueSub.scheduledActivationAt === tuePaidAt
+    && tueSub.activatedAt === tuePaidAt
+    && tueSub.subscriptionFromDate === tuePaidAt
+    && tueSub.items[0].durationMonths === 1 && tueSub.items[0].subscriptionFromDate === tuePaidAt && tueSub.items[0].subscriptionToDate === '2027-01-15T10:00:00.000Z'
+    && tueSub.items[1].durationMonths === 2 && tueSub.items[1].subscriptionFromDate === tuePaidAt && tueSub.items[1].subscriptionToDate === '2027-02-15T10:00:00.000Z'
+    && subMod.getSubscriptionStatus('paid', tueSub.subscriptionFromDate, tueSub.subscriptionToDate, '2026-12-15T10:00:00.000Z') === 'active'
+    && subMod.getSubscriptionStatus('paid', tueSub.items[0].subscriptionFromDate, tueSub.items[0].subscriptionToDate, '2027-01-15T10:00:00.000Z') === 'expired'
+    && subMod.getSubscriptionStatus('paid', tueSub.subscriptionFromDate, tueSub.subscriptionToDate, '2027-02-15T10:00:00.000Z') === 'expired',
+    'Tuesday payment activates immediately from payment date; Qty 1 expires 1 calendar month later and Qty 2 expires 2 calendar months later');
 
   const bfMock = [
     { id: 10, status: 'paid', paid_at: '2026-12-01T00:00:00.000Z', items: [{ id: 'a', quantity: 2 }] },
@@ -170,10 +170,10 @@ async function run() {
     { id: 12, status: 'expired', paid_at: null, items: [{ id: 'c', quantity: 1 }] },
   ];
   const bfRes = subMod.auditAndBackfillOrders(bfMock, { apply: true });
-  ok(bfRes.backfilled.length === 1 && bfMock[0].scheduledActivationAt === '2026-12-04T00:00:00.000Z' && bfMock[0].subscriptionFromDate === '2026-12-04T00:00:00.000Z' && bfMock[0].subscriptionToDate === '2027-02-04T00:00:00.000Z'
+  ok(bfRes.backfilled.length === 1 && bfMock[0].scheduledActivationAt === '2026-12-01T00:00:00.000Z' && bfMock[0].subscriptionFromDate === '2026-12-01T00:00:00.000Z' && bfMock[0].subscriptionToDate === '2027-02-01T00:00:00.000Z'
     && bfRes.flaggedAmbiguous.length === 1 && bfRes.flaggedAmbiguous[0].id === 11
     && !bfMock[1].subscriptionFromDate && !bfMock[2].subscriptionFromDate,
-    'auditAndBackfillOrders safely derives 72h-delayed activation & expiry when paid_at exists without inventing dates');
+    'auditAndBackfillOrders safely derives immediate activation & expiry from paid_at without inventing dates');
   ok(subMod.buildOrderSubscriptions([{ id: 'x', quantity: 2 }], null).subscriptionToDate === null, 'Missing paid_at never invents subscription dates');
   ok(subMod.isSubscriptionActive('refunded', '2026-12-01T00:00:00.000Z', '2027-02-01T00:00:00.000Z', '2026-12-17T00:00:00.000Z') === false, 'Refunded orders are never treated as active subscriptions');
 
@@ -199,13 +199,13 @@ async function run() {
     stripeEventType: 'checkout.session.completed',
   });
   ok(res1.updated
-    && res1.order.scheduledActivationAt === pgSchedAt
-    && !res1.order.activatedAt
-    && res1.order.subscriptionFromDate === pgSchedAt
-    && res1.order.subscriptionToDate === subMod.addCalendarMonthsUtc(pgSchedAt, 3)
-    && res1.order.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pgSchedAt, 1)
-    && res1.order.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pgSchedAt, 3),
-    'pgStore.markOrderPaidAtomic persists scheduledActivationAt (+72h), null activatedAt, and expiry in PostgreSQL');
+    && res1.order.scheduledActivationAt === pgPaidAt
+    && res1.order.activatedAt === pgPaidAt
+    && res1.order.subscriptionFromDate === pgPaidAt
+    && res1.order.subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 3)
+    && res1.order.items[0].subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 1)
+    && res1.order.items[1].subscriptionToDate === subMod.addCalendarMonthsUtc(pgPaidAt, 3),
+    'pgStore.markOrderPaidAtomic persists immediate activatedAt (paid_at) and calendar-month expiry in PostgreSQL');
 
   const pgAct = await pgStore.activateDueOrderAtomic(104, {
     scheduledActivationAt: pgSchedAt,
@@ -328,40 +328,40 @@ async function run() {
     });
     ok(wh1.status === 200, 'Stripe checkout.session.completed webhook accepted (200)');
 
-    // Read from Partner API (Customer ID removed for all new orders -> not_required, 72h pending activation!)
+    // Read from Partner API (Customer ID removed and subscription activates immediately from paid_at!)
     const partnerSingle = await fetch(base + '/api/partner/customers/' + oid, {
       headers: { Authorization: 'Bearer ' + apiKey },
     }).then(r => r.json());
     const rec = partnerSingle.record;
     const paidAt = rec.payment.paidAt;
-    const schedAt = subMod.computeScheduledActivationAt(paidAt);
-    const exp1 = subMod.addCalendarMonthsUtc(schedAt, 2);
-    const exp2 = subMod.addCalendarMonthsUtc(schedAt, 2);
-    const exp3 = subMod.addCalendarMonthsUtc(schedAt, 3);
+    const schedAt = paidAt;
+    const exp1 = subMod.addCalendarMonthsUtc(paidAt, 2);
+    const exp2 = subMod.addCalendarMonthsUtc(paidAt, 2);
+    const exp3 = subMod.addCalendarMonthsUtc(paidAt, 3);
 
     ok(rec.customerIdVerification.status === 'not_required'
-      && rec.subscription.scheduledActivationAt === schedAt
-      && rec.subscription.activatedAt === null
-      && rec.subscription.subscriptionFromDate === schedAt
+      && rec.subscription.scheduledActivationAt === paidAt
+      && rec.subscription.activatedAt === paidAt
+      && rec.subscription.subscriptionFromDate === paidAt
       && rec.subscription.subscriptionToDate === exp3
       && rec.subscription.expiresAt === exp3
       && rec.subscription.timestamps.paidAt === paidAt
-      && rec.subscription.timestamps.scheduledActivationAt === schedAt
-      && rec.subscription.timestamps.activatedAt === null
+      && rec.subscription.timestamps.scheduledActivationAt === paidAt
+      && rec.subscription.timestamps.activatedAt === paidAt
       && rec.subscription.timestamps.expiresAt === exp3
-      && rec.subscription.active === false
-      && rec.subscription.status === 'pending',
-      'Order-level subscription dates computed from activation (paid_at + 72h) and remain pending during waiting period');
+      && rec.subscription.active === true
+      && rec.subscription.status === 'active',
+      'Order-level subscription dates computed from payment date (paid_at) and activate immediately');
 
     ok(rec.products.length === 3
       && rec.products[0].id === 'order-flow-mastery' && rec.products[0].quantity === 2 && rec.products[0].durationMonths === 2
-      && rec.products[0].scheduledActivationAt === schedAt && rec.products[0].activatedAt === null
-      && rec.products[0].subscriptionFromDate === schedAt && rec.products[0].subscriptionToDate === exp1 && rec.products[0].subscriptionActive === false
+      && rec.products[0].scheduledActivationAt === paidAt && rec.products[0].activatedAt === paidAt
+      && rec.products[0].subscriptionFromDate === paidAt && rec.products[0].subscriptionToDate === exp1 && rec.products[0].subscriptionActive === true
       && rec.products[1].id === 'technical-analysis-blueprint' && rec.products[1].quantity === 1 && rec.products[1].durationMonths === 2
-      && rec.products[1].subscriptionFromDate === schedAt && rec.products[1].subscriptionToDate === exp2 && rec.products[1].subscriptionActive === false
+      && rec.products[1].subscriptionFromDate === paidAt && rec.products[1].subscriptionToDate === exp2 && rec.products[1].subscriptionActive === true
       && rec.products[2].id === 'trader-psychology-discipline' && rec.products[2].quantity === 2 && rec.products[2].durationMonths === 3
-      && rec.products[2].subscriptionFromDate === schedAt && rec.products[2].subscriptionToDate === exp3 && rec.products[2].subscriptionActive === false,
-      'Each purchased product applies qty/duration rule from scheduled activation (+72h) independently');
+      && rec.products[2].subscriptionFromDate === paidAt && rec.products[2].subscriptionToDate === exp3 && rec.products[2].subscriptionActive === true,
+      'Each purchased product applies qty/duration rule from payment date immediately and independently');
 
     // Verify Admin Orders & Nathan Orders return IDENTICAL backend subscriptionFrom/To dates without exposing ts
     const admOrdersRes = await fetch(base + '/api/admin/orders', { headers: { Authorization: 'Bearer adm_sub_tok' } }).then(r => r.json());
@@ -415,45 +415,21 @@ async function run() {
       && histPend && histPend.subscription.subscriptionFromDate === null && !histPend.subscription.active,
       'Historical expired and pending orders without paid_at receive no invented dates');
 
-    // During 72h wait, /api/order reports pending and /download is blocked (403); after 72h + processDueActivations, access opens
-    const ordPubPending = await fetch(base + '/api/order?session_id=' + encodeURIComponent(sid)).then(r => r.json());
-    const dlPending = await fetch(base + '/download/' + ordPubPending.token + '/order-flow-mastery');
-    const dlPendingBody = await dlPending.text();
-    ok(ordPubPending.ts === null && ordPubPending.subscriptionActive === false && ordPubPending.subscriptionStatus === 'pending'
-      && ordPubPending.scheduledActivationAt === schedAt && !ordPubPending.activatedAt
-      && dlPending.status === 403 && /72-hour waiting period/i.test(dlPendingBody),
-      'New subscription order blocks download (403) and exposes pending status during 72-hour waiting period');
-
-    // Simulate 72h waiting period completing + delayed background activation & restart survival
-    const memOrd1 = app._db.orders.find(x => x.id === oid);
-    const agedPaid1 = new Date(Date.now() - 74 * 3600 * 1000).toISOString();
-    const agedSched1 = subMod.computeScheduledActivationAt(agedPaid1);
-    const agedExp1 = subMod.addCalendarMonthsUtc(agedSched1, 2);
-    const agedExp2 = subMod.addCalendarMonthsUtc(agedSched1, 2);
-    const agedExp3 = subMod.addCalendarMonthsUtc(agedSched1, 3);
-    memOrd1.paid_at = agedPaid1;
-    memOrd1.scheduledActivationAt = agedSched1;
-    memOrd1.subscriptionFromDate = agedSched1;
-    memOrd1.subscriptionToDate = agedExp3;
-    memOrd1.items[0].scheduledActivationAt = agedSched1;
-    memOrd1.items[0].subscriptionFromDate = agedSched1;
-    memOrd1.items[0].subscriptionToDate = agedExp1;
-    memOrd1.items[1].scheduledActivationAt = agedSched1;
-    memOrd1.items[1].subscriptionFromDate = agedSched1;
-    memOrd1.items[1].subscriptionToDate = agedExp2;
-    memOrd1.items[2].scheduledActivationAt = agedSched1;
-    memOrd1.items[2].subscriptionFromDate = agedSched1;
-    memOrd1.items[2].subscriptionToDate = agedExp3;
-    await app.processDueActivations(new Date(Date.parse(agedSched1) + 2 * 3600 * 1000));
+    // Immediate activation confirmed on /api/order, Partner API, and /download (200) without 72h delay; legacy/explicit pending order still blocked if future-scheduled
     const partnerAfterAct = await fetch(base + '/api/partner/customers/' + oid, { headers: { Authorization: 'Bearer ' + apiKey } }).then(r => r.json());
     const ordPub = await fetch(base + '/api/order?session_id=' + encodeURIComponent(sid)).then(r => r.json());
     const dlInstant = await fetch(base + '/download/' + ordPub.token + '/order-flow-mastery');
-    ok(ordPub.subscriptionActive === true && ordPub.subscriptionStatus === 'active'
-      && ordPub.activatedAt === agedSched1 && partnerAfterAct.record.subscription.active === true
-      && partnerAfterAct.record.subscription.activatedAt === agedSched1
-      && partnerAfterAct.record.subscription.expiresAt === agedExp3
+    ok(ordPub.ts === null && ordPub.subscriptionActive === true && ordPub.subscriptionStatus === 'active'
+      && ordPub.activatedAt === paidAt && ordPub.subscriptionFromDate === paidAt
+      && partnerAfterAct.record.subscription.active === true
+      && partnerAfterAct.record.subscription.activatedAt === paidAt
+      && partnerAfterAct.record.subscription.expiresAt === exp3
       && dlInstant.status === 200,
-      'After 72h delayed background activation sets activatedAt to scheduled activation, updates Partner API & unlocks download (200)');
+      'Immediate activation unlocks download (200) and active Partner API state cleanly upon payment');
+
+    // Also verify renewal starts from prior active expiry (agedExp1 = exp1) without overwriting Order 1
+    const agedSched1 = paidAt;
+    const agedExp1 = exp1;
 
     // Failed payment webhook must NEVER activate subscription or invent dates
     const chkFail = await fetch(base + '/api/checkout', {
@@ -620,9 +596,9 @@ async function run() {
       && pkgOrderPub.items[2].subscriptionToDate === subMod.addCalendarMonthsUtc(pkgSchedAt, 6)
       && pkgPartner.record.products[0].durationMonths === 12 && pkgPartner.record.products[0].amountCents === 110400
       && admPrePkgOrd && nathPrePkgOrd
-      && admPrePkgOrd.subscriptionStateLabel === 'Activation scheduled'
-      && nathPrePkgOrd.subscriptionStateLabel === 'Activation scheduled',
-      'Multi-product 4/6/12-month packages charge exact plan-discounted & combo Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and show Activation scheduled in Admin/Nathan');
+      && admPrePkgOrd.subscriptionStateLabel === 'Active'
+      && nathPrePkgOrd.subscriptionStateLabel === 'Active',
+      'Multi-product 4/6/12-month packages charge exact plan-discounted & combo Stripe totals, separate qty vs duration, issue 4 keys (2+1+1), and show Active in Admin/Nathan');
 
     // Combo pack priority & discount stacking check: Active Trader ($5) beats Chart Reader ($4), flat once per order even with qty=2
     const activeComboChk = await fetch(base + '/api/checkout', {

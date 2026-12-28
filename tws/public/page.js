@@ -837,7 +837,7 @@
       if (!entries.length) {
         pane.appendChild(h('div', { class: 'panel empty-state', style: 'margin-top:14px' },
           h('h3', { text: 'No subscriptions yet' }),
-          h('p', { class: 'empty-desc', text: 'Purchase any indicator or trading guide; subscriptions activate 72 hours after successful payment.' }),
+          h('p', { class: 'empty-desc', text: 'Purchase any indicator or trading guide; subscriptions activate immediately after successful payment.' }),
           h('a', { class: 'btn-primary btn-sm', href: '/products', text: 'Browse products' })));
         return;
       }

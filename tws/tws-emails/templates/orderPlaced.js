@@ -49,12 +49,19 @@ Thank you for visiting Trader WorkStation.<br>
   const subFrom = o.subscriptionFrom || '';
   const subTo = o.subscriptionTo || '';
   const subItems = Array.isArray(o.subscriptionItems) ? o.subscriptionItems.filter(it => it && (it.subscriptionFrom || it.subscriptionTo)) : [];
-  const waitingNotice = 'Your subscription will be activated within 3 days (72 hours) of successful payment. Your subscription period will begin only after activation. These initial 3 days will not be counted towards your subscription duration.';
+  const hasDelay = Boolean(o.hasActivationDelay);
+  const waitingNotice = hasDelay
+    ? 'Your subscription will be activated within 3 days (72 hours) of successful payment. Your subscription period will begin only after activation. These initial 3 days will not be counted towards your subscription duration.'
+    : 'Your subscription is active immediately from your successful payment date. Your purchased duration has started and access is unlocked on your order page and dashboard.';
   const nextInfo = o.isRenewal
-    ? 'Your payment is confirmed. Your subscription activation is scheduled after the 72-hour waiting period (or queued onto your existing active end date so zero days are lost). All subscription dates and downloads remain visible on your order page.'
-    : 'Once your subscription is activated after the 72-hour waiting period, your purchased duration begins from the activation timestamp and your digital access unlocks automatically on your order page.';
+    ? 'Your payment is confirmed and your subscription extension has been added cleanly from your prior active end date so zero days are lost. All subscription dates and downloads remain visible on your order page.'
+    : (hasDelay
+      ? 'Once your subscription is activated after the 72-hour waiting period, your purchased duration begins from the activation timestamp and your digital access unlocks automatically on your order page.'
+      : 'Your subscription is active immediately—open your order page or dashboard below to view your subscription dates, licence keys, and downloads.');
   const subject = `${o.isRenewal ? 'Your Trader WorkStation Subscription Renewed & Order Has Been Received' : 'Your Trader WorkStation Order Has Been Received'} – ${ordNo}`;
-  const preheader = o.isRenewal ? 'Your subscription order and payment are confirmed (72-hour activation notice included).' : 'Your payment is confirmed. Your subscription activates within 72 hours and duration begins after activation.';
+  const preheader = hasDelay
+    ? (o.isRenewal ? 'Your subscription order and payment are confirmed (72-hour activation notice included).' : 'Your payment is confirmed. Your subscription activates within 72 hours and duration begins after activation.')
+    : (o.isRenewal ? 'Your subscription renewal and payment are confirmed.' : 'Your payment is confirmed and your subscription is now active.');
 
   const headerHtml = S.brandHeader(d, {
     badgeText: 'ORDER RECEIVED',
@@ -87,7 +94,7 @@ ${S.pill(ordStatus, 'green')}
 </td></tr>
 
 <tr><td style="padding-bottom:16px;">
-${S.calloutBox({ title: 'SUBSCRIPTION ACTIVATION NOTICE (72 HOURS)', text: waitingNotice, toneName: 'blue' })}
+${S.calloutBox({ title: hasDelay ? 'SUBSCRIPTION ACTIVATION NOTICE (72 HOURS)' : 'SUBSCRIPTION ACTIVATED', text: waitingNotice, toneName: hasDelay ? 'blue' : 'green' })}
 </td></tr>
 
 <tr><td style="padding-bottom:18px;">
@@ -96,10 +103,10 @@ ${S.detailsTable('ORDER SUMMARY', [
   ['Product', prod],
   ['Order date', ordDate],
   payDateTime ? ['Payment date & time', payDateTime] : null,
-  expectedAct ? ['Expected activation (+72h)', expectedAct, 'green'] : null,
+  hasDelay && expectedAct ? ['Expected activation (+72h)', expectedAct, 'green'] : null,
   subDuration ? ['Subscription duration', subDuration] : null,
   subFrom ? ['Subscription From', subFrom, 'green'] : null,
-  subTo ? ['Expected expiry (Subscription To)', subTo, 'green'] : null,
+  subTo ? [hasDelay ? 'Expected expiry (Subscription To)' : 'Subscription To', subTo, 'green'] : null,
   ['Order status', ordStatus, 'green'],
   ['Payment status', payStatus, 'green'],
   cardLine ? ['Payment method', cardLine] : null,
@@ -137,7 +144,7 @@ Thank you for shopping with Trader WorkStation.<br>
     intro: ["Thank you for your order with Trader WorkStation. Your payment was successful and we've received your order.", waitingNotice],
     sections: [
       {
-        heading: 'SUBSCRIPTION ACTIVATION NOTICE',
+        heading: hasDelay ? 'SUBSCRIPTION ACTIVATION NOTICE' : 'SUBSCRIPTION STATUS',
         lines: [waitingNotice],
       },
       {
@@ -147,10 +154,10 @@ Thank you for shopping with Trader WorkStation.<br>
           `- Product: ${prod}`,
           `- Order date: ${ordDate}`,
           payDateTime ? `- Payment date & time: ${payDateTime}` : null,
-          expectedAct ? `- Expected activation (+72h): ${expectedAct}` : null,
+          hasDelay && expectedAct ? `- Expected activation (+72h): ${expectedAct}` : null,
           subDuration ? `- Subscription duration: ${subDuration}` : null,
           subFrom ? `- Subscription From: ${subFrom}` : null,
-          subTo ? `- Expected expiry (Subscription To): ${subTo}` : null,
+          subTo ? `- ${hasDelay ? 'Expected expiry (Subscription To)' : 'Subscription To'}: ${subTo}` : null,
           `- Order status: ${ordStatus}`,
           `- Payment status: ${payStatus}`,
           cardLine ? `- Payment method: ${cardLine}` : null,

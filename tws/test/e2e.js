@@ -58,26 +58,10 @@ smtp.listen(0, '127.0.0.1', () => certsSrv.listen(0, '127.0.0.1', () => mock.lis
     o = (await J('/api/order?session_id=cs_test_1')).d;
     ok(o.status === 'paid' && o.licenses.length === 3 && /^[0-9A-F]{4}(-[0-9A-F]{4}){3}$/.test(o.licenses[0].key), 'paid: 3 licence keys, correct format');
     ok(o.refundable === true, 'refundable inside window');
-    ok(o.ts === null && o.subscriptionStatus === 'pending' && o.subscriptionActive === false
-      && (await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 403, 'new order-flow-mastery purchase is pending during 72-hour waiting period without Customer ID verification');
-    // Simulate 72-hour waiting period elapsing and automatic activation running
-    const subModE2e = require('../subscription');
-    const diskOrdE2e = app._db.orders.find(x => x.id === OID1);
-    const agedPaidAtE2e = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
-    const agedSchedE2e = subModE2e.computeScheduledActivationAt(agedPaidAtE2e);
-    diskOrdE2e.paid_at = agedPaidAtE2e;
-    diskOrdE2e.scheduledActivationAt = agedSchedE2e;
-    diskOrdE2e.subscriptionFromDate = agedSchedE2e;
-    diskOrdE2e.subscriptionToDate = subModE2e.addCalendarMonthsUtc(agedSchedE2e, 2);
-    diskOrdE2e.items.forEach(it => {
-      it.scheduledActivationAt = agedSchedE2e;
-      it.subscriptionFromDate = agedSchedE2e;
-      it.subscriptionToDate = subModE2e.addCalendarMonthsUtc(agedSchedE2e, it.quantity === 2 ? 2 : 1);
-    });
-    await app.processDueActivations();
-    o = (await J('/api/order?session_id=cs_test_1')).d;
-    ok(o.subscriptionStatus === 'active' && o.subscriptionActive === true && !!o.activatedAt
-      && (await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 200, 'after 72 hours order activates automatically and unlocks download');
+    ok(o.ts === null && o.subscriptionStatus === 'active' && o.subscriptionActive === true && !!o.activatedAt
+      && o.subscriptionFromDate === o.paid_at
+      && (await fetch(B + '/download/' + o.token + '/order-flow-mastery')).status === 200,
+    'new order-flow-mastery purchase activates immediately from payment date and unlocks download without waiting');
     const d1 = await fetch(B + '/download/' + o.token + '/technical-analysis-blueprint');
     ok(d1.status === 200 && /not been uploaded/.test(await d1.text()), 'placeholder download works');
     fs.mkdirSync(path.join(tmp, 'dl'), { recursive: true }); fs.writeFileSync(path.join(tmp, 'dl', 'technical-analysis-blueprint.pdf'), '%PDF-1.4 test');

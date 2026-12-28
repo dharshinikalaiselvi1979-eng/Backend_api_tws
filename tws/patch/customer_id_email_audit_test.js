@@ -138,89 +138,39 @@ async function run() {
     ok(removedTplNames.every(t => !twsEmails.NAMES.includes(t)), 'All 5 obsolete Customer ID templates removed from template registry');
     ok(removedEventFns.every(fn => typeof eventsMod[fn] !== 'function'), 'All 5 obsolete Customer ID email event functions removed from events.js');
 
-    // 2. End-to-end subscription email & 72-hour delayed ZIP pack delivery
-    const subMod = require(path.join(twsDir, 'subscription.js'));
+    // 2. End-to-end immediate subscription activation & ZIP pack delivery (no automatic 72h delay)
     const email = 'subbuyer@example.com';
     const co = await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 2 }] });
     const sid = co.d.url.split('/').pop();
     await fetch(M + '/__pay/' + sid + '?' + encodeURIComponent(email));
     const ord = await J('/api/order?session_id=' + sid);
 
-    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Subscription Pending Activation/i.test(m.subject))).length >= 1);
-    const confMails = await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject));
-    const pendMails = await parsedMail(m => m.to.includes(email) && /Subscription Pending Activation/i.test(m.subject));
-    const pendText = (pendMails[0] && pendMails[0].text) || '';
-    ok(confMails.length === 1 && !/Customer ID/i.test(confMails[0].text) && ord.d.subscriptionStatus === 'pending',
-      'Order confirmation email delivered cleanly as pending (72h wait) without Customer ID prompts');
-    ok(pendMails.length === 1
-      && /Customer name:\s*Test Buyer/i.test(pendText)
-      && /Product name:.*Order Flow/i.test(pendText)
-      && /Payment status:\s*Successful/i.test(pendText)
-      && /Scheduled activation \(\+72h\):/i.test(pendText)
-      && /Subscription duration:\s*2 calendar months/i.test(pendText)
-      && /Expected expiry date:/i.test(pendText)
-      && /72 hours/i.test(pendText)
-      && /not counted/i.test(pendText),
-    'Subscription Pending Activation email delivered automatically immediately after payment with all 72h schedule fields');
-
-    // Re-running order reconciliation and due activation check before 72h does NOT send duplicate pending emails
-    await J('/api/order?session_id=' + sid);
-    await app.processDueActivations();
-    await wait(120);
-    const pendMailsAfterReconcile = await parsedMail(m => m.to.includes(email) && /Subscription Pending Activation/i.test(m.subject));
-    ok(pendMailsAfterReconcile.length === 1, 'Duplicate webhook/reconcile/scheduler ticks never duplicate subscriptionPending email');
-
-    // Age order past 72h and trigger due activation twice -> Pack Ready ZIP + Subscription Activated arrive cleanly ONCE
-    const memOrd = app._db.orders.find(o => o.session_id === sid);
-    const agedPaid = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
-    const agedSched = subMod.computeScheduledActivationAt(agedPaid);
-    memOrd.paid_at = agedPaid;
-    memOrd.scheduledActivationAt = agedSched;
-    memOrd.subscriptionFromDate = agedSched;
-    memOrd.subscriptionToDate = subMod.addCalendarMonthsUtc(agedSched, 2);
-    memOrd.items[0].scheduledActivationAt = agedSched;
-    memOrd.items[0].subscriptionFromDate = agedSched;
-    memOrd.items[0].subscriptionToDate = subMod.addCalendarMonthsUtc(agedSched, 2);
-    await app.processDueActivations();
-    await app.processDueActivations();
-
-    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Subscription Is Now Active/i.test(m.subject))).length >= 1
+    await waitFor(async () => (await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject))).length >= 1
       && (await parsedMail(m => m.to.includes(email) && /Pack Is Ready/i.test(m.subject))).length >= 1);
     await wait(120);
+    const confMails = await parsedMail(m => m.to.includes(email) && /Order Has Been Received/i.test(m.subject));
+    const autoPendMails = await parsedMail(m => m.to.includes(email) && /Subscription Pending Activation/i.test(m.subject));
     const packMails = await parsedMail(m => m.to.includes(email) && /Pack Is Ready/i.test(m.subject));
-    const actMails = await parsedMail(m => m.to.includes(email) && /Subscription Is Now Active/i.test(m.subject));
-    const actText = (actMails[0] && actMails[0].text) || '';
     const packAtt = packMails[0] && packMails[0].attachments.find(a => a.filename === 'order-flow-mastery.zip');
+    ok(confMails.length === 1 && !/Customer ID/i.test(confMails[0].text)
+      && !/72 hours/i.test(confMails[0].text)
+      && ord.d.subscriptionStatus === 'active' && ord.d.subscriptionActive === true && !!ord.d.activatedAt,
+      'Order confirmation email delivered immediately with active status and zero automatic 72h delay or Customer ID prompts');
+    ok(autoPendMails.length === 0,
+      'Automatic subscriptionPending email does NOT fire when automatic 72h waiting period is disabled');
     ok(packMails.length === 1 && !!packAtt && Buffer.compare(packAtt.content, fixtureBuf) === 0 && !/Customer ID/i.test(packMails[0].text),
-      'Pack Ready email delivered after 72h activation with valid order-flow-mastery.zip attachment and zero Customer ID prompts');
-    ok(actMails.length === 1
-      && /Customer name:\s*Test Buyer/i.test(actText)
-      && /Product name:.*Order Flow/i.test(actText)
-      && /Activation date & time:/i.test(actText)
-      && /Subscription duration:\s*2 calendar months/i.test(actText)
-      && /Expiry date:/i.test(actText)
-      && /access the purchased product/i.test(actText),
-    'Subscription Activated email delivered exactly once upon 72h activation with all details and product access confirmation');
+      'Pack Ready email delivered immediately after payment with valid order-flow-mastery.zip attachment and zero Customer ID prompts');
 
-    // Registered account email preference & safe retry on failed delivery
-    app._db.users.push({ id: 901, email: 'registered-owner@example.com', name: 'Registered Owner', created_at: new Date().toISOString() });
-    const coReg = await J('/api/checkout', { items: [{ id: 'order-flow-mastery', quantity: 1 }] });
-    const sidReg = coReg.d.url.split('/').pop();
-    const memRegOrd = app._db.orders.find(o => o.session_id === sidReg);
-    memRegOrd.userId = 901;
-    // Simulate temporary SMTP outage by pointing webhook to dead URL while paying
-    process.env.MAIL_WEBHOOK_URL = 'http://127.0.0.1:9/dead';
-    process.env.MAIL_WEBHOOK_SECRET = 'sec';
-    await fetch(M + '/__pay/' + sidReg + '?' + encodeURIComponent('checkout-alias@example.com'));
-    await J('/api/order?session_id=' + sidReg);
-    await waitFor(async () => twsEmails.getHistory().some(h => h.template === 'subscriptionPending' && h.recipient === 'registered-owner@example.com' && h.status === 'failed'));
-    delete process.env.MAIL_WEBHOOK_URL;
-    delete process.env.MAIL_WEBHOOK_SECRET;
-    await app.processDueActivations();
-    await waitFor(async () => (await parsedMail(m => m.to.includes('registered-owner@example.com') && /Subscription Pending Activation/i.test(m.subject))).length >= 1);
-    const regPendMails = await parsedMail(m => m.to.includes('registered-owner@example.com') && /Subscription Pending Activation/i.test(m.subject));
-    ok(regPendMails.length === 1 && !twsEmails.getHistory().some(h => h.recipient === 'checkout-alias@example.com' && h.template === 'subscriptionPending'),
-      'Failed delivery logs failed status, uses registered account email, and retries safely once transport recovers');
+    // Manual Admin Panel delay notification remains available without activating or modifying any subscription
+    const manualDelayEmail = await J('/api/admin/invitations/send', {
+      template: 'subscriptionPending',
+      mode: 'single',
+      email: 'manual-delay@example.com',
+    }, 'adm_mail_tok');
+    await waitFor(async () => (await parsedMail(m => m.to.includes('manual-delay@example.com') && /Subscription Pending Activation/i.test(m.subject))).length >= 1);
+    const regManualMails = await parsedMail(m => m.to.includes('manual-delay@example.com') && /Subscription Pending Activation/i.test(m.subject));
+    ok(manualDelayEmail.s === 200 && manualDelayEmail.d.ok && regManualMails.length === 1,
+      'Admin Panel manual customer delay email functionality remains available on demand');
 
     // 3. Download triggers completion email & updates downloaded_at without o.ts
     const dlRes = await fetch(B + '/download/' + ord.d.token + '/order-flow-mastery');

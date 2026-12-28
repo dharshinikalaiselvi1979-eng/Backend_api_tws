@@ -406,17 +406,18 @@ async function run() {
       body: evtPaid,
     });
 
-    // Check order has NO ts (Customer ID skipped), is pending during 72h wait, then activates after 72h
-    const ordPending = await J('/api/order?session_id=' + sid);
-    const dlPendingTs = await fetch(base + '/download/' + ordPending.d.token + '/order-flow-mastery');
-    const indsPending = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + aliceReLogin.d.accessToken } });
-    const flowPending = Array.isArray(indsPending.d) && indsPending.d.find(x => x.indicator === 'order-flow-mastery');
-    ok(ordPending.s === 200 && ordPending.d.ts === null && ordPending.d.subscriptionStatus === 'pending' && dlPendingTs.status === 403
-      && flowPending && flowPending.isActive === false,
-      'New orders wait in pending status during 72h period (downloads blocked 403, isActive: false) without Customer ID');
+    // Check order has NO ts (Customer ID skipped) and activates immediately upon payment without 72h waiting period
+    const ordImm = await J('/api/order?session_id=' + sid);
+    const dlImmTs = await fetch(base + '/download/' + ordImm.d.token + '/order-flow-mastery');
+    const indsImm = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + aliceReLogin.d.accessToken } });
+    const flowImm = Array.isArray(indsImm.d) && indsImm.d.find(x => x.indicator === 'order-flow-mastery');
+    ok(ordImm.s === 200 && ordImm.d.ts === null && ordImm.d.subscriptionStatus === 'active'
+      && ordImm.d.subscriptionActive === true && !!ordImm.d.activatedAt && ordImm.d.subscriptionFromDate === ordImm.d.paid_at
+      && dlImmTs.status === 200 && flowImm && flowImm.isActive === true,
+      'New paid orders activate immediately upon payment (downloads unlocked 200, isActive: true) without 72h wait or Customer ID');
 
     // Webhook retry must not overwrite paid_at / subscription dates
-    const origPaidAt = ordPending.d.placed_at;
+    const origPaidAt = ordImm.d.placed_at;
     await new Promise(r => setTimeout(r, 1100));
     await fetch(base + '/api/webhook', {
       method: 'POST',
@@ -424,23 +425,7 @@ async function run() {
       body: evtPaid,
     });
     const ordAfterRetry = await J('/api/order?session_id=' + sid);
-    const retryPreserved = ordAfterRetry.d.placed_at === origPaidAt && ordAfterRetry.d.subscriptionFromDate === ordPending.d.subscriptionFromDate;
-
-    // Simulate 72h waiting period elapsing and automatic activation running
-    const subModCust = require(path.join(twsDir, 'subscription.js'));
-    const memOrdAlice = app._db.orders.find(x => x.id === oid);
-    const agedPaidAlice = new Date(Date.now() - 73 * 3600 * 1000).toISOString();
-    const agedSchedAlice = subModCust.computeScheduledActivationAt(agedPaidAlice);
-    memOrdAlice.paid_at = agedPaidAlice;
-    memOrdAlice.scheduledActivationAt = agedSchedAlice;
-    memOrdAlice.subscriptionFromDate = agedSchedAlice;
-    memOrdAlice.items.forEach(it => {
-      it.scheduledActivationAt = agedSchedAlice;
-      it.subscriptionFromDate = agedSchedAlice;
-      it.subscriptionToDate = subModCust.addCalendarMonthsUtc(agedSchedAlice, it.durationMonths || 1);
-    });
-    memOrdAlice.subscriptionToDate = memOrdAlice.items[1].subscriptionToDate;
-    await app.processDueActivations();
+    const retryPreserved = ordAfterRetry.d.placed_at === origPaidAt && ordAfterRetry.d.subscriptionFromDate === ordImm.d.subscriptionFromDate;
 
     const ordPublic = await J('/api/order?session_id=' + sid);
     const dlActiveTsProd = await fetch(base + '/download/' + ordPublic.d.token + '/order-flow-mastery');
@@ -448,7 +433,7 @@ async function run() {
     const dlExpiredHist = await fetch(base + '/download/tok_hist_exp_90/risk-management-playbook');
     ok(retryPreserved && ordPublic.s === 200 && ordPublic.d.ts === null && ordPublic.d.subscriptionStatus === 'active'
       && dlActiveTsProd.status === 200 && dlActivePdf.status === 200 && dlExpiredHist.status === 403,
-      'After 72h new orders activate automatically & download without Customer ID; expired subscription download blocked (403)');
+      'Webhook retry preserves original payment/subscription dates; active orders download cleanly & expired orders remain blocked (403)');
 
     // 7. GET /api/indicators & GET /api/indicator?indicator=...
     const aliceAccess = aliceReLogin.d.accessToken;
@@ -465,7 +450,7 @@ async function run() {
       && !indsRes.d.some(x => x.indicator === 'crypto-market-structure'),
       'GET /api/indicators returns only authenticated customer purchased indicators');
     ok(indFlow.s === 200 && indFlow.d.indicator === 'order-flow-mastery'
-      && indFlow.d.subscription_from_date === agedSchedAlice
+      && indFlow.d.subscription_from_date === ordImm.d.paid_at
       && indFlow.d.ActiveTill === expActiveTill1 && indFlow.d.isActive === true
       && indFlow.d.activeSessions === 1 && indFlow.d.allowedActiveSessions === 1
       && indAlias.s === 200 && indAlias.d.quantity === 2 && indAlias.d.ActiveTill === expActiveTill2

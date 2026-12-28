@@ -1090,7 +1090,7 @@ module.exports = function registerCustomerApi(app, ctx) {
       if (!found) return err(res, 403, 'You do not own a subscription for this indicator.');
       if (!found.isActive) {
         const msg = found.accessStatus === 'pending'
-          ? 'Subscription is in its 72-hour waiting period and cannot activate sessions yet.'
+          ? 'Subscription is pending activation and cannot activate sessions yet.'
           : `Subscription is ${found.accessStatus || 'inactive'} and cannot activate sessions.`;
         return res.status(403).json({ error: msg, code: 'SUBSCRIPTION_INACTIVE', accessStatus: found.accessStatus });
       }
@@ -1140,7 +1140,7 @@ module.exports = function registerCustomerApi(app, ctx) {
       if (!found) return err(res, 403, 'You do not own a subscription for this indicator.');
       if (!found.isActive) {
         const msg = found.accessStatus === 'pending'
-          ? 'Subscription is in its 72-hour waiting period and cannot activate sessions yet.'
+          ? 'Subscription is pending activation and cannot activate sessions yet.'
           : `Subscription is ${found.accessStatus || 'inactive'} and cannot activate sessions.`;
         return res.status(403).json({ error: msg, code: 'SUBSCRIPTION_INACTIVE', accessStatus: found.accessStatus });
       }

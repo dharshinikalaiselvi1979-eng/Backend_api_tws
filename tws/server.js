@@ -359,7 +359,7 @@ async function sendPaymentCards(o, s) {
   const dateStr = shortDate();
   const licenseKeys = (o.licenses || []).map(l => ({ name: l.name, key: l.key }));
   const subMeta = buildSubEmailMeta(o);
-  const ordMeta = Object.assign({ id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: subMeta.isRenewal ? 'Subscription Extended' : 'Confirmed', paymentStatus: 'Successful', needsCustomerId: false, orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder }, subMeta);
+  const ordMeta = Object.assign({ id: o.id, date: dateStr, product: prodName, amount: money(o.amount), orderStatus: subMeta.isRenewal ? 'Subscription Extended' : 'Confirmed', paymentStatus: 'Successful', hasActivationDelay: subscriptionMod.ACTIVATION_DELAY_HOURS > 0, needsCustomerId: false, orderUrl: orderLink(o), licenseKeys, transactionId: o.payment_intent || o.session_id || '', cardBrand, cardLast4, receiptUrl, isFirstOrder: firstOrder }, subMeta);
   await twsEmails.sendOrderPlaced(u, ordMeta).catch(() => { });
 }
 
@@ -536,7 +536,9 @@ async function processDueActivations(nowInput = new Date()) {
       } else {
         jsonChanged = true;
       }
-      if (entry.newlyActivated && isPaidLike(ord) && ord.activatedAt) {
+      // Automatic 72-hour activation notification temporarily disabled by client decision;
+      // manual sends from Admin > Invitations & Reminders remain available. Restore by setting ACTIVATION_DELAY_HOURS = 72.
+      if (subscriptionMod.ACTIVATION_DELAY_HOURS > 0 && entry.newlyActivated && isPaidLike(ord) && ord.activatedAt) {
         enqueueOrderMail(ord.id, async () => { await sendSubscriptionActivatedNotification(ord).catch(() => { }); });
       }
       const L = ord.ts || ord;
@@ -546,13 +548,15 @@ async function processDueActivations(nowInput = new Date()) {
         enqueueOrderMail(ord.id, async () => { await sendPack(ord).catch(() => { }); });
       }
     }
-    for (const ord of ordersList) {
-      if (!ord || !isPaidLike(ord)) continue;
-      if (ord.pending_email_pending_retry && !ord.pending_email_sent_at && !ord.activatedAt) {
-        enqueueOrderMail(ord.id, async () => { await sendSubscriptionPendingNotification(ord).catch(() => { }); });
-      }
-      if (ord.activated_email_pending_retry && !ord.activated_email_sent_at && ord.activatedAt) {
-        enqueueOrderMail(ord.id, async () => { await sendSubscriptionActivatedNotification(ord).catch(() => { }); });
+    if (subscriptionMod.ACTIVATION_DELAY_HOURS > 0) {
+      for (const ord of ordersList) {
+        if (!ord || !isPaidLike(ord)) continue;
+        if (ord.pending_email_pending_retry && !ord.pending_email_sent_at && !ord.activatedAt) {
+          enqueueOrderMail(ord.id, async () => { await sendSubscriptionPendingNotification(ord).catch(() => { }); });
+        }
+        if (ord.activated_email_pending_retry && !ord.activated_email_sent_at && ord.activatedAt) {
+          enqueueOrderMail(ord.id, async () => { await sendSubscriptionActivatedNotification(ord).catch(() => { }); });
+        }
       }
     }
     if (!pg && jsonChanged) save();
@@ -616,7 +620,9 @@ async function markPaid(o, s, stripeEv) {
   if (twsEmails) {
     enqueueOrderMail(o.id, async () => {
       await sendPaymentCards(o, s).catch(() => { });
-      if (!subActiveNow) {
+      // Automatic 72-hour pending notification temporarily disabled by client decision;
+      // new orders activate immediately and deliver TradeStation packs upon payment.
+      if (subscriptionMod.ACTIVATION_DELAY_HOURS > 0 && !subActiveNow) {
         await sendSubscriptionPendingNotification(o, s && s.customer_details && s.customer_details.name).catch(() => { });
       } else if (shouldDeliverPackNow) {
         await sendPack(o).catch(() => { });
@@ -1071,7 +1077,9 @@ app.get('/download/:token/:id', async (req, res, next) => {
         Array.isArray(prev.items) && prev.items.some(pi => pi.id === p.id && subscriptionMod.isSubscriptionActive(prev.status, pi.subscriptionFromDate || prev.subscriptionFromDate, pi.subscriptionToDate || prev.subscriptionToDate)));
     if (itemSubTo && !subOk && !isQueuedRenewal) {
       if (subStatus === 'pending') {
-        return res.status(403).send('Your subscription for "' + p.name + '" is pending activation until ' + new Date(itemSubFrom).toUTCString() + ' (72-hour waiting period).');
+        // 72-hour waiting period wording commented out per client decision (kept only for legacy scheduled orders):
+        // return res.status(403).send('Your subscription for "' + p.name + '" is pending activation until ' + new Date(itemSubFrom).toUTCString() + ' (72-hour waiting period).');
+        return res.status(403).send('Your subscription for "' + p.name + '" is pending activation until ' + new Date(itemSubFrom).toUTCString() + '.');
       }
       return res.status(403).send('Your subscription for "' + p.name + '" has expired.');
     }

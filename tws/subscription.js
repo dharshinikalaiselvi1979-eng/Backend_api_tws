@@ -75,7 +75,11 @@ function findRenewalStartIso(productId, startDate, existingCustomerOrders, exclu
   return bestIso;
 }
 
-const ACTIVATION_DELAY_HOURS = 72;
+// Client decision (2026-12-28): Temporarily disable automatic 72-hour activation delay
+// so verified paid subscriptions activate immediately from paid_at.
+// To restore the 72-hour waiting period later, uncomment `= 72` and comment `= 0`:
+// const ACTIVATION_DELAY_HOURS = 72;
+const ACTIVATION_DELAY_HOURS = 0;
 
 function addHoursUtc(isoOrDate, hours) {
   const start = parseValidDate(isoOrDate);
@@ -101,8 +105,9 @@ function resolveItemDurationMonths(item) {
 
 /**
  * Compute per-product and order-level subscription dates from a verified `paidAt` timestamp.
- * Enforces the 72-hour (3-day) activation waiting period so waiting time never counts toward
- * purchased calendar-month duration. Preserves existing dates on webhook retries.
+ * With ACTIVATION_DELAY_HOURS = 0, subscriptions activate immediately from `paidAt` (or prior active expiry on renewal).
+ * Preserves existing dates on webhook retries.
+ * (Historical 72-hour delay behavior is preserved cleanly via ACTIVATION_DELAY_HOURS = 72 when restored.)
  */
 function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCustomerOrders = []) {
   const list = Array.isArray(items) ? items : [];
@@ -136,7 +141,9 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCu
       : itemScheduledIso;
     const fromIso = hasExisting ? it.subscriptionFromDate : ((it && it.subscriptionFromDate) || baseFromIso);
     const toIso = hasExisting ? it.subscriptionToDate : (addCalendarMonthsUtc(fromIso, durationMonths) || null);
-    const itemActivatedAt = (it && it.activatedAt) || null;
+    // Immediate activation when delay is disabled (ACTIVATION_DELAY_HOURS === 0);
+    // when 72h delay is restored, leave itemActivatedAt null until due activation.
+    const itemActivatedAt = (it && it.activatedAt) || (ACTIVATION_DELAY_HOURS === 0 ? paidIso : null);
     return Object.assign({}, it, {
       quantity: qty,
       durationMonths,
@@ -159,7 +166,8 @@ function buildOrderSubscriptions(items, paidAt, existingOrder = null, existingCu
   return {
     items: nextItems,
     scheduledActivationAt: existingScheduled || schedCandidates[0] || scheduledActivationIso,
-    activatedAt: existingActivated || null,
+    // Immediate activation when ACTIVATION_DELAY_HOURS === 0; restores to `existingActivated || null` when delay > 0.
+    activatedAt: existingActivated || (ACTIVATION_DELAY_HOURS === 0 ? paidIso : null),
     subscriptionFromDate: existingFrom || fromCandidates[0] || scheduledActivationIso,
     subscriptionToDate: existingTo || (toCandidates.length ? toCandidates[toCandidates.length - 1] : null),
   };
