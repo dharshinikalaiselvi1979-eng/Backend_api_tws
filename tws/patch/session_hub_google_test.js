@@ -552,11 +552,20 @@ async function run() {
     const gCodeLogin = await J('/api/auth/google-login', { body: { code: 'valid_google_auth_code', redirectUri: 'https://app.example/cb', codeVerifier: 'pkce_123' } });
     const gCodeInds = await J('/api/indicators', { headers: { Authorization: 'Bearer ' + (gCodeLogin.d && gCodeLogin.d.accessToken) } });
     const gBadLogin = await J('/api/auth/google-login', { body: { credential: makeGoogleJwt({ aud: 'wrong_client' }) } });
+    const gTestCfgNoAuth = await J('/api/admin/google-test/config');
+    const gTestCfgNathan = await J('/api/admin/google-test/config', { headers: { Authorization: 'Bearer nath_hub_tok' } });
+    const gTestCfgAdmin = await J('/api/admin/google-test/config', { headers: { Authorization: 'Bearer adm_hub_tok' } });
+    const gTestPage = await fetch(base + '/google-api-test.html');
+    const gTestHtml = await gTestPage.text();
     ok(authUrlRes.s === 200 && authUrlRes.d.authUrl.includes('accounts.google.com')
       && gIdLogin.s === 200 && gIdLogin.d.accessToken && gIdLogin.d.refreshToken && gIdUserInfo.s === 200 && gIdUserInfo.d.email === 'alice@example.com'
       && gCodeLogin.s === 200 && gCodeLogin.d.accessToken && Array.isArray(gCodeInds.d) && gCodeInds.d[0].indicator === 'swing-trading-masterclass'
-      && gBadLogin.s === 401,
-      'POST /api/auth/google-login verifies Google ID token and OAuth code flow securely and rejects tampered audience');
+      && gBadLogin.s === 401
+      && gTestCfgNoAuth.s === 401 && gTestCfgNathan.s === 403 && gTestCfgAdmin.s === 200 && gTestCfgAdmin.d.clientId === 'test_google_client_id_123'
+      && gTestPage.status === 200 && (gTestPage.headers.get('x-robots-tag') || '').includes('noindex')
+      && gTestHtml.includes('/api/auth/google-login') && gTestHtml.includes('/api/auth/token-logout')
+      && !gTestHtml.includes("'/api/auth/google'") && !gTestHtml.includes('"/api/auth/google"'),
+      'POST /api/auth/google-login and Admin-protected /google-api-test.html enforce auth and avoid storefront cookie endpoint');
 
     // 7b. SignalR Authentication Enforcement & Cross-User Notification Isolation
     const otherTok = gCodeLogin.d && gCodeLogin.d.accessToken; // User 2 (googleuser@example.com)

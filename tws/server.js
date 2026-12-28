@@ -1805,6 +1805,10 @@ const catView = () => ({
 });
 app.get('/api/admin/catalog', admin, (req, res) => res.json(catView()));
 app.post('/api/admin/catalog/sync', admin, async (req, res) => { await refreshCatalog(); res.json(catView()); });
+app.get('/api/admin/google-test/config', admin, (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  res.json({ ok: true, enabled: !!GCLIENT(), clientId: GCLIENT() || '' });
+});
 
 // ---- Unified Product Management (Stripe-backed, available to Admin + Nathan dashboards) ----
 let productWriteChain = Promise.resolve();
@@ -2893,6 +2897,10 @@ app.get('/sitemap.xml', (req, res) => {
 });
 require('./partner-api')(app, { DATA, ENV_PATH, sh, admin, err, db, byId: byAnyProductId, needsTsId, limited, sha, now, products, pg, processDueActivations });
 require('./customer-api')(app, { DATA, err, db, save, byId: byAnyProductId, limited, sha, now, pg, nextId, syncUserCache, resolveCurrentUser, processDueActivations, verifyGoogle, GCLIENT });
+app.get('/google-api-test.html', (req, res) => {
+  res.set({ 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex, nofollow' });
+  res.sendFile(path.join(__dirname, 'private', 'google-api-test.html'));
+});
 // Backup copies (.bak, .before-..., .diff) are never served, even if one is left in /public.
 app.use((req, res, next) => {
   let p = req.path; try { p = decodeURIComponent(p); } catch { }

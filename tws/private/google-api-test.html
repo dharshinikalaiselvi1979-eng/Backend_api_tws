@@ -1,0 +1,400 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Google Login API Test | Trader WorkStation</title>
+  <link rel="icon" href="/images/logo.svg">
+  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #050711;
+      --card: rgba(13, 18, 38, 0.94);
+      --border: rgba(139, 92, 246, 0.35);
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #7c3aed;
+      --blue: #3b82f6;
+      --good: #34d399;
+      --bad: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+      background:
+        radial-gradient(900px 520px at 15% 10%, rgba(124, 58, 237, 0.22), transparent 60%),
+        radial-gradient(850px 500px at 85% 90%, rgba(59, 130, 246, 0.18), transparent 60%),
+        var(--bg);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      padding: 24px;
+    }
+    .shell {
+      width: min(560px, 100%);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+    }
+    .pill {
+      display: inline-block;
+      padding: 4px 10px;
+      border-radius: 999px;
+      font-size: 0.72rem;
+      font-weight: 800;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      background: rgba(124, 58, 237, 0.18);
+      border: 1px solid rgba(139, 92, 246, 0.45);
+      color: #c4b5fd;
+    }
+    .pill.pass {
+      background: rgba(6, 78, 59, 0.35);
+      border-color: rgba(52, 211, 153, 0.6);
+      color: var(--good);
+    }
+    .pill.fail {
+      background: rgba(127, 29, 29, 0.35);
+      border-color: rgba(248, 113, 113, 0.6);
+      color: var(--bad);
+    }
+    h1 {
+      margin: 12px 0 6px;
+      font-size: 1.45rem;
+      line-height: 1.25;
+      background: linear-gradient(90deg, #e9d5ff, #93c5fd);
+      -webkit-background-clip: text;
+      background-clip: text;
+      color: transparent;
+    }
+    p {
+      margin: 0 0 18px;
+      color: var(--muted);
+      font-size: 0.94rem;
+      line-height: 1.55;
+    }
+    label {
+      display: block;
+      margin-bottom: 6px;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: #cbd5e1;
+    }
+    input[type="password"] {
+      width: 100%;
+      padding: 12px 14px;
+      border-radius: 12px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(6, 9, 20, 0.9);
+      color: var(--text);
+      font-size: 0.95rem;
+      outline: none;
+      margin-bottom: 12px;
+    }
+    input[type="password"]:focus { border-color: var(--blue); }
+    .btn {
+      appearance: none;
+      border: 0;
+      border-radius: 12px;
+      padding: 11px 18px;
+      font-weight: 700;
+      font-size: 0.92rem;
+      cursor: pointer;
+      color: #fff;
+      background: linear-gradient(135deg, var(--accent), var(--blue));
+    }
+    .btn.secondary {
+      background: rgba(148, 163, 184, 0.14);
+      border: 1px solid rgba(148, 163, 184, 0.26);
+      color: #cbd5e1;
+      padding: 7px 12px;
+      font-size: 0.8rem;
+    }
+    .btn:disabled { opacity: 0.6; cursor: not-allowed; }
+    .gwrap {
+      padding: 18px;
+      border-radius: 14px;
+      background: rgba(6, 9, 20, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 12px;
+      margin-bottom: 16px;
+    }
+    .msg {
+      min-height: 20px;
+      font-size: 0.88rem;
+      color: var(--muted);
+    }
+    .msg.bad { color: var(--bad); }
+    .msg.good { color: var(--good); }
+    .rows {
+      display: grid;
+      gap: 10px;
+      margin-top: 14px;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 10px 12px;
+      border-radius: 10px;
+      background: rgba(6, 9, 20, 0.72);
+      border: 1px solid rgba(148, 163, 184, 0.14);
+      font-size: 0.88rem;
+    }
+    .row span:first-child { color: var(--muted); }
+    .row span:last-child { font-weight: 700; text-align: right; word-break: break-word; }
+    .topbar {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 12px;
+    }
+  </style>
+</head>
+<body>
+  <main class="shell">
+    <div class="topbar">
+      <span class="pill">Admin Protected Test</span>
+      <button id="lockBtn" class="btn secondary" type="button" hidden>Lock</button>
+    </div>
+    <h1>Google Login API Verification</h1>
+    <p>Tests the live co-developer Bearer flow (<code>POST /api/auth/google-login</code> + <code>GET /api/user-information</code>) and revokes only this temporary test session via <code>POST /api/auth/token-logout</code>. Zero tokens or credentials are displayed.</p>
+
+    <section id="gateBox">
+      <label for="adminTokInput">Admin Token</label>
+      <input id="adminTokInput" type="password" autocomplete="current-password" placeholder="Enter ADMIN_TOKEN to unlock">
+      <button id="unlockBtn" class="btn" type="button">Unlock Test Page</button>
+      <p id="gateMsg" class="msg" role="alert" style="margin-top:10px"></p>
+    </section>
+
+    <section id="testBox" hidden>
+      <div class="gwrap">
+        <div id="gBtnHost"></div>
+        <div id="statusMsg" class="msg">Click "Continue with Google" to test your Google account.</div>
+      </div>
+      <div id="resultBox" hidden>
+        <span id="overallPill" class="pill">PENDING</span>
+        <div id="resultRows" class="rows"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    (function () {
+      var SKEY = 'twsAdmin';
+      var gateBox = document.getElementById('gateBox');
+      var testBox = document.getElementById('testBox');
+      var lockBtn = document.getElementById('lockBtn');
+      var adminTokInput = document.getElementById('adminTokInput');
+      var unlockBtn = document.getElementById('unlockBtn');
+      var gateMsg = document.getElementById('gateMsg');
+      var gBtnHost = document.getElementById('gBtnHost');
+      var statusMsg = document.getElementById('statusMsg');
+      var resultBox = document.getElementById('resultBox');
+      var overallPill = document.getElementById('overallPill');
+      var resultRows = document.getElementById('resultRows');
+      var gsiInitialized = false;
+
+      function setMsg(el, text, cls) {
+        el.textContent = text || '';
+        el.className = 'msg' + (cls ? ' ' + cls : '');
+      }
+
+      function addRow(label, value) {
+        var row = document.createElement('div');
+        row.className = 'row';
+        var k = document.createElement('span');
+        k.textContent = label;
+        var v = document.createElement('span');
+        v.textContent = value == null ? '—' : String(value);
+        row.appendChild(k);
+        row.appendChild(v);
+        resultRows.appendChild(row);
+      }
+
+      function loadGsiScript() {
+        if (window.google && google.accounts && google.accounts.id) return Promise.resolve();
+        return new Promise(function (resolve, reject) {
+          var s = document.createElement('script');
+          s.src = 'https://accounts.google.com/gsi/client';
+          s.async = true;
+          s.defer = true;
+          s.onload = resolve;
+          s.onerror = function () { reject(new Error('Could not load Google Sign-In script.')); };
+          document.head.appendChild(s);
+        });
+      }
+
+      async function handleGoogleCredential(resp) {
+        resultBox.hidden = true;
+        resultRows.textContent = '';
+        setMsg(statusMsg, 'Verifying Google credential with /api/auth/google-login...', '');
+
+        var cred = resp && typeof resp.credential === 'string' ? resp.credential : '';
+        if (!cred) {
+          setMsg(statusMsg, 'Google sign-in did not return an ID token credential.', 'bad');
+          return;
+        }
+
+        var loginStatus = 'ERR';
+        var hasAccess = false;
+        var hasRefresh = false;
+        var tokenType = '—';
+        var expiresIn = '—';
+        var userInfoStatus = 'NOT RUN';
+        var userId = '—';
+        var userName = '—';
+        var userEmail = '—';
+        var logoutStatus = 'NOT RUN';
+        var errText = '';
+
+        try {
+          var loginRes = await fetch('/api/auth/google-login', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ credential: cred })
+          });
+          cred = '';
+          loginStatus = String(loginRes.status);
+          var loginData = await loginRes.json().catch(function () { return null; });
+          hasAccess = Boolean(loginData && typeof loginData.accessToken === 'string' && loginData.accessToken.length > 0);
+          hasRefresh = Boolean(loginData && typeof loginData.refreshToken === 'string' && loginData.refreshToken.length > 0);
+          if (loginData && loginData.tokenType) tokenType = String(loginData.tokenType);
+          if (loginData && loginData.expiresIn != null) expiresIn = String(loginData.expiresIn) + 's';
+          if (!loginRes.ok) errText = (loginData && loginData.error) || ('HTTP ' + loginRes.status);
+
+          if (loginRes.ok && hasAccess) {
+            var accessTok = loginData.accessToken;
+            loginData.accessToken = '';
+            loginData.refreshToken = '';
+            try {
+              var uRes = await fetch('/api/user-information', {
+                headers: { Authorization: 'Bearer ' + accessTok }
+              });
+              userInfoStatus = String(uRes.status);
+              var uData = await uRes.json().catch(function () { return null; });
+              if (uRes.ok && uData) {
+                userId = uData.id != null ? String(uData.id) : '—';
+                userName = uData.name || '—';
+                userEmail = uData.email || '—';
+              } else if (!errText) {
+                errText = (uData && uData.error) || ('User info HTTP ' + uRes.status);
+              }
+            } finally {
+              try {
+                var loRes = await fetch('/api/auth/token-logout', {
+                  method: 'POST',
+                  headers: { Authorization: 'Bearer ' + accessTok }
+                });
+                logoutStatus = String(loRes.status);
+              } catch (loErr) {
+                logoutStatus = 'ERR';
+              }
+              accessTok = '';
+            }
+          }
+        } catch (e) {
+          errText = (e && e.message) || 'Network error';
+        }
+
+        var passed = loginStatus === '200' && hasAccess && hasRefresh && userInfoStatus === '200' && logoutStatus === '200';
+        overallPill.textContent = passed ? 'PASS' : 'FAIL';
+        overallPill.className = 'pill ' + (passed ? 'pass' : 'fail');
+        addRow('POST /api/auth/google-login', 'HTTP ' + loginStatus);
+        addRow('Access Token Issued', hasAccess ? 'Yes (hidden)' : 'No');
+        addRow('Refresh Token Issued', hasRefresh ? 'Yes (hidden)' : 'No');
+        addRow('Token Type / TTL', tokenType + ' / ' + expiresIn);
+        addRow('GET /api/user-information', 'HTTP ' + userInfoStatus);
+        addRow('Verified User ID', userId);
+        addRow('Verified Name', userName);
+        addRow('Verified Email', userEmail);
+        addRow('Temporary Session Cleanup (token-logout)', logoutStatus === '200' ? 'HTTP 200 (Revoked)' : 'HTTP ' + logoutStatus);
+        if (errText) addRow('Error', errText);
+
+        resultBox.hidden = false;
+        setMsg(statusMsg, passed ? 'Verification passed cleanly and temporary session was revoked.' : 'Verification finished with errors.', passed ? 'good' : 'bad');
+      }
+
+      async function tryUnlock(candidateToken, fromStorage) {
+        var tok = String(candidateToken || '').trim();
+        if (!tok) {
+          if (!fromStorage) setMsg(gateMsg, 'Please enter your Admin Token.', 'bad');
+          return;
+        }
+        unlockBtn.disabled = true;
+        setMsg(gateMsg, 'Verifying admin authorization...', '');
+        try {
+          var r = await fetch('/api/admin/google-test/config', {
+            headers: { Authorization: 'Bearer ' + tok }
+          });
+          var d = await r.json().catch(function () { return null; });
+          if (!r.ok || !d || !d.ok) {
+            try { sessionStorage.removeItem(SKEY); } catch (e) {}
+            if (!fromStorage) setMsg(gateMsg, (d && d.error) || ('Unauthorized (HTTP ' + r.status + ')'), 'bad');
+            else setMsg(gateMsg, '', '');
+            return;
+          }
+          try { sessionStorage.setItem(SKEY, tok); } catch (e) {}
+          gateBox.hidden = true;
+          testBox.hidden = false;
+          lockBtn.hidden = false;
+          if (!d.enabled || !d.clientId) {
+            setMsg(statusMsg, 'Google sign-in is disabled on this server (missing GOOGLE_CLIENT_ID).', 'bad');
+            return;
+          }
+          await loadGsiScript();
+          if (!gsiInitialized) {
+            gsiInitialized = true;
+            google.accounts.id.initialize({
+              client_id: d.clientId,
+              auto_select: false,
+              callback: handleGoogleCredential
+            });
+          }
+          gBtnHost.textContent = '';
+          google.accounts.id.renderButton(gBtnHost, {
+            theme: 'filled_blue',
+            size: 'large',
+            shape: 'pill',
+            text: 'continue_with',
+            width: 300
+          });
+          setMsg(statusMsg, 'Ready. Click "Continue with Google" above.', '');
+        } catch (e) {
+          setMsg(gateMsg, (e && e.message) || 'Failed to unlock test page.', 'bad');
+        } finally {
+          unlockBtn.disabled = false;
+        }
+      }
+
+      unlockBtn.addEventListener('click', function () { tryUnlock(adminTokInput.value, false); });
+      adminTokInput.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter') tryUnlock(adminTokInput.value, false);
+      });
+      lockBtn.addEventListener('click', function () {
+        try { sessionStorage.removeItem(SKEY); } catch (e) {}
+        adminTokInput.value = '';
+        testBox.hidden = true;
+        lockBtn.hidden = true;
+        gateBox.hidden = false;
+        resultBox.hidden = true;
+        resultRows.textContent = '';
+        setMsg(gateMsg, 'Locked.', '');
+      });
+
+      var saved = '';
+      try { saved = sessionStorage.getItem(SKEY) || ''; } catch (e) {}
+      if (saved) tryUnlock(saved, true);
+    })();
+  </script>
+</body>
+</html>
