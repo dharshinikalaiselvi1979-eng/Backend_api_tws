@@ -284,9 +284,19 @@
     return out;
   }
 
+  function isExcludedQaOrder(o) {
+    if (!o) return false;
+    var oid = Number(o.id);
+    if (oid !== 173 && oid !== 174 && oid !== 175) return false;
+    var em = String(o.email || '').trim().toLowerCase();
+    var nm = String(o.customer_name || o.name || '').trim().toLowerCase();
+    if (em && em !== 'qa-tws@example.com' && nm !== 'qa tws tester') return false;
+    return true;
+  }
+
   function dash(m) {
     if (NATH) {
-      var nd = data.nathan || {}, s = nd.summary || {}, recentOrders = nd.orders || [];
+      var nd = data.nathan || {}, s = nd.summary || {}, recentOrders = (nd.orders || []).filter(function (o) { return !isExcludedQaOrder(o); });
       m.appendChild(h('h1', { text: "Nathan's dashboard" })); m.appendChild(h('p', { class: 'sub', text: 'Subscription deliveries, live sessions, registrations, reviews, and member invitations.' }));
       var nItems = [['Paid orders', s.orders || 0], ['Packs sent', s.sent || 0], ['Downloaded', s.downloaded || 0], ['Reviews', s.reviews || 0], ['Average rating', s.rating ? s.rating.toFixed(1) + '★' : '—']];
       m.appendChild(h('div', { class: 'cards' }, nItems.map(function (x) { return h('div', { class: 'card' }, h('div', { class: 'k', text: x[0] }), h('div', { class: 'v', text: String(x[1]) })); })));
@@ -319,7 +329,7 @@
     m.appendChild(membersCard(true));
     m.appendChild(h('p', { class: 'note', style: 'margin-top:14px', text: 'Stripe: ' + (o.stripeMode === 'live' ? 'LIVE mode (real money). ' : 'test mode (no real money). ') + (o.tickerOff ? 'Market ticker: off (TICKER=off in .env).' : 'Market ticker: crypto is live (Binance). US stocks: ' + (o.tickerStocks ? 'live (Finnhub).' : 'off. Add FINNHUB_API_KEY to .env (free key at finnhub.io) and restart.')) }));
     m.appendChild(h('h2', { text: 'Latest orders' }));
-    var admDashRows = flattenOrderRows(o.orders.slice(0, 6), function (x, it, idx, total) {
+    var admDashRows = flattenOrderRows((o.orders || []).filter(function (x) { return !isExcludedQaOrder(x); }).slice(0, 6), function (x, it, idx, total) {
       var subInfo = resolveItemSubDisplay(x, it);
       var cust = x.customer_name ? h('div', {}, h('strong', { text: x.customer_name }), h('div', { class: 'note', text: x.email })) : (x.email || '—');
       var oidCell = total > 1 ? h('div', {}, h('span', { text: '#' + x.id }), h('div', { class: 'note', text: 'Item ' + (idx + 1) + '/' + total })) : ('#' + x.id);
@@ -383,7 +393,7 @@
     }
     function draw() {
       var term = q.value.toLowerCase().trim();
-      var source = NATH ? ((data.nathan && data.nathan.orders) || []) : ((data.orders && data.orders.orders) || []);
+      var source = (NATH ? ((data.nathan && data.nathan.orders) || []) : ((data.orders && data.orders.orders) || [])).filter(function (o) { return !isExcludedQaOrder(o); });
       var filtered = source.filter(function (o) {
         if (!term) return true;
         var items = parsedOrderItems(o);

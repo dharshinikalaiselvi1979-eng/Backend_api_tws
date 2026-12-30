@@ -119,14 +119,36 @@ const refundable = o => o.status === 'paid' && o.paid_at && new Date() < refundU
 const slugify = s => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
 
 // ---- email: Mail webhook / SMTP / Resend if configured, always logged in the outbox (never breaks checkout) ----
-const { sendViaWebhook, webhookConfig } = require('./tws-emails/mailer');
+const {
+  sendViaWebhook,
+  webhookConfig,
+  resolveSenderIdentity,
+  ensurePlainText,
+  buildDeliverabilityHeaders,
+  createSmtpTransport,
+  replaceCidWithPublicUrl,
+  resolvePublicSiteUrl,
+  redactSecret,
+} = require('./tws-emails/mailer');
 let smtpT = null;
-const smtpTransport = () => smtpT || (smtpT = require('nodemailer').createTransport({
-  host: process.env.SMTP_HOST, port: +process.env.SMTP_PORT || 587,
-  secure: process.env.SMTP_SECURE ? /^(1|true|yes)$/i.test(String(process.env.SMTP_SECURE)) : +process.env.SMTP_PORT === 465, auth: process.env.SMTP_USER ? { user: process.env.SMTP_USER, pass: process.env.SMTP_PASS } : undefined
-}));
-async function mail(to, subject, text, html, attachments) {
-  const rec = { id: pg ? await nextId() : ++db.seq, to, subject, text, html: html || undefined, sent: false, error: '', created_at: now() }, att = attachments || [];
+let smtpKey = '';
+const smtpTransport = () => {
+  const nextKey = [
+    process.env.SMTP_HOST || '',
+    process.env.SMTP_PORT || '',
+    process.env.SMTP_SECURE || '',
+    process.env.SMTP_USER || '',
+    process.env.SMTP_PASS || '',
+  ].join('|');
+  if (!smtpT || smtpKey !== nextKey) {
+    smtpT = createSmtpTransport(process.env);
+    smtpKey = nextKey;
+  }
+  return smtpT;
+};
+async function mail(to, subject, text, html, attachments, opts = {}) {
+  const cleanText = ensurePlainText(text, html);
+  const rec = { id: pg ? await nextId() : ++db.seq, to, subject, text: cleanText, html: html || undefined, sent: false, error: '', created_at: now() }, att = attachments || [];
   if (att.length) rec.text += '\n[Attached: ' + att.map(a => a.filename).join(', ') + ']';
   db.outbox.push(rec); if (db.outbox.length > 200) db.outbox.shift();
   if (process.env.DRY_RUN === 'true') {
@@ -136,21 +158,34 @@ async function mail(to, subject, text, html, attachments) {
     else { try { save(); } catch { } }
     return rec;
   }
-  const from = process.env.MAIL_FROM || (process.env.SMTP_USER ? 'Trader WorkStation <' + process.env.SMTP_USER + '>' : 'Trader WorkStation <onboarding@resend.dev>');
+  const sender = resolveSenderIdentity(process.env, opts && opts.replyTo);
+  const deliverMeta = buildDeliverabilityHeaders({ fromDomain: sender.fromDomain, extraHeaders: opts && opts.headers });
+  const envSecs = [process.env.MAIL_WEBHOOK_SECRET, process.env.SMTP_PASS, process.env.RESEND_API_KEY].filter(Boolean);
   if (webhookConfig().configured) {
     try {
-      await sendViaWebhook({ to, subject, text, html, attachments: att });
+      await sendViaWebhook({ to, subject, text: cleanText, html, replyTo: sender.replyTo, attachments: att });
       rec.sent = true;
-    } catch (e) { rec.error = String(e && e.message ? e.message : e).slice(0, 200); }
+    } catch (e) { rec.error = redactSecret(String(e && e.message ? e.message : e), envSecs).slice(0, 200); }
   } else if (process.env.SMTP_HOST) {
     try {
-      await smtpTransport().sendMail({
-        from, to, subject, text, html,
-        attachments: att.map(a => Buffer.isBuffer(a.content) ? { filename: a.filename, content: a.content } : { filename: a.filename, path: a.path })
-      });
+      const sendOpts = {
+        from: sender.from,
+        to,
+        subject,
+        text: cleanText,
+        html,
+        replyTo: sender.replyTo,
+        messageId: deliverMeta.messageId,
+        headers: deliverMeta.headers,
+        attachments: att.map(a => Buffer.isBuffer(a.content) ? { filename: a.filename, content: a.content } : { filename: a.filename, path: a.path }),
+      };
+      if (sender.envelopeFrom) {
+        sendOpts.envelope = { from: sender.envelopeFrom, to: Array.isArray(to) ? to.join(', ') : String(to || '') };
+      }
+      await smtpTransport().sendMail(sendOpts);
       rec.sent = true;
     }
-    catch (e) { rec.error = /Cannot find module/.test(e.message) ? 'Email sending is not installed. Run "npm install" and restart.' : String(e.message).slice(0, 200); }
+    catch (e) { rec.error = /Cannot find module/.test(e.message) ? 'Email sending is not installed. Run "npm install" and restart.' : redactSecret(String(e.message), envSecs).slice(0, 200); }
   } else if (process.env.RESEND_API_KEY) {
     try {
       const attPayload = att.length
@@ -159,9 +194,22 @@ async function mail(to, subject, text, html, attachments) {
           content: (Buffer.isBuffer(a.content) ? a.content : fs.readFileSync(a.path)).toString('base64')
         }))
         : undefined;
-      const r = await fetch('https://api.resend.com/emails', { method: 'POST', headers: { Authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ from, to: [to], subject, text, html, attachments: attPayload }) });
+      const r = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: { Authorization: 'Bearer ' + process.env.RESEND_API_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          from: sender.from,
+          to: Array.isArray(to) ? to : [to],
+          subject,
+          text: cleanText,
+          html: replaceCidWithPublicUrl(html),
+          reply_to: sender.replyTo,
+          headers: deliverMeta.headers,
+          attachments: attPayload,
+        }),
+      });
       if (r.ok) rec.sent = true; else rec.error = 'Email service answered HTTP ' + r.status;
-    } catch (e) { rec.error = e.message; }
+    } catch (e) { rec.error = redactSecret(e && e.message ? e.message : 'Resend failed', envSecs).slice(0, 200); }
   } else rec.error = 'Email service not set up. Message saved here only.';
   if (pg) { try { await pg.insertOutbox(rec); } catch { } }
   else { try { save(); } catch { } }
@@ -303,12 +351,7 @@ const buildSubEmailMeta = o => {
     }),
   };
 };
-const activeBaseUrl = o => {
-  const envBase = String(process.env.BASE_URL || '').trim().replace(/\/+$/, '');
-  const ordBase = String((o && o.base) || '').trim().replace(/\/+$/, '');
-  if (/^https:\/\//i.test(envBase) && !/localhost|127\.0\.0\.1/i.test(envBase)) return envBase;
-  return (ordBase || envBase || '').replace(/\/+$/, '');
-};
+const activeBaseUrl = () => resolvePublicSiteUrl(process.env);
 const orderLink = o => {
   const b = activeBaseUrl(o);
   if (!o || !o.session_id) return b + '/find-orders.html';
@@ -519,7 +562,7 @@ let activationSweepPromise = null;
 async function processDueActivations(nowInput = new Date()) {
   if (activationSweepPromise) return activationSweepPromise;
   activationSweepPromise = (async () => {
-    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
     const res = subscriptionMod.activateDueSubscriptions(ordersList, nowInput);
     let jsonChanged = false;
     for (const entry of res.activated) {
@@ -874,11 +917,11 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
   const t = ev.type, obj = ev.data.object;
   try {
     if (t === 'checkout.session.completed' || t === 'checkout.session.async_payment_succeeded') {
-      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
       const o = ordersList.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
       if (o && obj.payment_status === 'paid') await markPaid(o, obj, ev);
     } else if (t === 'checkout.session.expired') {
-      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
       const o = ordersList.find(x => x.session_id === obj.id || (obj.client_reference_id && x.id === Number(obj.client_reference_id)));
       if (o && o.status === 'pending') {
         if (pg) {
@@ -892,11 +935,11 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         }
       }
     } else if (t === 'payment_intent.succeeded') {
-      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
       const o = ordersList.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
       if (o && (o.status === 'pending' || o.status === 'expired')) await reconcile(o, ev);
     } else if (t === 'payment_intent.payment_failed') {
-      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
       const o = ordersList.find(x => x.payment_intent === obj.id || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
       const reason = (obj.last_payment_error && obj.last_payment_error.message) || 'Payment failed';
       console.warn('[webhook] payment_intent.payment_failed:', obj.id, reason);
@@ -916,7 +959,7 @@ app.post('/api/webhook', express.raw({ type: '*/*' }), async (req, res) => {
         if (sendNotice && twsEmails && o.email) twsEmails.sendPaymentFailed(orderUser(o), { id: o.id, product: orderProductSummary(o), reason: String(reason).slice(0, 200), orderUrl: orderLink(o), attempt: obj.id }).catch(() => { });
       }
     } else if (t === 'charge.refunded' && obj.refunded && obj.amount_refunded > 0) {
-      const ordersList = pg ? await pg.listOrders() : db.orders;
+      const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
       const o = ordersList.find(x => x.payment_intent === obj.payment_intent || (obj.metadata && obj.metadata.tws_order_id && x.id === Number(obj.metadata.tws_order_id)));
       if (o && o.status !== 'refunded') {
         const card = obj.payment_method_details && obj.payment_method_details.card;
@@ -1268,7 +1311,7 @@ async function sendSupportNotification(msgRec) {
     msgRec.notificationAttempts = Number(msgRec.notificationAttempts || 0) + 1;
     let mailRec = null;
     try {
-      mailRec = await mail(recipient, subjectLine, textBody, htmlBody);
+      mailRec = await mail(recipient, subjectLine, textBody, htmlBody, undefined, { replyTo: msgRec.email });
     } catch (e) {
       mailRec = { sent: false, error: String((e && e.message) || e || 'Delivery failed').slice(0, 200) };
     }
@@ -1356,9 +1399,15 @@ app.post('/api/inbox', async (req, res, next) => {
 });
 
 const linkBase = req => {
+  const pub = String(process.env.PUBLIC_SITE_URL || '').trim().replace(/\/+$/, '');
+  if (/^https?:\/\//i.test(pub) && !/^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok|\.onrender\.com/i.test(pub)) {
+    return pub;
+  }
   const urls = [process.env.BASE_URL, process.env.SITE_URL].map(v => String(v || '').trim().replace(/\/+$/, '')).filter(v => /^https?:\/\//i.test(v));
-  const pub = urls.find(v => !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(v));
-  if (pub) return pub;
+  const customPub = urls.find(v => !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$|trycloudflare\.com|ngrok|\.onrender\.com/i.test(v));
+  if (customPub) return customPub;
+  const pubFallback = urls.find(v => !/^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(v));
+  if (pubFallback) return resolvePublicSiteUrl(process.env);
   const host = req.get('host') || '';
   if (/^(localhost|127\.0\.0\.1)(:\d+)?$/i.test(host)) return urls[0] || (req.protocol + '://' + host);
   return '';
@@ -1371,7 +1420,7 @@ app.post('/api/lookup', async (req, res, next) => {
     if (limited('lk:' + req.ip, 5)) return err(res, 429, 'Too many requests. Please try again later.');
     const site = linkBase(req);
     if (!site) { console.error('Find my orders is off: set BASE_URL=https://your-domain in .env, then restart.'); return err(res, 503, 'We cannot send order links right now. Please contact us.'); }
-    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
     if (ordersList.some(o => o.email.toLowerCase() === email && (isPaidLike(o) || o.status === 'refunded'))) {
       const t = crypto.randomBytes(20).toString('hex');
       const rec = { token: t, email, expires: new Date(Date.now() + 30 * 6e4).toISOString() };
@@ -1386,7 +1435,7 @@ app.get('/api/my-orders', async (req, res, next) => {
   try {
     const l = pg ? await pg.getValidLookup(req.query.t) : db.lookups.find(x => x.token === req.query.t && new Date(x.expires) > new Date());
     if (!l) return err(res, 404, 'This link has expired. Request a new one.');
-    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
     res.json(ordersList.filter(o => o.email.toLowerCase() === l.email && (isPaidLike(o) || o.status === 'refunded')).reverse()
       .map(o => {
         const sub = subscriptionMod.normalizeOrderSubscriptions(o);
@@ -1449,8 +1498,8 @@ const resolveUserOrders = async u => {
   return all.filter(o => (o.userId === u.id || (o.email && o.email.toLowerCase() === u.email)) && (isPaidLike(o) || o.status === 'refunded'));
 };
 const setCookie = (req, res, val, maxAge) => res.setHeader('Set-Cookie', 'tws_session=' + val + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (req.secure ? '; Secure' : ''));
-function welcomeMail(u, base) {
-  const first = String(u.name || '').split(' ')[0] || 'there', site = base || process.env.BASE_URL || '';
+function welcomeMail(u) {
+  const first = String(u.name || '').split(' ')[0] || 'there', site = resolvePublicSiteUrl(process.env);
   const text = `Hi ${first},\n\nWelcome to TraderWorkStation!\n\nYour account is ready. Here is what you can do:\n- Browse our PDF trading guides: ${site}/products\n- Read the strategies and articles: ${site}/strategies\n- Join a live session: ${site}/#live\n- Ask the assistant for help any time (the chat button on every page)\n\nEvery guide comes with a ${REFUND_DAYS}-day refund guarantee. Our material is educational only, not financial advice, and trading involves substantial risk of loss.\n\nIf you did not create this account, or you would like it deleted, reply to this email or use ${site}/contact.html.\n\nThe TraderWorkStation team\n`;
   const html = `<!doctype html><html><body style="margin:0;background:#0a0f1c;font-family:Arial,Helvetica,sans-serif"><table width="100%" cellpadding="0" cellspacing="0"><tr><td align="center" style="padding:28px 12px"><table width="560" cellpadding="0" cellspacing="0" style="max-width:560px;background:#111a2e;border:1px solid #1e2b47;border-radius:16px"><tr><td style="padding:32px;color:#e8edf8;font-size:16px;line-height:1.6"><div style="font-size:22px;font-weight:800;color:#fff">Trader<span style="color:#3b82f6">WorkStation</span></div><h1 style="font-size:26px;margin:22px 0 8px;color:#fff">Welcome, ${esc(first)}!</h1><p style="margin:0 0 16px;color:#b8c4dd">Your account is ready. Here is what you can do:</p><ul style="padding-left:18px;margin:0 0 22px;color:#b8c4dd"><li>Browse our PDF trading guides</li><li>Read the strategies and articles</li><li>Join a live session</li><li>Ask the assistant for help any time</li></ul><a href="${esc(site)}/products" style="display:inline-block;background:#2563eb;color:#fff;text-decoration:none;font-weight:700;padding:12px 22px;border-radius:10px">Browse the guides</a><p style="margin:24px 0 0;color:#8f9db8;font-size:13px">Every guide has a ${REFUND_DAYS}-day refund guarantee. Our material is educational only, not financial advice, and trading involves substantial risk of loss. You got this email because you signed in with Google on TraderWorkStation. To delete your account, use our <a href="${esc(site)}/contact.html" style="color:#7aa8ff">contact page</a>.</p></td></tr></table></td></tr></table></body></html>`;
   return { subject: 'Welcome to TraderWorkStation', text, html };
@@ -1604,6 +1653,17 @@ const nathan = (req, res, next) => {
   if (t && tokEq(t, ADMIN)) { req.actor = 'Admin'; return next(); }
   wrongToken(req, res, t);
 };
+const DASHBOARD_EXCLUDED_QA_ORDER_IDS = new Set([173, 174, 175]);
+function isDashboardExcludedQaOrder(o) {
+  if (!o || !DASHBOARD_EXCLUDED_QA_ORDER_IDS.has(Number(o.id))) return false;
+  const email = String(o.email || '').trim().toLowerCase();
+  const u = email
+    ? db.users.find(x => x.email && x.email.toLowerCase() === email)
+    : db.users.find(x => x.id === o.userId);
+  const name = String(o.customer_name || (u && u.name) || '').trim().toLowerCase();
+  if (email && email !== 'qa-tws@example.com' && name !== 'qa tws tester') return false;
+  return true;
+}
 const nOrder = o => {
   const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
   const sub = subscriptionMod.normalizeOrderSubscriptions(o);
@@ -1638,7 +1698,7 @@ app.get('/api/nathan/data', nathan, async (req, res, next) => {
   try {
     await processDueActivations();
     if (pg) await pg.hydrateDb(db);
-    const list = db.orders.filter(o => isPaidLike(o) || o.status === 'refunded').slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
+    const list = db.orders.filter(o => !isDashboardExcludedQaOrder(o) && (isPaidLike(o) || o.status === 'refunded')).slice().reverse().slice(0, 500), orders = list.map(nOrder), paid = list.filter(isPaidLike);
     const rv = db.reviews.filter(r => !r.hidden);
     res.json({
       actor: req.actor,
@@ -1694,11 +1754,12 @@ app.get('/api/admin/orders', admin, async (req, res, next) => {
     await processDueActivations();
     if (pg) await pg.hydrateDb(db);
     for (const o of db.orders.filter(x => x.status === 'pending').slice(-20)) await reconcile(o);
-    const counted = db.orders.filter(isPaidLike), today = now().slice(0, 10);
+    const visibleOrders = db.orders.filter(o => !isDashboardExcludedQaOrder(o));
+    const counted = visibleOrders.filter(isPaidLike), today = now().slice(0, 10);
     res.json({
       totals: { orders: counted.length, cents: counted.reduce((n, o) => n + o.amount, 0), todayCents: counted.filter(o => (o.paid_at || '').startsWith(today)).reduce((n, o) => n + o.amount, 0) },
-      pendingRefunds: db.orders.filter(o => o.status === 'refund_requested').length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
-      orders: db.orders.slice(-300).reverse().map(o => {
+      pendingRefunds: visibleOrders.filter(o => o.status === 'refund_requested').length, messages: db.inbox.length, activeCodes: db.codes.filter(c => c.active).length, live: (() => { const x = activeSession(); return x ? { title: x.title, when: whenText(x), registrants: regsOf(x).length } : null; })(), stripeMode: process.env.STRIPE_MOCK_PORT ? 'test' : /^(sk|rk)_live_/.test(KEY) ? 'live' : 'test', users: db.users.length, tickerStocks: !!process.env.FINNHUB_API_KEY, tickerOff: process.env.TICKER === 'off',
+      orders: visibleOrders.slice(-300).reverse().map(o => {
         const sub = subscriptionMod.normalizeOrderSubscriptions(o);
         const u = db.users.find(x => x.email && o.email && x.email.toLowerCase() === o.email.toLowerCase());
         const clean = Object.assign({}, o);
@@ -1723,7 +1784,7 @@ app.get('/api/admin/orders', admin, async (req, res, next) => {
 });
 app.get('/api/admin/export.csv', admin, async (req, res, next) => {
   try {
-    const ordersList = pg ? await pg.listOrders() : db.orders;
+    const ordersList = (pg ? await pg.listOrders() : db.orders).filter(o => !isDashboardExcludedQaOrder(o));
     const q = v => '"' + String(v == null ? '' : v).replace(/"/g, '""') + '"';
     const rows = [['id', 'created', 'paid', 'customer_name', 'email', 'status', 'items', 'subscription_from', 'subscription_to', 'subscription_status', 'total_usd', 'code', 'discount_usd']].concat(ordersList.map(o => {
       const sub = subscriptionMod.normalizeOrderSubscriptions(o);
@@ -2547,7 +2608,7 @@ app.get('/api/admin/refunds', admin, async (req, res, next) => {
   try {
     if (pg) await pg.hydrateDb(db);
     res.set('Cache-Control', 'no-store');
-    res.json(db.orders.filter(o => o.refund_request || o.status === 'refund_requested').slice().reverse().map(o => {
+    res.json(db.orders.filter(o => !isDashboardExcludedQaOrder(o) && (o.refund_request || o.status === 'refund_requested')).slice().reverse().map(o => {
       const r = o.refund_request || {};
       const status = o.status === 'refunded' || r.decision === 'verified' ? 'verified' : o.status === 'refund_requested' ? 'requested' : (r.decision || 'none');
       return { id: o.id, email: o.email || '', name: orderUser(o).name || '', product: orderProductSummary(o), amount: o.amount, order_status: o.status, reason: r.reason || o.refund_reason || '', delivery_email: r.delivery_email || '', payment_date: r.payment_date || '', requested_at: r.requested_at || null, decided_at: r.decided_at || null, decision_note: r.decision_note || '', status, proof: r.proof ? { name: r.proof.name, size: r.proof.size, uploaded_at: r.proof.uploaded_at } : null };

@@ -46,7 +46,7 @@ const TONES = {
 };
 
 function isUnsafeHost(url) {
-  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok/i.test(String(url || ''));
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:|\/|$)|trycloudflare\.com|ngrok|\.onrender\.com/i.test(String(url || ''));
 }
 
 function links(extra) {
@@ -64,13 +64,15 @@ function links(extra) {
       security: site + '/contact.html',
     };
   }
-  const base = String(process.env.BASE_URL || '').trim();
-  const siteRaw = String(process.env.SITE_URL || '').trim();
-  const useBase = /^https:\/\//i.test(base) && (!siteRaw || /^http:\/\/localhost/i.test(siteRaw));
+  const baseRaw = String(process.env.BASE_URL || '').trim();
+  const base = baseRaw && !isUnsafeHost(baseRaw) ? baseRaw : '';
+  const siteRawVal = String(process.env.SITE_URL || '').trim();
+  const siteRaw = siteRawVal && !isUnsafeHost(siteRawVal) ? siteRawVal : '';
+  const useBase = /^https:\/\//i.test(base) && !siteRaw;
   const site = (pubClean || (useBase ? base : (siteRaw || base || 'https://traderworkstation.com'))).replace(/\/+$/, '');
   const pick = (envVal, fallbackPath) => {
     if (pubClean) return site + fallbackPath;
-    if (envVal && !(useBase && /^http:\/\/localhost/i.test(envVal))) return envVal;
+    if (envVal && !isUnsafeHost(envVal)) return envVal;
     return site + fallbackPath;
   };
   return {
@@ -118,7 +120,7 @@ function supportAddress(d) {
   if (d && d.extra && d.extra.publicOnly) {
     return process.env.SUPPORT_EMAIL || 'traderworkstation.com@gmail.com';
   }
-  return process.env.SUPPORT_EMAIL || process.env.MAIL_REPLY_TO || process.env.SMTP_USER || 'traderworkstation.com@gmail.com';
+  return process.env.SUPPORT_EMAIL || process.env.MAIL_REPLY_TO || 'traderworkstation.com@gmail.com';
 }
 
 function resolveLogoSrc(d) {

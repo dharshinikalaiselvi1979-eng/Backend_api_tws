@@ -67,7 +67,17 @@ async function parsedMail(filterFn) {
   const out = [];
   for (const m of received) {
     const p = await simpleParser(m.raw);
-    const entry = { to: m.to, subject: p.subject || '', text: p.text || '', attachments: p.attachments || [] };
+    const entry = {
+      to: m.to,
+      from: p.from,
+      replyTo: p.replyTo,
+      messageId: p.messageId || '',
+      subject: p.subject || '',
+      text: p.text || '',
+      html: typeof p.html === 'string' ? p.html : '',
+      headers: p.headers,
+      attachments: p.attachments || []
+    };
     if (!filterFn || filterFn(entry)) out.push(entry);
   }
   return out;
@@ -180,6 +190,93 @@ async function run() {
     const stored = readStore().orders.find(o => o.session_id === sid);
     ok(dlRes.status === 200 && Buffer.compare(dlBuf, fixtureBuf) === 0 && !!stored.downloaded_at && !stored.ts && !!stored.activatedAt && compMails.length === 1,
       'Download delivers ZIP, marks downloaded_at cleanly, creates no ts object, and sends Download Completed email');
+
+    // 4. Deliverability checks: sender identity, Reply-To, Message-ID domain, MIME headers, plain-text, and template fidelity
+    const mailerMod = require(path.join(twsDir, 'tws-emails', 'mailer.js'));
+    const sharedMod = require(path.join(twsDir, 'tws-emails', 'templates', '_shared.js'));
+    const cm = confMails[0];
+    const fromAddr = cm && cm.from && cm.from.value && cm.from.value[0];
+    const replyAddr = cm && cm.replyTo && cm.replyTo.value && cm.replyTo.value[0];
+    ok(!!fromAddr && fromAddr.name === 'Trader WorkStation' && fromAddr.address === 'store@example.com'
+      && !!replyAddr && replyAddr.address === 'traderworkstation.com@gmail.com'
+      && /@example\.com>$/i.test(cm.messageId)
+      && cm.headers.get('auto-submitted') === 'auto-generated'
+      && cm.headers.get('x-auto-response-suppress') === 'OOF, AutoReply'
+      && !!cm.headers.get('x-entity-ref-id')
+      && cm.html.length > 200 && cm.text.length > 50,
+      'Delivered emails include consistent From, Reply-To, aligned Message-ID, MIME deliverability headers, and HTML+plain-text parts');
+
+    // Verify all 12 templates preserve branded HTML structure, non-empty plain-text, and default https://traderworkstation.com URLs
+    const origPub = process.env.PUBLIC_SITE_URL;
+    const origBase = process.env.BASE_URL;
+    try {
+      delete process.env.PUBLIC_SITE_URL;
+      process.env.BASE_URL = 'https://backend-api-tws-twva.onrender.com';
+      const tplChecks = twsEmails.NAMES.map(tplName => {
+        const rendered = twsEmails.render(tplName, {
+          user: { name: 'Alex Trader', email },
+          order: {
+            id: 'TWS-AUDIT-1',
+            session_id: 'cs_audit_1',
+            product_id: 'order-flow-mastery',
+            product_name: 'Institutional Order Flow Mastery',
+            amount_total: 4900,
+            download_token: 'tok_audit_1',
+            created_at: new Date().toISOString(),
+            activated_at: new Date().toISOString(),
+            expires_at: new Date(Date.now() + 30 * 86400000).toISOString(),
+            quantity: 1
+          },
+          extra: {
+            joinUrl: 'https://traderworkstation.com/live.html',
+            sessionTitle: 'Live NY Session',
+            when: 'Tue, Dec 22, 6:31 AM CST',
+            reason: 'Verification check'
+          }
+        });
+        return {
+          tplName,
+          hasBrand: rendered.html.includes('TRADER WORKSTATION')
+            && rendered.html.includes(sharedMod.COLORS.page)
+            && rendered.html.includes(sharedMod.COLORS.shell)
+            && rendered.html.includes('Need assistance?'),
+          hasText: typeof rendered.text === 'string' && rendered.text.trim().length > 30 && !/<[a-z]+[\s>]/i.test(rendered.text),
+          safeUrls: !/\.onrender\.com|trycloudflare\.com|localhost/i.test(rendered.html) && rendered.html.includes('https://traderworkstation.com')
+        };
+      });
+      ok(tplChecks.length === 12 && tplChecks.every(c => c.hasBrand && c.hasText && c.safeUrls),
+        'All 12 email templates preserve existing dark-card visual design, readable plain text, and https://traderworkstation.com links');
+
+      ok(mailerMod.resolvePublicSiteUrl({ PUBLIC_SITE_URL: 'https://demo.trycloudflare.com' }) === 'https://traderworkstation.com'
+        && mailerMod.resolvePublicSiteUrl({ PUBLIC_SITE_URL: 'https://backend-api-tws-twva.onrender.com' }) === 'https://traderworkstation.com'
+        && mailerMod.resolvePublicSiteUrl({ PUBLIC_SITE_URL: 'https://traderworkstation.com/' }) === 'https://traderworkstation.com',
+        'resolvePublicSiteUrl filters temporary/onrender preview hosts and defaults to https://traderworkstation.com');
+    } finally {
+      if (origPub !== undefined) process.env.PUBLIC_SITE_URL = origPub; else delete process.env.PUBLIC_SITE_URL;
+      if (origBase !== undefined) process.env.BASE_URL = origBase; else delete process.env.BASE_URL;
+    }
+
+    // Verify mailer auto-generates plain text when HTML-only is sent and redacts secrets cleanly
+    const prevSecret = process.env.SMTP_PASS;
+    process.env.SMTP_PASS = 'super_secret_smtp_pw_123';
+    try {
+      const redacted = mailerMod.redactSecret('SMTP auth failed using super_secret_smtp_pw_123');
+      ok(!redacted.includes('super_secret_smtp_pw_123') && redacted.includes('[redacted]'),
+        'redactSecret scrubs SMTP/webhook credentials before error logging');
+    } finally {
+      if (prevSecret !== undefined) process.env.SMTP_PASS = prevSecret; else delete process.env.SMTP_PASS;
+    }
+    const htmlOnlyEmail = 'htmlonly@example.com';
+    const htmlOnlyRes = await mailerMod.sendMail({
+      to: htmlOnlyEmail,
+      subject: 'HTML Only Fallback Check',
+      html: '<html><body><h1>Hello Trader</h1><p>Open <a href="https://traderworkstation.com/dashboard.html">Dashboard</a>.</p></body></html>'
+    });
+    await waitFor(async () => (await parsedMail(m => m.to.includes(htmlOnlyEmail))).length >= 1);
+    const htmlOnlyParsed = await parsedMail(m => m.to.includes(htmlOnlyEmail));
+    ok(htmlOnlyRes && Array.isArray(htmlOnlyRes.accepted) && htmlOnlyRes.accepted.includes(htmlOnlyEmail)
+      && htmlOnlyParsed.length === 1 && htmlOnlyParsed[0].text.includes('Hello Trader') && htmlOnlyParsed[0].text.includes('https://traderworkstation.com/dashboard.html'),
+      'mailer.sendMail automatically generates readable plain-text alternative when caller omits text');
 
     console.log('\nEmail & Subscription Delivery Audit tests: ' + pass + ' passed, ' + fail + ' failed');
     return fail;

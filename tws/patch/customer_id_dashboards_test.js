@@ -58,18 +58,54 @@ async function run() {
   const mockEnv = path.join(tmp, '.env.mock');
   fs.writeFileSync(mockEnv, '');
 
-  // Pre-seed historical order #100 with legacy `ts` field in storage -> must remain untouched on disk
+  // Pre-seed historical order #100, genuine order #168, and QA test orders #173-#175 in storage -> storage rows stay untouched on disk
+  const nowIso = new Date().toISOString();
+  const prevIso = new Date(Date.now() - 864e5).toISOString();
+  const expIso = new Date(Date.now() + 29 * 864e5).toISOString();
   fs.writeFileSync(path.join(DATA, 'store.json'), JSON.stringify({
     seq: 200,
-    orders: [{
-      id: 100, session_id: 'cs_hist_100', token: 'tok_hist_100', payment_intent: 'pi_hist_100',
-      email: 'legacy@example.com', customer_name: 'Legacy Trader', amount: 4900, status: 'paid',
-      items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 }],
-      licenses: [], code: '', discount: 0, base: '', userId: null, refund_reason: '', admin_note: '',
-      ts: { status: 'active', id: '11223344', submitted_at: '2026-12-01T10:00:00.000Z', verified_at: '2026-12-01T10:05:00.000Z', verified_by: 'Nathan', history: [] },
-      created_at: new Date(Date.now() - 864e5).toISOString(), paid_at: new Date(Date.now() - 864e5).toISOString(),
-    }],
-    inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [], users: [], logins: [], reviews: [], notes: [], settings: {}
+    orders: [
+      {
+        id: 100, session_id: 'cs_hist_100', token: 'tok_hist_100', payment_intent: 'pi_hist_100',
+        email: 'legacy@example.com', customer_name: 'Legacy Trader', amount: 4900, status: 'paid',
+        items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 }],
+        licenses: [], code: '', discount: 0, base: '', userId: null, refund_reason: '', admin_note: '',
+        ts: { status: 'active', id: '11223344', submitted_at: '2026-12-01T10:00:00.000Z', verified_at: '2026-12-01T10:05:00.000Z', verified_by: 'Nathan', history: [] },
+        created_at: prevIso, paid_at: prevIso,
+      },
+      {
+        id: 168, session_id: 'cs_real_168', token: 'tok_real_168', payment_intent: 'pi_real_168',
+        email: 'dharshinimahendran98@gmail.com', customer_name: 'Dharshini Mahendran', amount: 4900, status: 'paid',
+        items: [{ id: 'crypto-market-structure', name: 'Crypto Market Structure', quantity: 1, durationMonths: 1, activatedAt: prevIso, expiresAt: expIso }],
+        licenses: [], code: '', discount: 0, base: '', userId: 161, refund_reason: '', admin_note: '',
+        activatedAt: prevIso, expiresAt: expIso,
+        created_at: prevIso, paid_at: prevIso,
+      },
+      {
+        id: 173, session_id: 'cs_qa_173', token: 'tok_qa_173', payment_intent: 'pi_qa_173',
+        email: 'qa-tws@example.com', customer_name: 'QA TWS Tester', amount: 4900, status: 'paid',
+        items: [{ id: 'order-flow-mastery', name: 'Institutional Order Flow Mastery', quantity: 1 }],
+        licenses: [], code: '', discount: 0, base: '', userId: 172, refund_reason: '', admin_note: '',
+        created_at: nowIso, paid_at: nowIso,
+      },
+      {
+        id: 174, session_id: 'cs_qa_174', token: 'tok_qa_174', payment_intent: 'pi_qa_174',
+        email: 'qa-tws@example.com', customer_name: 'QA TWS Tester', amount: 4900, status: 'paid',
+        items: [{ id: 'technical-analysis-blueprint', name: 'Technical Analysis Blueprint', quantity: 1 }],
+        licenses: [], code: '', discount: 0, base: '', userId: 172, refund_reason: '', admin_note: '',
+        created_at: nowIso, paid_at: nowIso,
+      },
+      {
+        id: 175, session_id: 'cs_qa_175', token: 'tok_qa_175', payment_intent: 'pi_qa_175',
+        email: 'qa-tws@example.com', customer_name: 'QA TWS Tester', amount: 4900, status: 'refunded',
+        items: [{ id: 'risk-management-playbook', name: 'Risk Management Playbook', quantity: 1 }],
+        licenses: [], code: '', discount: 0, base: '', userId: 172, refund_reason: '', admin_note: '',
+        created_at: nowIso, paid_at: nowIso,
+      }
+    ],
+    inbox: [], codes: [], posts: null, outbox: [], lookups: [], strategies: [], uploads: {}, sessions: [],
+    users: [{ id: 172, name: 'QA TWS Tester', email: 'qa-tws@example.com', created_at: prevIso, last_login: nowIso }],
+    logins: [], reviews: [], notes: [], settings: {}
   }));
 
   process.env.ENV_FILE = mockEnv;
@@ -125,6 +161,34 @@ async function run() {
     ok(nathBlocked.every(r => r.s === 403), 'Nathan token remains blocked (403) from admin-only endpoints');
     ok(admOk.every(r => r.s === 200) && nathOk.every(r => r.s === 200) && nathRevPost.s === 404, 'Admin and Nathan active endpoints (Orders, Users, Refunds, Reviews, Live Sessions, Invitations) all work');
 
+    // 2b. Verify QA test orders #173, #174, #175 are excluded from Admin & Nathan dashboards and counts while genuine #168 & DB rows remain intact
+    const admOrdersBody = admOk[0].d || {};
+    const nathDataBody = nathOk[0].d || {};
+    const admIds = (admOrdersBody.orders || []).map(o => o.id);
+    const nathIds = (nathDataBody.orders || []).map(o => o.id);
+    const real168Adm = (admOrdersBody.orders || []).find(o => o.id === 168);
+    const real168Nath = (nathDataBody.orders || []).find(o => o.id === 168);
+    const csvRes = await fetch(B + '/api/admin/export.csv', { headers: { Authorization: 'Bearer adm_nocid_tok' } });
+    const csvText = await csvRes.text();
+    const qaOrderLookup = await J('/api/order?session_id=cs_qa_173');
+    const storedAfter = JSON.parse(fs.readFileSync(path.join(DATA, 'store.json'), 'utf8'));
+    ok(!admIds.includes(173) && !admIds.includes(174) && !admIds.includes(175)
+      && admIds.includes(100) && admIds.includes(168)
+      && admOrdersBody.totals && admOrdersBody.totals.orders === 2 && admOrdersBody.totals.cents === 9800,
+      'Admin dashboard excludes QA orders #173-#175 from table and totals while preserving genuine orders including #168');
+    ok(!nathIds.includes(173) && !nathIds.includes(174) && !nathIds.includes(175)
+      && nathIds.includes(100) && nathIds.includes(168)
+      && nathDataBody.summary && nathDataBody.summary.orders === 2,
+      'Nathan dashboard excludes QA orders #173-#175 from table and summary counts while preserving genuine orders including #168');
+    ok(!!real168Adm && real168Adm.customer_name === 'Dharshini Mahendran' && real168Adm.status === 'paid' && real168Adm.activatedAt === prevIso
+      && !!real168Nath && real168Nath.customer_name === 'Dharshini Mahendran' && real168Nath.activatedAt === prevIso,
+      'Genuine order #168 (Dharshini Mahendran) retains exact payment status and subscription dates in both dashboards');
+    ok(csvRes.status === 200 && !csvText.includes('qa-tws@example.com') && csvText.includes('dharshinimahendran98@gmail.com'),
+      'Admin CSV export excludes QA orders #173-#175 while keeping genuine customer orders');
+    ok(storedAfter.orders.some(x => x.id === 173) && storedAfter.orders.some(x => x.id === 174) && storedAfter.orders.some(x => x.id === 175)
+      && qaOrderLookup.s === 200,
+      'Database/storage QA order records (#173-#175) are preserved intact without deletion');
+
     // 3. Historical order #100 preserved safely on disk without breaking /api/admin/orders, /api/nathan/data, or /download
     const storedBefore = JSON.parse(fs.readFileSync(path.join(DATA, 'store.json'), 'utf8'));
     const ord100 = storedBefore.orders.find(x => x.id === 100);
@@ -149,6 +213,9 @@ async function run() {
     ok(!pageJs.includes('function tsPanel') && !pageJs.includes('var tsPanel') && !pageJs.includes('/api/order/customer-id')
       && !pageJs.includes('Enter my Customer ID') && !pageJs.includes('TradeStation Customer ID'),
       'Customer website JS (page.js) contains zero Customer ID prompts, forms, or API calls');
+
+    ok(adminJs.includes('isExcludedQaOrder') && adminJs.includes('173') && adminJs.includes('qa-tws@example.com'),
+      'Shared dashboard client script enforces consistent client-side filtering for QA orders #173-#175');
 
     console.log('\nCustomer ID Removal & Dashboards Audit tests: ' + pass + ' passed, ' + fail + ' failed');
     return fail;
